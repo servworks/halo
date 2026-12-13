@@ -1,0 +1,463 @@
+//! Shared formatting helpers and strict input validators for all 7 apps.
+
+use halo_protocol::{StatusTone, veco::LanguageShare};
+use std::collections::BTreeMap;
+
+/// Formats a byte count using binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else if val >= 100.0 {
+        format!("{val:.0} {}", UNITS[idx])
+    } else if val >= 10.0 {
+        format!("{val:.1} {}", UNITS[idx])
+    } else {
+        format!("{val:.2} {}", UNITS[idx])
+    }
+}
+
+/// Formats a duration in seconds as a compact human-readable span.
+pub fn format_duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m {s}s")
+        }
+    } else if secs < 86400 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    } else {
+        let d = secs / 86400;
+        let h = (secs % 86400) / 3600;
+        if h == 0 {
+            format!("{d}d")
+        } else {
+            format!("{d}d {h}h")
+        }
+    }
+}
+
+/// Formats relative time from unix timestamps in seconds.
+pub fn format_relative_time(ts: Option<i64>, now: i64) -> String {
+    let Some(t) = ts.filter(|v| *v != 0) else {
+        return "never".to_owned();
+    };
+    let delta = now - t;
+    let future = delta < 0;
+    let d = delta.unsigned_abs();
+    let text = if d >= 86400 {
+        format!("{} d", d / 86400)
+    } else if d >= 3600 {
+        format!("{} h", d / 3600)
+    } else if d >= 60 {
+        format!("{} min", d / 60)
+    } else {
+        format!("{d} s")
+    };
+    if future {
+        format!("in {text}")
+    } else {
+        format!("{text} ago")
+    }
+}
+
+/// Maps a `[0.0, 1.0]` utilization ratio to percentage and status tone.
+pub fn bar_state(ratio: f64) -> (u8, StatusTone) {
+    let clamped = ratio.clamp(0.0, 1.0);
+    let pct = (clamped * 100.0).round() as u8;
+    let tone = if clamped >= 0.90 {
+        StatusTone::Fail
+    } else if clamped >= 0.75 {
+        StatusTone::Warn
+    } else {
+        StatusTone::Ok
+    };
+    (pct, tone)
+}
+
+/// Parses TTL strings such as `30m`, `12h`, `7d`, `1y` into seconds.
+pub fn parse_ttl(raw: &str) -> Result<u64, String> {
+    let s = raw.trim();
+    if s.len() < 2 {
+        return Err("TTL must include a number and unit (s, m, h, d, y)".to_owned());
+    }
+    let (num_str, unit) = s.split_at(s.len() - 1);
+    let num: u64 = num_str
+        .parse()
+        .map_err(|_| "TTL prefix must be a positive integer".to_owned())?;
+    if num == 0 {
+        return Err("TTL must be greater than zero".to_owned());
+    }
+    let mult = match unit {
+        "s" | "S" => 1u64,
+        "m" | "M" => 60,
+        "h" | "H" => 3600,
+        "d" | "D" => 86400,
+        "w" | "W" => 7 * 86400,
+        "y" | "Y" => 365 * 86400,
+        _ => return Err(format!("unsupported TTL unit: {unit}")),
+    };
+    num.checked_mul(mult)
+        .ok_or_else(|| "TTL overflows u64".to_owned())
+}
+
+/// Parses human quota strings (`10GiB`, `500M`, `1T`, `4096`) into bytes.
+pub fn parse_quota_bytes(raw: &str) -> Result<u64, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("quota cannot be empty".to_owned());
+    }
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num_str, unit) = s.split_at(split);
+    if num_str.is_empty() || num_str.len() > 7 {
+        return Err("quota number must be 1..7 digits".to_owned());
+    }
+    let n: u64 = num_str
+        .parse()
+        .map_err(|_| "invalid quota integer".to_owned())?;
+    if n == 0 {
+        return Err("quota must be greater than zero".to_owned());
+    }
+    let mult: u64 = match unit.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kib" => 1024,
+        "m" | "mib" => 1024 * 1024,
+        "g" | "gib" => 1024 * 1024 * 1024,
+        "t" | "tib" => 1024 * 1024 * 1024 * 1024,
+        other => return Err(format!("invalid quota unit: {other}")),
+    };
+    n.checked_mul(mult)
+        .ok_or_else(|| "quota exceeds u64".to_owned())
+}
+
+pub fn validate_slug(raw: &str) -> bool {
+    let s = raw.trim();
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn validate_target_name(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.is_empty() || b.len() > 31 {
+        return false;
+    }
+    (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub fn validate_keep(raw: &str) -> bool {
+    let parts: Vec<&str> = raw.split(' ').collect();
+    if parts.is_empty() || parts.len() > 6 {
+        return false;
+    }
+    parts.into_iter().all(|part| {
+        if part.len() < 2 || part.len() > 5 {
+            return false;
+        }
+        let (num, unit) = part.split_at(part.len() - 1);
+        num.bytes().all(|b| b.is_ascii_digit()) && matches!(unit, "h" | "d" | "w" | "m" | "y")
+    })
+}
+
+pub fn validate_host(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.is_empty() || b.len() > 253 {
+        return false;
+    }
+    b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+}
+
+pub fn validate_user(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.is_empty() || b.len() > 32 {
+        return false;
+    }
+    (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+}
+
+pub fn validate_repository(raw: &str) -> bool {
+    if raw.contains("..") {
+        return false;
+    }
+    if let Some(rest) = raw.strip_prefix("rclone:") {
+        let Some((remote, path)) = rest.split_once(':') else {
+            return false;
+        };
+        !remote.is_empty()
+            && remote
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && path.len() <= 200
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+    } else if let Some(rest) = raw.strip_prefix("s3:https://") {
+        let Some((host_port, path)) = rest.split_once('/') else {
+            return false;
+        };
+        if host_port.is_empty() || path.is_empty() || path.len() > 200 {
+            return false;
+        }
+        let host_ok = match host_port.split_once(':') {
+            Some((h, p)) => {
+                !h.is_empty()
+                    && h.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                    && (1..=5).contains(&p.len())
+                    && p.bytes().all(|b| b.is_ascii_digit())
+            }
+            None => host_port
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        };
+        host_ok
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+    } else {
+        false
+    }
+}
+
+pub fn validate_bucket(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() < 3 || b.len() > 63 || raw.contains("..") {
+        return false;
+    }
+    let is_alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    is_alnum(b[0])
+        && is_alnum(b[b.len() - 1])
+        && b.iter().all(|c| is_alnum(*c) || matches!(c, b'.' | b'-'))
+}
+
+pub fn validate_s3_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 1024 || key.starts_with('/') || key.contains('\0') {
+        return false;
+    }
+    !key.split('/').any(|seg| seg == "..")
+}
+
+pub fn validate_s3_prefix(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    if prefix.len() > 1024 || prefix.starts_with('/') || prefix.contains('\0') {
+        return false;
+    }
+    !prefix.split('/').any(|seg| seg == "..")
+}
+
+pub fn validate_cache_name(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.is_empty() || b.len() > 50 {
+        return false;
+    }
+    (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+pub fn validate_pin_name(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    !b.is_empty()
+        && b.len() <= 100
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
+}
+
+pub fn validate_store_path(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("/nix/store/") else {
+        return false;
+    };
+    let Some((hash, name)) = rest.split_once('-') else {
+        return false;
+    };
+    hash.len() == 32
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && !name.is_empty()
+        && !name.contains("..")
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'?' | b'=' | b'-')
+        })
+}
+
+pub fn split_store_path(store_path: &str) -> (String, String) {
+    let base = store_path.strip_prefix("/nix/store/").unwrap_or(store_path);
+    match base.split_once('-') {
+        Some((hash, name)) => (hash.to_owned(), name.to_owned()),
+        None => (base.chars().take(12).collect::<String>(), base.to_owned()),
+    }
+}
+
+pub fn validate_segment(seg: &str) -> bool {
+    if seg.is_empty()
+        || seg.len() > 100
+        || seg == "."
+        || seg == ".."
+        || seg == "-"
+        || seg.to_ascii_lowercase().ends_with(".git")
+    {
+        return false;
+    }
+    seg.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn normalize_namespace(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub fn validate_namespace_path(raw: &str) -> bool {
+    let norm = normalize_namespace(raw);
+    if norm.is_empty() {
+        return false;
+    }
+    let segs: Vec<&str> = norm.split('/').collect();
+    segs.len() <= 16 && segs.into_iter().all(validate_segment)
+}
+
+pub fn validate_cidr_v4(raw: &str) -> bool {
+    let Some((ip, mask)) = raw.trim().split_once('/') else {
+        return false;
+    };
+    let octets: Vec<&str> = ip.split('.').collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    let ip_ok = octets.into_iter().all(|o| o.parse::<u8>().is_ok());
+    let mask_ok = mask.parse::<u8>().is_ok_and(|m| m <= 32);
+    ip_ok && mask_ok
+}
+
+pub fn validate_ssh_pubkey(raw: &str) -> bool {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() < 2 {
+        return false;
+    }
+    let valid_prefix = matches!(
+        parts[0],
+        "ssh-ed25519"
+            | "sk-ssh-ed25519@openssh.com"
+            | "ecdsa-sha2-nistp256"
+            | "ecdsa-sha2-nistp384"
+            | "ecdsa-sha2-nistp521"
+            | "sk-ecdsa-sha2-nistp256@openssh.com"
+            | "ssh-rsa"
+    );
+    valid_prefix
+        && parts[1].len() >= 20
+        && parts[1]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+pub fn parse_repo_name_from_url(url: &str) -> Option<String> {
+    let cleaned = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let after_host = if let Some((_, rest)) = cleaned.split_once("://") {
+        rest.split_once('/').map(|(_, p)| p)?
+    } else if let Some((_, path)) = cleaned.split_once(':') {
+        path
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = after_host.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        Some(parts.join("/"))
+    } else {
+        None
+    }
+}
+
+/// Computes normalized percentage language shares from raw byte counts.
+pub fn compute_language_shares(langs: &BTreeMap<String, u64>) -> Vec<LanguageShare> {
+    let total: u64 = langs.values().sum();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut shares: Vec<LanguageShare> = langs
+        .iter()
+        .filter(|(_, bytes)| **bytes > 0)
+        .map(|(name, bytes)| LanguageShare {
+            name: name.clone(),
+            bytes: *bytes,
+            percent: ((*bytes as f64 / total as f64) * 1000.0).round() / 10.0,
+            color: language_color(name).to_owned(),
+        })
+        .collect();
+    shares.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    shares
+}
+
+pub fn language_color(lang: &str) -> &'static str {
+    match lang.to_ascii_lowercase().as_str() {
+        "rust" => "#dea584",
+        "nix" => "#7e7eff",
+        "typescript" => "#3178c6",
+        "javascript" => "#f1e05a",
+        "lua" => "#000080",
+        "shell" | "bash" => "#89e051",
+        "python" => "#3572a5",
+        "go" => "#00add8",
+        "c" => "#555555",
+        "c++" | "cpp" => "#f34b7d",
+        "toml" => "#9c4221",
+        "css" => "#563d7c",
+        "html" => "#e34c26",
+        "markdown" => "#083fa1",
+        _ => "#6b7280",
+    }
+}
+
+/// Strips ANSI CSI escape sequences for plain-text search/filtering while preserving text.
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

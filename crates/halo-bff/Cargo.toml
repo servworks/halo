@@ -1,0 +1,66 @@
+[package]
+name = "halo-bff"
+description = "Servworks halo BFF server and static asset host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "halo"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+halo-protocol.workspace = true
+halo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures-core.workspace = true
+
+oath = { git = "https://github.com/servworks/gate.git", tag = "v0.3.2", features = ["full"] }
+
+axum = { version = "0.8", features = ["macros", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+async-stream = "0.3"
+futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "limit", "compression-br", "compression-gzip"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream", "query", "multipart"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+
+moka = { version = "0.12", features = ["future"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+quick-xml = "0.39"
+pulldown-cmark = "0.13"
+ammonia = "4"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+
+aes-gcm = "0.11"
+base64 = "0.22"
+hex = "0.4"
+hmac = "0.13"
+rand = "0.10"
+sha2 = "0.11"
+subtle = "2"
+zeroize = { version = "1.9", features = ["zeroize_derive"] }
+
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+clap_complete = "4.5"
+fs2 = "0.4"
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3"

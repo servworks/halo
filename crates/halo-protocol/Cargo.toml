@@ -1,0 +1,12 @@
+[package]
+name = "halo-protocol"
+description = "Shared DTOs, actions, errors, routes, and design tokens for halo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

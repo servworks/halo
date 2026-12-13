@@ -1,0 +1,48 @@
+[package]
+name = "halo-web"
+description = "Replaceable Dioxus WASM SPA frontend for halo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+halo-protocol.workspace = true
+halo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures-core.workspace = true
+
+dioxus = { version = "0.7", features = ["web"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+gloo-net = "0.6"
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "CssStyleDeclaration",
+    "HtmlInputElement",
+    "HtmlMetaElement",
+    "Location",
+    "History",
+    "Storage",
+    "Event",
+    "KeyboardEvent",
+    "MessageEvent",
+    "EventSource",
+    "EventTarget",
+    "Navigator",
+    "Clipboard",
+    "File",
+    "FileList",
+    "FormData",
+    "Headers",
+    "RequestInit",
+    "RequestCredentials",
+    "Response",
+] }

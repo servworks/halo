@@ -1,0 +1,276 @@
+//! DTOs and actions for the `gate` (identity, Kanidm, PQ tokens, revocations & policies) app.
+
+use crate::{ReadyzInfo, SshKeyItem};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonSession {
+    pub id: String,
+    pub label: String,
+    pub issued_at: String,
+    #[serde(default)]
+    pub expiry: Option<String>,
+    #[serde(default)]
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdPerson {
+    pub uuid: String,
+    pub name: String,
+    pub spn: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_name: Option<String>,
+    #[serde(default)]
+    pub mail: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub ssh_keys: Vec<SshKeyItem>,
+    #[serde(default)]
+    pub credential_type: String,
+    #[serde(default)]
+    pub passkey_count: u32,
+    #[serde(default)]
+    pub expired_at: Option<String>,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub sessions: Vec<PersonSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdGroup {
+    pub uuid: String,
+    pub name: String,
+    pub spn: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub account_policy_enabled: bool,
+    #[serde(default)]
+    pub credential_type_minimum: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2Client {
+    pub uuid: String,
+    pub name: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub origin_landing: String,
+    #[serde(default)]
+    pub origin_url: String,
+    #[serde(default)]
+    pub redirect_urls: Vec<String>,
+    #[serde(default)]
+    pub pkce_enabled: bool,
+    #[serde(default)]
+    pub legacy_crypto: bool,
+    #[serde(default)]
+    pub prefer_short_username: bool,
+    #[serde(default)]
+    pub scope_maps: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub claim_maps: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceAccountToken {
+    pub id: String,
+    pub label: String,
+    pub read_write: bool,
+    pub issued_at: String,
+    #[serde(default)]
+    pub expiry: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdServiceAccount {
+    pub uuid: String,
+    pub name: String,
+    pub spn: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub managed_by: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    #[serde(default)]
+    pub tokens: Vec<ServiceAccountToken>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecycledObject {
+    pub uuid: String,
+    pub name: String,
+    #[serde(default)]
+    pub classes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdDomainInfo {
+    pub domain: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub kanidm_url: String,
+    #[serde(default)]
+    pub public_origin: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateTokenEntry {
+    pub jti: String,
+    pub sub: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub alg: String,
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateRevocationEntry {
+    pub jti: String,
+    #[serde(default)]
+    pub sub: Option<String>,
+    pub revoked_at: i64,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateGroupPolicy {
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    #[serde(default)]
+    pub claims: serde_json::Value,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateJwksKey {
+    pub kid: String,
+    pub alg: String,
+    #[serde(default)]
+    pub kty: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateSnapshot {
+    pub domain: IdDomainInfo,
+    pub readyz: ReadyzInfo,
+    #[serde(default)]
+    pub jwks_keys: Vec<GateJwksKey>,
+    #[serde(default)]
+    pub persons: Vec<IdPerson>,
+    #[serde(default)]
+    pub groups: Vec<IdGroup>,
+    #[serde(default)]
+    pub oauth2_clients: Vec<OAuth2Client>,
+    #[serde(default)]
+    pub service_accounts: Vec<IdServiceAccount>,
+    #[serde(default)]
+    pub tokens: Vec<GateTokenEntry>,
+    #[serde(default)]
+    pub revocations: Vec<GateRevocationEntry>,
+    #[serde(default)]
+    pub policies: Vec<GateGroupPolicy>,
+    #[serde(default)]
+    pub recycle_bin: Vec<RecycledObject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedGateToken {
+    pub jti: String,
+    pub token: String,
+    pub sub: String,
+    pub alg: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePersonReq {
+    pub name: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub mail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePersonReq {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub legal_name: Option<String>,
+    #[serde(default)]
+    pub mail: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateGroupReq {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateGateTokenReq {
+    pub sub: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub alg: Option<String>,
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    #[serde(default)]
+    pub claims: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpsertPolicyReq {
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    #[serde(default)]
+    pub claims: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddRedirectUrlReq {
+    pub url: String,
+}

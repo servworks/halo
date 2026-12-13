@@ -1,0 +1,149 @@
+self:
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.services.halo;
+  creds = lib.flatten [
+    (lib.optional (cfg.oidcEnvFile != null) "oidc-env:${cfg.oidcEnvFile}")
+    (lib.optional (cfg.tokenFile != null) "${cfg.app}-token:${cfg.tokenFile}")
+    (lib.optional (cfg.proxySecretFile != null) "proxy-secret:${cfg.proxySecretFile}")
+    (lib.optional (cfg.warpServiceSecretFile != null) "warp-service-secret:${cfg.warpServiceSecretFile}")
+    (lib.optional (cfg.kanidmTokenFile != null) "kanidm-token:${cfg.kanidmTokenFile}")
+  ];
+in {
+  options.services.halo = {
+    enable = lib.mkEnableOption "halo Servworks web UI and BFF";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.halo;
+      description = "Halo package to run.";
+    };
+
+    app = lib.mkOption {
+      type = lib.types.enum [ "info" "silo" "bank" "cast" "warp" "gate" "veco" ];
+      description = "Service UI application mode.";
+    };
+
+    listen = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1:8090";
+      description = "Loopback HTTP listen address.";
+    };
+
+    logFormat = lib.mkOption {
+      type = lib.types.enum [ "pretty" "json" ];
+      default = "json";
+      description = "Log output format (sets HALO_LOG_FORMAT).";
+    };
+
+    publicOrigin = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Canonical public origin (e.g. https://silo.bresilla.com).";
+    };
+
+    aliasOrigins = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional allowed origins for same-origin mutation checks.";
+    };
+
+    cacheTtlSecs = lib.mkOption {
+      type = lib.types.int;
+      default = 3;
+      description = "Short-TTL moka cache duration in seconds.";
+    };
+
+    oidcEnvFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Path to systemd LoadCredential env file holding OIDC secrets.";
+    };
+
+    tokenFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Path to bearer token credential file for the backend service.";
+    };
+
+    proxySecretFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Path to trusted proxy secret credential file.";
+    };
+
+    warpServiceSecretFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Path to Warp HMAC internal admin secret credential file.";
+    };
+
+    kanidmTokenFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Path to embedded Kanidm API token credential file (gate app).";
+    };
+
+    readOnlyPaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional read-only paths exposed inside ProtectSystem=strict.";
+    };
+
+    readWritePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional read-write paths exposed inside ProtectSystem=strict.";
+    };
+
+    environment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Additional environment variables passed to halo serve.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.systemPackages = [ cfg.package ];
+
+    systemd.services.halo = {
+      description = "halo (${cfg.app}) web UI and BFF";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+
+      environment = {
+        HALO_LOG_FORMAT = cfg.logFormat;
+        HALO_ASSETS_DIR = "${cfg.package}/share/halo/dist";
+        HALO_CACHE_TTL_SECS = toString cfg.cacheTtlSecs;
+      } // lib.optionalAttrs (cfg.publicOrigin != null) {
+        HALO_PUBLIC_ORIGIN = cfg.publicOrigin;
+      } // lib.optionalAttrs (cfg.aliasOrigins != [ ]) {
+        HALO_ALIAS_ORIGINS = lib.concatStringsSep "," cfg.aliasOrigins;
+      } // cfg.environment;
+
+      serviceConfig = {
+        ExecStart = "${cfg.package}/bin/halo serve --app ${cfg.app} --listen ${cfg.listen}";
+        DynamicUser = true;
+        StateDirectory = "halo";
+        Restart = "on-failure";
+        RestartSec = "2s";
+        LoadCredential = creds;
+        ReadOnlyPaths = cfg.readOnlyPaths;
+        ReadWritePaths = cfg.readWritePaths;
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        LockPersonality = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        UMask = "0077";
+      };
+    };
+  };
+}

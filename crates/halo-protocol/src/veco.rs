@@ -1,0 +1,435 @@
+//! DTOs and actions for the `veco` (Git, Radicle & Forge) app with lazy per-tab payloads.
+
+use crate::{ReadyzInfo, SshKeyItem};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepoTab {
+    #[default]
+    Code,
+    Commits,
+    Issues,
+    Patches,
+    Releases,
+    Wiki,
+    Mirrors,
+    Radicle,
+    Settings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessTokenSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedPat {
+    pub id: String,
+    pub name: String,
+    pub token: String,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitUserSummary {
+    pub username: String,
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub is_admin: bool,
+    #[serde(default)]
+    pub radicle_did: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgTeam {
+    pub name: String,
+    pub permission: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitOrgSummary {
+    pub name: String,
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub teams: Vec<OrgTeam>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LanguageShare {
+    pub name: String,
+    pub bytes: u64,
+    pub percent: f64,
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitRepoSummary {
+    pub owner: String,
+    pub name: String,
+    pub full_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default_branch: String,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<LanguageShare>,
+    #[serde(default)]
+    pub branches: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub oid: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoTreeView {
+    pub repo: String,
+    pub git_ref: String,
+    pub path: String,
+    pub entries: Vec<TreeEntry>,
+    #[serde(default)]
+    pub readme_html: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBlobView {
+    pub repo: String,
+    pub git_ref: String,
+    pub path: String,
+    pub size: u64,
+    pub is_binary: bool,
+    #[serde(default)]
+    pub raw_text: Option<String>,
+    #[serde(default)]
+    pub highlighted_html: Option<String>,
+    #[serde(default)]
+    pub markdown_html: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommitItem {
+    pub sha: String,
+    #[serde(default)]
+    pub short_sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub files_changed: u32,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlameLine {
+    pub line_no: u32,
+    pub sha: String,
+    pub author: String,
+    pub date: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueComment {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitIssue {
+    pub number: u64,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    pub state: String,
+    pub author: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub comments: Vec<IssueComment>,
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchFileDiff {
+    pub path: String,
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchReview {
+    pub id: String,
+    pub author: String,
+    pub verdict: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPatch {
+    pub number: u64,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    pub state: String,
+    pub author: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    #[serde(default)]
+    pub mergeable: bool,
+    #[serde(default)]
+    pub reviews: Vec<PatchReview>,
+    #[serde(default)]
+    pub files: Vec<PatchFileDiff>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRelease {
+    pub id: String,
+    pub tag_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub published_at: String,
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiPage {
+    pub slug: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub html: Option<String>,
+    #[serde(default)]
+    pub updated_by: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorLink {
+    pub url: String,
+    pub mode: String,
+    pub status: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub last_sync: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleRepoState {
+    pub publish: bool,
+    pub scope: String,
+    #[serde(default)]
+    pub rid: Option<String>,
+    pub published: bool,
+    #[serde(default)]
+    pub seeds: Vec<String>,
+    #[serde(default)]
+    pub node_online: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoWebhook {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub active: bool,
+    #[serde(default)]
+    pub last_status: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub id: String,
+    pub full_name: String,
+    pub deleted_at: String,
+    #[serde(default)]
+    pub deleted_by: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub repo: String,
+    pub path: String,
+    pub line_no: u32,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AclAuditEntry {
+    pub at: String,
+    pub actor: String,
+    pub action: String,
+    pub resource: String,
+    pub allowed: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub ok: bool,
+    #[serde(default)]
+    pub checks: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub stats: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VecoOverview {
+    pub repos: Vec<GitRepoSummary>,
+    pub orgs: Vec<GitOrgSummary>,
+    pub users: Vec<GitUserSummary>,
+    pub trash: Vec<TrashEntry>,
+    pub radicle_online: bool,
+    pub readyz: ReadyzInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRepoReq {
+    pub owner: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateIssueReq {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePatchReq {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    pub head_branch: String,
+    pub base_branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateReleaseReq {
+    pub tag_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWikiReq {
+    pub slug: String,
+    pub title: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePatReq {
+    pub name: String,
+    #[serde(default = "default_pat_scopes")]
+    pub scopes: Vec<String>,
+}
+
+fn default_pat_scopes() -> Vec<String> {
+    vec!["repo:read".to_owned()]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSettingsView {
+    pub webhooks: Vec<RepoWebhook>,
+    pub deploy_keys: Vec<SshKeyItem>,
+    pub archived: bool,
+    pub private: bool,
+    pub default_branch: String,
+}
