@@ -3,12 +3,12 @@
 use crate::protocol::{LogStreamEvent, PutSecretReq, RepoSummary, RunSummary, TriggerRunReq};
 use crate::state::{CastStore, LoadState};
 use dioxus::prelude::*;
-use halo_core::format::format_duration_between;
+use halo_core::format::{format_ago_iso, format_duration_between};
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot},
+    kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot, page_now_secs},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
-use halo_protocol::{Flash, PluginManifest, StatusTone, routes::encode_segment};
+use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone, routes::encode_segment};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -31,6 +31,16 @@ impl HaloWebPlugin for CastWebPlugin {
         crate::manifest()
             .nav
             .into_iter()
+            .map(|n| (n.id, n.label))
+            .collect()
+    }
+
+    fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
+        let is_admin = session.is_some_and(|s| s.is_admin);
+        crate::manifest()
+            .nav
+            .into_iter()
+            .filter(|n| is_admin || n.id != "builders")
             .map(|n| (n.id, n.label))
             .collect()
     }
@@ -102,12 +112,17 @@ fn run_label(number: Option<i64>, id: &str) -> String {
 }
 
 fn fmt_when(stamp: &str) -> String {
+    if stamp.is_empty() {
+        return "—".to_owned();
+    }
+    let rel = format_ago_iso(stamp, page_now_secs());
+    if rel != stamp {
+        return rel;
+    }
     if stamp.len() >= 16 {
         stamp[..16].replace('T', " ")
-    } else if !stamp.is_empty() {
-        stamp.to_owned()
     } else {
-        "—".to_owned()
+        stamp.to_owned()
     }
 }
 

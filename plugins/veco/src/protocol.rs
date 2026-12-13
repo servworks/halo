@@ -47,6 +47,12 @@ pub struct GitUserSummary {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
     pub is_admin: bool,
     #[serde(default)]
     pub radicle_did: Option<String>,
@@ -109,6 +115,14 @@ pub struct GitRepoSummary {
     pub tags: Vec<String>,
     #[serde(default)]
     pub stars: u64,
+    #[serde(default)]
+    pub forks: u64,
+    #[serde(default)]
+    pub patches_count: u64,
+    #[serde(default)]
+    pub issues_count: u64,
+    #[serde(default)]
+    pub starred: bool,
     #[serde(default)]
     pub mirrors_count: u32,
     #[serde(default)]

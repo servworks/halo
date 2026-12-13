@@ -277,7 +277,81 @@ pub const ICONS: &[(&str, &str)] = &[
         "lock",
         r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
     ),
+    (
+        "unlock",
+        r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>"#,
+    ),
     ("list", r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#),
+    (
+        "star",
+        r#"<path d="M12 2.5l2.9 5.88 6.5.94-4.7 4.58 1.11 6.47L12 17.3l-5.81 3.07 1.11-6.47-4.7-4.58 6.5-.94z"/>"#,
+    ),
+    (
+        "pr",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/><path d="M14 4l-2 2 2 2"/>"#,
+    ),
+    (
+        "fork",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v1.5a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5M12 13v2.5"/>"#,
+    ),
+    ("activity", r#"<path d="M2 12h4l3-7 5 14 3-7h5"/>"#),
+    (
+        "external",
+        r#"<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>"#,
+    ),
+    (
+        "calendar",
+        r#"<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>"#,
+    ),
+    (
+        "link",
+        r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#,
+    ),
+    ("chevron-right", r#"<path d="M9 6l6 6-6 6"/>"#),
+    (
+        "broadcast",
+        r#"<circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13"/>"#,
+    ),
+    (
+        "bot",
+        r#"<rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/>"#,
+    ),
+    (
+        "users",
+        r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>"#,
+    ),
+    (
+        "issue",
+        r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>"#,
+    ),
+    (
+        "issue-closed",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>"#,
+    ),
+    (
+        "rss",
+        r#"<path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.3" fill="currentColor" stroke="none"/>"#,
+    ),
+    (
+        "branch",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4.5-6 4.5-12 5"/>"#,
+    ),
+    (
+        "tag",
+        r#"<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none"/>"#,
+    ),
+    (
+        "commit",
+        r#"<circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/>"#,
+    ),
+    (
+        "mirror",
+        r#"<path d="M4 9h16M16 5l4 4-4 4M20 15H4M8 11l-4 4 4 4"/>"#,
+    ),
+    (
+        "radicle",
+        r#"<circle cx="12" cy="4.5" r="2.5" fill="currentColor" stroke="none"/><circle cx="5" cy="18" r="2.5" fill="currentColor" stroke="none"/><circle cx="19" cy="18" r="2.5" fill="currentColor" stroke="none"/><path d="M12 6.8L5.9 16.1M12 6.8l6.1 9.3M7.5 18h9"/>"#,
+    ),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[
@@ -418,6 +492,10 @@ pub fn generate_css_for_app(app_id: &str) -> String {
     }
     css.push_str(
         r#"
+header .site-account > div { min-width: 180px; }
+header .site-account > div a.item, header .site-account > div button.item { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+header .site-account > div a.item svg, header .site-account > div button.item svg { width: 14px; height: 14px; flex: none; opacity: 0.8; }
+header .site-account > div hr.acct-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .row { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 button.fpill { font: inherit; cursor: pointer; background: var(--raised); color: var(--mute); border: 1px solid var(--line); }
 button.fpill:hover { border-color: var(--line-strong); color: var(--fg); filter: none; }

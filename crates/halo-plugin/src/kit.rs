@@ -8,11 +8,23 @@ use halo_protocol::{
     tokens::{BRESILLA_LOGO_SVG, icon_path},
 };
 
+pub fn copy_to_clipboard(text: &str) {
+    if let Some(win) = web_sys::window() {
+        let nav = win.navigator();
+        let _ = nav.clipboard().write_text(text);
+    }
+}
+
 #[component]
-pub fn Icon(name: String, #[props(default = 16)] size: u16) -> Element {
+pub fn Icon(
+    name: String,
+    #[props(default = 16)] size: u16,
+    #[props(default)] class: String,
+) -> Element {
     let inner = icon_path(&name);
     rsx! {
         svg {
+            class: "{class}",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
@@ -117,6 +129,16 @@ pub fn PageBand(
             }
         }
     }
+}
+
+/// Reads server Unix epoch seconds from `<meta name="halo-now">` injected by `halo-bff`.
+pub fn page_now_secs() -> i64 {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("meta[name='halo-now']").ok().flatten())
+        .and_then(|el| el.get_attribute("content"))
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
 }
 
 #[component]
@@ -322,18 +344,22 @@ pub fn Header(
                         }
                         div {
                             span { class: "mute", "{user_label}" }
-                            for (akey, alabel) in account_tabs {
-                                {
-                                    let k = akey.clone();
-                                    rsx! {
-                                        button {
-                                            r#type: "button",
-                                            class: "item",
-                                            onclick: move |_| on_tab.call(k.clone()),
-                                            "{alabel}"
+                            if !account_tabs.is_empty() {
+                                hr { class: "acct-sep" }
+                                for (akey, alabel) in account_tabs {
+                                    {
+                                        let k = akey.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "item",
+                                                onclick: move |_| on_tab.call(k.clone()),
+                                                "{alabel}"
+                                            }
                                         }
                                     }
                                 }
+                                hr { class: "acct-sep" }
                             }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }

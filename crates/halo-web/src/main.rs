@@ -93,8 +93,9 @@ fn App() -> Element {
         .find(|p| p.id == app_id)
         .or_else(|| registry.get(&app_id).map(|p| p.manifest()));
 
+    let cur_session = session();
     let nav_tabs: Vec<(String, String)> = if let Some(compiled) = registry.get(&app_id) {
-        compiled.nav_tabs()
+        compiled.nav_tabs_for_session(cur_session.as_ref())
     } else if let Some(m) = &active_manifest {
         m.nav
             .iter()
@@ -104,7 +105,7 @@ fn App() -> Element {
         Vec::new()
     };
 
-    let is_admin = session().as_ref().is_some_and(|s| s.is_admin);
+    let is_admin = cur_session.as_ref().is_some_and(|s| s.is_admin);
     let account_tabs: Vec<(String, String)> = registry
         .get(&app_id)
         .map(|p| p.account_tabs(is_admin))
@@ -115,6 +116,7 @@ fn App() -> Element {
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
     let mut active_tab = use_signal(move || default_tab);
+    let mut user_picked_tab = use_signal(|| false);
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
 
@@ -140,15 +142,26 @@ fn App() -> Element {
     // Fetch session & plugin manifests on mount
     let t_boot = transport.clone();
     let app_boot = app_id.clone();
+    let reg_boot = registry.clone();
     let mut booted = use_signal(|| false);
     use_effect(move || {
         if !booted() {
             booted.set(true);
             let client = t_boot.clone();
             let active_id = app_boot.clone();
+            let reg = reg_boot.clone();
             spawn(async move {
                 if let Ok(info) = client.session().await {
                     client.set_csrf(info.csrf_token.clone());
+                    if !user_picked_tab()
+                        && let Some(compiled) = reg.get(&active_id)
+                        && let Some((first_id, _)) = compiled
+                            .nav_tabs_for_session(Some(&info))
+                            .into_iter()
+                            .next()
+                    {
+                        active_tab.set(first_id);
+                    }
                     session.set(Some(info));
                 }
                 if let Ok(resp) = client.list_plugins().await {
@@ -207,7 +220,10 @@ fn App() -> Element {
             nav_tabs: nav_tabs,
             account_tabs: account_tabs,
             active_tab: active_tab(),
-            on_tab: move |t: String| active_tab.set(t),
+            on_tab: move |t: String| {
+                user_picked_tab.set(true);
+                active_tab.set(t);
+            },
             on_open_palette: move |_| palette.write().open_palette(),
             prefs: prefs,
             on_prefs_change: move |next: UiPrefs| {
@@ -218,7 +234,10 @@ fn App() -> Element {
         CommandPalette {
             palette: palette,
             on_close: move |_| palette.write().close(),
-            on_navigate_tab: move |t: String| active_tab.set(t),
+            on_navigate_tab: move |t: String| {
+                user_picked_tab.set(true);
+                active_tab.set(t);
+            },
         }
         main {
             if let Some(plugin) = registry.get(&app_id) {

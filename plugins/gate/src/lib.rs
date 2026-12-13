@@ -19,8 +19,8 @@ pub fn manifest() -> PluginManifest {
             nav_item("persons", "People"),
             nav_item("groups", "Groups"),
             nav_item("oauth2", "OAuth2"),
-            nav_item("tokens", "PQ Tokens"),
-            nav_item("policies", "Policies"),
+            nav_item("service_accounts", "Service Accounts"),
+            nav_item("system", "System"),
         ])
 }
 

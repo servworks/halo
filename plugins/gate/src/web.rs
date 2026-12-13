@@ -72,6 +72,8 @@ pub fn GateView(
 ) -> Element {
     let mut store = use_signal(GateStore::default);
     let mut loaded = use_signal(|| false);
+    let mut sys_subtab = use_signal(|| "domain".to_owned());
+    let mut show_self_details = use_signal(|| false);
     let mut person_q = use_signal(String::new);
     let mut group_cat = use_signal(|| "all".to_owned());
     let mut group_q = use_signal(String::new);
@@ -178,6 +180,27 @@ pub fn GateView(
                                                     span { "Manage passkeys" }
                                                 }
                                             }
+                                            button {
+                                                r#type: "button",
+                                                class: "id-btn primary",
+                                                onclick: move |_| show_self_details.set(!show_self_details()),
+                                                Icon { name: "user".to_owned(), size: 14 }
+                                                span { "Account details" }
+                                            }
+                                        }
+                                    }
+                                    if show_self_details() {
+                                        div { class: "id-box", style: "margin-bottom:var(--s4)",
+                                            div { class: "id-box-head",
+                                                span { "Account details — {me.display_name}" }
+                                                span { class: "id-mono mute", "{me.uuid}" }
+                                            }
+                                            div { class: "id-row",
+                                                div { class: "id-row-info",
+                                                    div { class: "id-row-title", b { "Groups ({me.groups.len()})" } }
+                                                    div { class: "id-row-sub", span { "{me.groups.join(\", \")}" } }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -201,9 +224,9 @@ pub fn GateView(
                                 span { class: "id-kpi-sub", "{snap.domain.domain}" }
                             }
                             div { class: "id-kpi",
-                                span { class: "id-kpi-label", "PQ Keys & Tokens" }
-                                span { class: "id-kpi-val", "{snap.jwks_keys.len()} / {snap.tokens.len()}" }
-                                span { class: "id-kpi-sub", "{snap.revocations.len()} revocations · {snap.policies.len()} policies" }
+                                span { class: "id-kpi-label", "Service Accounts" }
+                                span { class: "id-kpi-val", "{snap.service_accounts.len()}" }
+                                span { class: "id-kpi-sub", "{snap.recycle_bin.len()} in recycle bin" }
                             }
                         }
 
@@ -211,6 +234,18 @@ pub fn GateView(
                             div { class: "id-title",
                                 Icon { name: "overview".to_owned(), size: 20 }
                                 span { "Applications" }
+                            }
+                            div { class: "id-actions",
+                                a {
+                                    class: "id-btn",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        show_redir_drawer.set(true);
+                                    },
+                                    Icon { name: "shield".to_owned(), size: 14 }
+                                    span { "Configure OAuth2" }
+                                }
                             }
                         }
 
@@ -233,39 +268,13 @@ pub fn GateView(
                                                         span { class: "id-app-ico", "{abbr}" }
                                                         span { "{cl.display_name}" }
                                                     }
-                                                    Badge { label: "client", tone: StatusTone::Ok }
+                                                    Badge { label: "admin", tone: StatusTone::Ok }
                                                 }
                                                 div { class: "id-app-host", "{host_of(landing)}" }
                                                 div { class: "id-app-foot",
-                                                    span { if cl.pkce_enabled { "PKCE" } else { "OIDC" } }
-                                                    Icon { name: "globe".to_owned(), size: 14 }
+                                                    span { if cl.pkce_enabled { "PKCE" } else { "Legacy OIDC" } }
+                                                    Icon { name: "external".to_owned(), size: 16 }
                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        div { class: "id-box",
-                            div { class: "id-box-head",
-                                span {
-                                    Icon { name: "shield".to_owned(), size: 15 }
-                                    "Active ML-DSA-65 PQ JWKS Keys ({snap.jwks_keys.len()})"
-                                }
-                                span { class: "id-mono mute", "{snap.readyz.status}" }
-                            }
-                            if snap.jwks_keys.is_empty() {
-                                div { class: "id-empty", "No JWKS keys published." }
-                            } else {
-                                table { class: "id-table",
-                                    thead { tr { th { "KID" } th { "Alg" } th { "Status" } } }
-                                    tbody {
-                                        for k in &snap.jwks_keys {
-                                            tr {
-                                                td { class: "id-mono", "{k.kid}" }
-                                                td { "{k.alg}" }
-                                                td { Badge { label: if k.active { "signing" } else { "verify-only" }, tone: StatusTone::Ok } }
                                             }
                                         }
                                     }
@@ -648,7 +657,136 @@ pub fn GateView(
                         }
                     }
 
-                    if active_tab == "tokens" {
+                    if active_tab == "service_accounts" {
+                        div { class: "id-head",
+                            div { class: "id-title",
+                                Icon { name: "bot".to_owned(), size: 20 }
+                                span { "Service Accounts ({snap.service_accounts.len()})" }
+                            }
+                        }
+                        div { class: "id-box",
+                            if snap.service_accounts.is_empty() {
+                                div { class: "id-empty", "No service accounts registered." }
+                            } else {
+                                for sa in &snap.service_accounts {
+                                    div { class: "id-row",
+                                        div { class: "id-row-info",
+                                            div { class: "id-row-title",
+                                                b { "{sa.display_name}" }
+                                                span { class: "id-mono mute", "{sa.spn}" }
+                                                Badge { label: format!("{} tokens", sa.tokens.len()), tone: StatusTone::None }
+                                            }
+                                            div { class: "id-row-sub",
+                                                if !sa.managed_by.is_empty() {
+                                                    span { "managed by {sa.managed_by}" }
+                                                }
+                                                span { "· {sa.groups.len()} groups" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if active_tab == "system" {
+                        {
+                            let ssub = sys_subtab();
+                            rsx! {
+                                div { class: "id-head",
+                                    div { class: "id-title",
+                                        Icon { name: "settings".to_owned(), size: 20 }
+                                        span { "System & PQ Authority" }
+                                    }
+                                    div { class: "id-actions",
+                                        for (key, label) in [
+                                            ("domain", "Domain & JWKS"),
+                                            ("tokens", "PQ Tokens"),
+                                            ("policies", "Policies"),
+                                            ("recycle", "Recycle Bin"),
+                                        ] {
+                                            {
+                                                let k = key.to_owned();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if ssub == key { "id-btn primary" } else { "id-btn" },
+                                                        onclick: move |_| sys_subtab.set(k.clone()),
+                                                        "{label}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if ssub == "domain" {
+                                    div { class: "id-box", style: "margin-bottom:var(--s4)",
+                                        div { class: "id-box-head",
+                                            span { "Domain Information" }
+                                            span { class: "id-mono mute", "{snap.readyz.status}" }
+                                        }
+                                        table { class: "id-table",
+                                            tbody {
+                                                tr { td { class: "mute", "Domain" } td { class: "id-mono", "{snap.domain.domain}" } }
+                                                tr { td { class: "mute", "Display name" } td { "{snap.domain.display_name}" } }
+                                                tr { td { class: "mute", "Level" } td { "{snap.domain.level}" } }
+                                                tr { td { class: "mute", "Origin" } td { class: "id-mono", "{snap.domain.public_origin}" } }
+                                            }
+                                        }
+                                    }
+                                    div { class: "id-box",
+                                        div { class: "id-box-head",
+                                            span {
+                                                Icon { name: "shield".to_owned(), size: 15 }
+                                                "Active ML-DSA-65 PQ JWKS Keys ({snap.jwks_keys.len()})"
+                                            }
+                                        }
+                                        if snap.jwks_keys.is_empty() {
+                                            div { class: "id-empty", "No JWKS keys published." }
+                                        } else {
+                                            table { class: "id-table",
+                                                thead { tr { th { "KID" } th { "Alg" } th { "Status" } } }
+                                                tbody {
+                                                    for k in &snap.jwks_keys {
+                                                        tr {
+                                                            td { class: "id-mono", "{k.kid}" }
+                                                            td { "{k.alg}" }
+                                                            td { Badge { label: if k.active { "signing" } else { "verify-only" }, tone: StatusTone::Ok } }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if ssub == "recycle" {
+                                    div { class: "id-box",
+                                        div { class: "id-box-head", span { "Recycle Bin ({snap.recycle_bin.len()})" } }
+                                        if snap.recycle_bin.is_empty() {
+                                            div { class: "id-empty", "Recycle bin is empty." }
+                                        } else {
+                                            table { class: "id-table",
+                                                thead { tr { th { "Name" } th { "UUID" } th { "Classes" } } }
+                                                tbody {
+                                                    for obj in &snap.recycle_bin {
+                                                        tr {
+                                                            td { b { "{obj.name}" } }
+                                                            td { class: "id-mono mute", "{obj.uuid}" }
+                                                            td { "{obj.classes.join(\", \")}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if active_tab == "tokens" || (active_tab == "system" && sys_subtab() == "tokens") {
                         div { class: "id-head",
                             div { class: "id-title",
                                 Icon { name: "key".to_owned(), size: 20 }
@@ -799,7 +937,7 @@ pub fn GateView(
                         }
                     }
 
-                    if active_tab == "policies" {
+                    if active_tab == "policies" || (active_tab == "system" && sys_subtab() == "policies") {
                         div { class: "id-head",
                             div { class: "id-title",
                                 Icon { name: "shield".to_owned(), size: 20 }

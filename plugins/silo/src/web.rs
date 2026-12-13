@@ -302,6 +302,30 @@ pub fn SiloView(
                     }
                 }
                 div { class: "spacer" }
+                {
+                    let bdel = active_bucket.clone();
+                    let c_del = transport.clone();
+                    rsx! {
+                        ConfirmButton {
+                            label: "Delete bucket".to_owned(),
+                            on_confirm: move |_| {
+                                let client = c_del.clone();
+                                let bn = bdel.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.delete_bucket(&client, bn).await {
+                                        Ok(res) => {
+                                            st.active_bucket = None;
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                    store.set(st);
+                                });
+                            }
+                        }
+                    }
+                }
                 if !current.selected_keys.is_empty() {
                     {
                         let c = transport.clone();
@@ -508,55 +532,42 @@ pub fn SiloView(
                     for b in buckets {
                         {
                             let bname = b.name.clone();
-                            let bdel = b.name.clone();
                             let c_open = transport.clone();
-                            let c_del = transport.clone();
+                            let ver_label = b.versioning.as_deref().unwrap_or("Disabled");
+                            let ver_tone = if ver_label.eq_ignore_ascii_case("enabled") {
+                                StatusTone::Ok
+                            } else {
+                                StatusTone::None
+                            };
+                            let access_label = if b.public_read { "download" } else { "none" };
+                            let access_tone = if b.public_read {
+                                StatusTone::Warn
+                            } else {
+                                StatusTone::None
+                            };
                             rsx! {
-                                div { class: "tile",
+                                a {
+                                    class: "tile",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        let client = c_open.clone();
+                                        let bn = bname.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.open_bucket(&client, bn, String::new()).await;
+                                            store.set(st);
+                                        });
+                                    },
                                     h3 {
                                         StatusDot { tone: StatusTone::Ok }
-                                        a {
-                                            href: "#",
-                                            style: "color: inherit; text-decoration: none;",
-                                            onclick: move |e| {
-                                                e.prevent_default();
-                                                let client = c_open.clone();
-                                                let bn = bname.clone();
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    st.open_bucket(&client, bn, String::new()).await;
-                                                    store.set(st);
-                                                });
-                                            },
-                                            "{b.name}"
-                                        }
-                                        Badge {
-                                            label: if b.public_read { "public" } else { "private" },
-                                            tone: if b.public_read { StatusTone::Warn } else { StatusTone::None }
-                                        }
+                                        "{b.name}"
                                     }
                                     dl {
-                                        dt { "objects" } dd { "{b.objects.map(|n| n.to_string()).unwrap_or_else(|| \"—\".into())}" }
-                                        dt { "size" } dd { "{b.size_bytes.map(format_bytes).unwrap_or_else(|| \"—\".into())}" }
-                                        dt { "quota" } dd { "{b.quota_bytes.map(format_bytes).unwrap_or_else(|| \"unlimited\".into())}" }
-                                        dt { "versioning" } dd { "{b.versioning.as_deref().unwrap_or(\"—\")}" }
-                                    }
-                                    div { class: "foot",
-                                        ConfirmButton {
-                                            label: "Delete".to_owned(),
-                                            on_confirm: move |_| {
-                                                let client = c_del.clone();
-                                                let bn = bdel.clone();
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    match st.delete_bucket(&client, bn).await {
-                                                        Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                                    }
-                                                    store.set(st);
-                                                });
-                                            }
-                                        }
+                                        dt { "objects" } dd { "{b.objects.map(|n| n.to_string()).unwrap_or_else(|| \"0\".into())}" }
+                                        dt { "size" } dd { "{b.size_bytes.map(format_bytes).unwrap_or_else(|| \"0 B\".into())}" }
+                                        dt { "access" } dd { Badge { label: access_label, tone: access_tone } }
+                                        dt { "versioning" } dd { Badge { label: ver_label.to_owned(), tone: ver_tone } }
                                     }
                                 }
                             }

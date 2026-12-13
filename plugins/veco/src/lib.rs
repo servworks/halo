@@ -15,8 +15,10 @@ pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("veco", "veco", "Repositories & wikis", "repo")
         .with_url("https://veco.bresilla.com/")
         .with_nav(vec![
-            nav_item("repos", "Explore"),
-            nav_item("search", "Search"),
+            nav_item("profile", "Profile"),
+            nav_item("issues", "Issues"),
+            nav_item("patches", "Patches"),
+            nav_item("explore", "Explore"),
         ])
 }
 

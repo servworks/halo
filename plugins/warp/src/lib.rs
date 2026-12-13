@@ -18,9 +18,9 @@ pub fn manifest() -> PluginManifest {
             nav_item("overview", "Meshes"),
             nav_item("devices", "Devices"),
             nav_item("tunnels", "Expose"),
-            nav_item("ssh", "SSH & Files"),
+            nav_item("edges", "Edges"),
             nav_item("posture", "Security"),
-            nav_item("audit", "Audit"),
+            nav_item("topology", "Topology"),
         ]);
     m.admin_only = true;
     m

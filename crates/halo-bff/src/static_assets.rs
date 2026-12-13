@@ -17,31 +17,60 @@ pub struct StaticAssets {
     pub dist_dir: Option<PathBuf>,
     pub css_body: String,
     pub css_etag: String,
+    pub asset_ver: String,
     pub js_entry: Option<String>,
 }
 
 impl StaticAssets {
     pub fn load(dist_dir: Option<PathBuf>, app_id: &str) -> Self {
         let css_body = tokens::generate_css_for_app(app_id);
-        let css_etag = format!(
-            "\"{}\"",
-            &hex::encode(Sha256::digest(css_body.as_bytes()))[..16]
-        );
         let js_entry = dist_dir.as_deref().and_then(discover_js_entry);
+        let mut hasher = Sha256::new();
+        hasher.update(css_body.as_bytes());
+        hasher.update(INIT_JS.as_bytes());
+        if let (Some(dir), Some(js)) = (&dist_dir, &js_entry) {
+            hasher.update(js.as_bytes());
+            if let Ok(meta) = std::fs::metadata(dir.join(js)) {
+                hasher.update(meta.len().to_le_bytes());
+            }
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                let mut names: Vec<String> = entries
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.ends_with(".wasm"))
+                    .collect();
+                names.sort();
+                for name in names {
+                    hasher.update(name.as_bytes());
+                    if let Ok(meta) = std::fs::metadata(dir.join(&name)) {
+                        hasher.update(meta.len().to_le_bytes());
+                    }
+                }
+            }
+        }
+        let digest = hex::encode(hasher.finalize());
+        let asset_ver = digest[..12].to_owned();
+        let css_etag = format!("\"{}\"", &digest[..16]);
         Self {
             dist_dir,
             css_body,
             css_etag,
+            asset_ver,
             js_entry,
         }
     }
 
     /// Minimal SPA bootstrap shell mounting `halo-web` with pre-paint accent/theme initialization.
     pub fn spa_shell(&self, app_id: &str, title: &str) -> String {
+        let ver = &self.asset_ver;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let script_tag = if self.js_entry.is_some() {
-            r#"<script type="module" src="/assets/boot.js"></script>"#
+            format!(r#"<script type="module" src="/assets/boot.js?v={ver}"></script>"#)
         } else {
-            ""
+            String::new()
         };
         format!(
             r#"<!doctype html>
@@ -50,10 +79,11 @@ impl StaticAssets {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="halo-app" content="{app}">
+<meta name="halo-now" content="{now}">
 <title>{title}</title>
-<link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
-<script src="/assets/init.js"></script>
-<link rel="stylesheet" href="/assets/halo.css">
+<link rel="icon" type="image/svg+xml" href="/assets/logo.svg?v={ver}">
+<script src="/assets/init.js?v={ver}"></script>
+<link rel="stylesheet" href="/assets/halo.css?v={ver}">
 </head>
 <body>
 <div id="main"></div>
@@ -61,7 +91,10 @@ impl StaticAssets {
 </body>
 </html>"#,
             app = app_id,
+            now = now,
             title = title,
+            ver = ver,
+            script_tag = script_tag,
         )
     }
 }
@@ -110,10 +143,7 @@ pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMa
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/css; charset=utf-8"),
     );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     if let Ok(v) = HeaderValue::from_str(&state.assets.css_etag) {
         headers.insert(header::ETAG, v);
     }
@@ -122,19 +152,23 @@ pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMa
 }
 
 const INIT_JS: &str = r#"(function(){
-  var COOKIE="bresilla_hue", KEY="accent-hue";
+  var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom";
   var host=location.hostname||"";
   var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
   function valid(v){if(!v)return null;var n=Number(v);return Number.isInteger(n)&&n>=0&&n<360?String(n):null;}
-  function readCookie(){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===COOKIE)return valid(decodeURIComponent(p[i].slice(idx+1)));}}catch(_){}return null;}
-  function readStorage(){try{return valid(localStorage.getItem(KEY));}catch(_){return null;}}
-  function save(h){try{localStorage.setItem(KEY,h);}catch(_){}try{var a=COOKIE+"="+encodeURIComponent(h)+"; Path=/; SameSite=Lax";if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
+  function validZoom(v){if(!v)return null;var n=Number(v);return Number.isFinite(n)&&n>=0.5&&n<=2.5?Math.round(n*100)/100:null;}
+  function readCookie(name){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===name)return decodeURIComponent(p[i].slice(idx+1));}}catch(_){}return null;}
+  function writeCookie(name,val,maxAge){try{var a=name+"="+encodeURIComponent(val)+"; Path=/; SameSite=Lax";if(maxAge)a+="; Max-Age="+maxAge;if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
+  function readStorage(k){try{return localStorage.getItem(k);}catch(_){return null;}}
+  function writeStorage(k,v){try{localStorage.setItem(k,v);}catch(_){}}
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
   var reload=nav&&nav.type==="reload";
-  var hue=reload?null:(shared?(readCookie()||readStorage()):(readStorage()||readCookie()));
+  var hue=reload?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));
   if(hue===null)hue=String(Math.floor(Math.random()*360));
   document.documentElement.style.setProperty("--accent","hsl("+hue+" 65% 50%)");
-  save(hue);
+  writeStorage(KEY,hue);writeCookie(COOKIE,hue,0);
+  var z=shared?(validZoom(readCookie(ZCOOKIE))||validZoom(readStorage(ZKEY))):(validZoom(readStorage(ZKEY))||validZoom(readCookie(ZCOOKIE)));
+  if(z&&z!==1)document.documentElement.style.setProperty("zoom",String(z));
 })();
 "#;
 
@@ -152,10 +186,7 @@ pub async fn serve_asset(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/javascript; charset=utf-8"),
         );
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=3600"),
-        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         apply_security_headers(&mut headers);
         return (StatusCode::OK, headers, INIT_JS).into_response();
     }
@@ -176,7 +207,10 @@ pub async fn serve_asset(
         let Some(js) = &state.assets.js_entry else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let body = format!("import init from \"/assets/{js}\";\ninit();\n");
+        let body = format!(
+            "import init from \"/assets/{js}?v={}\";\ninit();\n",
+            state.assets.asset_ver
+        );
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
@@ -212,10 +246,7 @@ pub async fn serve_asset(
     let mime = content_type_for(&rel);
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     if is_br {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));

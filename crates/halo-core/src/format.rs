@@ -81,6 +81,32 @@ pub fn format_duration_between(start: Option<&str>, end: Option<&str>) -> String
     format_duration((e - s).max(0) as u64)
 }
 
+/// Formats an ISO-8601 timestamp as compact relative age (`just now`, `5m ago`, `2h ago`, `6d ago`).
+pub fn format_ago_iso(iso: &str, now_secs: i64) -> String {
+    let Some(ts) = parse_iso_to_epoch(iso) else {
+        return if iso.len() >= 16 {
+            iso[..16].replace('T', " ")
+        } else if !iso.is_empty() {
+            iso.to_owned()
+        } else {
+            "—".to_owned()
+        };
+    };
+    if now_secs <= 0 {
+        return iso[..iso.len().min(16)].replace('T', " ");
+    }
+    let ago = (now_secs - ts).max(0) as u64;
+    if ago >= 86_400 {
+        format!("{}d ago", ago / 86_400)
+    } else if ago >= 3600 {
+        format!("{}h ago", ago / 3600)
+    } else if ago >= 60 {
+        format!("{}m ago", ago / 60)
+    } else {
+        "just now".to_owned()
+    }
+}
+
 /// Formats a byte count using binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];

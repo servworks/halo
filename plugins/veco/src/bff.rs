@@ -838,6 +838,9 @@ impl VecoBackend {
                     }
                 },
                 email: s(&u, "email"),
+                bio: s(&u, "bio"),
+                location: s(&u, "location"),
+                website: s(&u, "website"),
                 is_admin: u.get("is_admin").and_then(|b| b.as_bool()).unwrap_or(false),
                 radicle_did: u
                     .get("radicle_did")
@@ -1702,6 +1705,32 @@ fn parse_repo_summary(v: serde_json::Value) -> GitRepoSummary {
                 .unwrap_or(0)
         })
         .unwrap_or(0);
+    let forks = rec
+        .get("forks")
+        .or_else(|| rec.get("forks_count"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let patches_count = rec
+        .get("patches_count")
+        .and_then(|x| x.as_u64())
+        .or_else(|| {
+            rec.get("patches")
+                .and_then(|p| p.as_array().map(|a| a.len() as u64))
+        })
+        .unwrap_or(0);
+    let issues_count = rec
+        .get("issues_count")
+        .or_else(|| rec.get("open_issues_count"))
+        .and_then(|x| x.as_u64())
+        .or_else(|| {
+            rec.get("issues")
+                .and_then(|i| i.as_array().map(|a| a.len() as u64))
+        })
+        .unwrap_or(0);
+    let starred = rec
+        .get("starred")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
     let mirrors_count = rec
         .get("mirrors")
         .or_else(|| rec.get("mirror_links"))
@@ -1744,6 +1773,10 @@ fn parse_repo_summary(v: serde_json::Value) -> GitRepoSummary {
         branches: s_arr(rec.get("branches")),
         tags: s_arr(rec.get("tags")),
         stars,
+        forks,
+        patches_count,
+        issues_count,
+        starred,
         mirrors_count,
         radicle_published,
         radicle_rid,

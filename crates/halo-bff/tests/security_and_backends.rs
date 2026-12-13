@@ -809,7 +809,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     )
     .unwrap();
     assert!(html.contains(r#"<meta name="halo-app" content="silo">"#));
-    assert!(html.contains(r#"src="/assets/boot.js""#));
+    assert!(html.contains(r#"src="/assets/boot.js?v="#));
 
     let br = arouter
         .oneshot(
