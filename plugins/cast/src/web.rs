@@ -3,6 +3,7 @@
 use crate::protocol::{LogStreamEvent, PutSecretReq, RepoSummary, RunSummary, TriggerRunReq};
 use crate::state::{CastStore, LoadState};
 use dioxus::prelude::*;
+use halo_core::format::format_duration_between;
 use halo_plugin::{
     kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
@@ -677,13 +678,14 @@ pub fn CastView(
                                         div { class: "empty", "nothing evaluated yet" }
                                     } else {
                                         table {
-                                            thead { tr { th { "attribute" } th { "system" } th { "status" } th { "publications" } th { "" } } }
+                                            thead { tr { th { "attribute" } th { "system" } th { "status" } th { "took" } th { "publications" } th { "" } } }
                                             tbody {
                                                 for job in &detail.jobs {
                                                     {
                                                         let jid = job.id.clone();
                                                         let stream_slot = log_stream.clone();
                                                         let jtone = status_tone(&job.status);
+                                                        let took = format_duration_between(job.started_at.as_deref(), job.finished_at.as_deref());
                                                         rsx! {
                                                             tr {
                                                                 td {
@@ -699,6 +701,7 @@ pub fn CastView(
                                                                     if job.cached { span { class: "mute", " cached" } }
                                                                     if let Some(pin) = &job.pin { span { class: "mute", " pin {pin}" } }
                                                                 }
+                                                                td { class: "mute nowrap", "{took}" }
                                                                 td {
                                                                     for pub_item in &job.publications {
                                                                         {
@@ -909,7 +912,7 @@ pub fn CastView(
                                 div { class: "empty", "no builds yet: push a commit" }
                             } else {
                                 table {
-                                    thead { tr { th { "build" } th { "status" } th { "for" } th { "commit" } th { "started" } } }
+                                    thead { tr { th { "build" } th { "status" } th { "for" } th { "commit" } th { "started" } th { "took" } } }
                                     tbody {
                                         for b in runs {
                                             {
@@ -917,6 +920,10 @@ pub fn CastView(
                                                 let brepo = repo.full_name.clone();
                                                 let c_b = transport.clone();
                                                 let short_sha = &b.commit[..b.commit.len().min(10)];
+                                                let took = format_duration_between(
+                                                    b.started_at.as_deref().or(Some(b.created_at.as_str())),
+                                                    b.finished_at.as_deref(),
+                                                );
                                                 rsx! {
                                                     tr {
                                                         td {
@@ -939,7 +946,8 @@ pub fn CastView(
                                                         td { Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
                                                         td { "{b.branch}" }
                                                         td { code { "{short_sha}" } }
-                                                        td { class: "mute", "{fmt_when(&b.created_at)}" }
+                                                        td { class: "mute nowrap", "{fmt_when(&b.created_at)}" }
+                                                        td { class: "mute nowrap", "{took}" }
                                                     }
                                                 }
                                             }
@@ -1186,7 +1194,7 @@ pub fn CastView(
                         }
                         div {
                             table {
-                                thead { tr { th { "repository" } th { "build" } th { "status" } th { "for" } th { "started" } } }
+                                thead { tr { th { "repository" } th { "build" } th { "status" } th { "for" } th { "started" } th { "took" } } }
                                 tbody {
                                     for b in recent {
                                         {
@@ -1194,6 +1202,10 @@ pub fn CastView(
                                             let rfull2 = b.repo.clone();
                                             let bid = b.id.clone();
                                             let c_open = transport.clone();
+                                            let took = format_duration_between(
+                                                b.started_at.as_deref().or(Some(b.created_at.as_str())),
+                                                b.finished_at.as_deref(),
+                                            );
                                             rsx! {
                                                 tr {
                                                     td {
@@ -1225,7 +1237,8 @@ pub fn CastView(
                                                     }
                                                     td { Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
                                                     td { "{b.branch}" }
-                                                    td { class: "mute", "{fmt_when(&b.created_at)}" }
+                                                    td { class: "mute nowrap", "{fmt_when(&b.created_at)}" }
+                                                    td { class: "mute nowrap", "{took}" }
                                                 }
                                             }
                                         }

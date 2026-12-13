@@ -5,7 +5,7 @@ use crate::state::{LoadState, SiloStore};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot},
+    kit::{Badge, ConfirmButton, CopyButton, Icon, PageBand, SshKeysPanel, StatusDot},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone};
@@ -115,10 +115,12 @@ pub fn SiloView(
                     div { class: "cred-row",
                         span { class: "mute", "Access Key:" }
                         code { "{created.access_key_id}" }
+                        CopyButton { text: created.access_key_id.clone(), title: "Copy access key".to_owned() }
                     }
                     div { class: "cred-row",
                         span { class: "mute", "Secret Key:" }
                         code { "{created.secret_access_key}" }
+                        CopyButton { text: created.secret_access_key.clone(), title: "Copy secret key".to_owned() }
                     }
                 }
             }
@@ -271,6 +273,7 @@ pub fn SiloView(
                     h4 { "Presigned share link ({link.ttl_seconds}s)" }
                     div { class: "share-box",
                         pre { "{link.url}" }
+                        CopyButton { text: link.url.clone(), title: "Copy link".to_owned() }
                     }
                 }
             }
@@ -437,6 +440,7 @@ pub fn SiloView(
             div { class: "endpoint-strip",
                 span { "S3 API:" }
                 code { "https://silo.bresilla.com" }
+                CopyButton { text: "https://silo.bresilla.com".to_owned(), title: "Copy S3 endpoint".to_owned() }
             }
 
             div { class: "tb",

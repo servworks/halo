@@ -522,7 +522,8 @@ impl SiloBackend {
                 created_at: b.get("created_at").and_then(|v| {
                     v.as_str()
                         .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_i64().map(halo_core::format::epoch_to_iso))
+                        .filter(|s| !s.is_empty())
                 }),
                 objects: b.get("objects").and_then(|v| v.as_u64()),
                 size_bytes: used,
@@ -952,17 +953,20 @@ impl SiloBackend {
                 created_at: k.get("created_at").and_then(|v| {
                     v.as_str()
                         .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_i64().map(halo_core::format::epoch_to_iso))
+                        .filter(|s| !s.is_empty())
                 }),
                 last_used_at: k.get("last_used_at").and_then(|v| {
                     v.as_str()
                         .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_i64().map(halo_core::format::epoch_to_iso))
+                        .filter(|s| !s.is_empty())
                 }),
                 expires_at: k.get("expires_at").and_then(|v| {
                     v.as_str()
                         .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_i64().map(halo_core::format::epoch_to_iso))
+                        .filter(|s| !s.is_empty())
                 }),
             });
         }
@@ -1000,7 +1004,8 @@ impl SiloBackend {
             expires_at: val.get("expires_at").and_then(|v| {
                 v.as_str()
                     .map(str::to_owned)
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+                    .or_else(|| v.as_i64().map(halo_core::format::epoch_to_iso))
+                    .filter(|s| !s.is_empty())
             }),
         })
     }

@@ -8,7 +8,7 @@ use crate::state::{LoadState, WarpStore};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot},
+    kit::{Badge, ConfirmButton, CopyButton, Icon, PageBand, SshKeysPanel, StatusDot},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone};
@@ -85,10 +85,19 @@ pub fn WarpView(
         _ => ("Meshes", "globe"),
     };
 
+    let band_summary = current.snapshot.data().map(|snap| {
+        let nets = snap.stats.networks;
+        let devs = snap.stats.devices_online;
+        let total = snap.stats.devices_total;
+        let domain = snap.ops.edge_domain.clone();
+        rsx! { span { "{nets} central · {devs}/{total} online · {domain}" } }
+    });
+
     rsx! {
         PageBand {
             title: band_title.to_owned(),
             icon: band_icon.to_owned(),
+            summary: band_summary,
         }
 
         if active_tab == "sshkeys" {
@@ -163,6 +172,7 @@ pub fn WarpView(
                                                 div { class: "cidr-row",
                                                     span { "CIDR" }
                                                     code { "{net.cidr}" }
+                                                    CopyButton { text: net.cidr.clone(), title: "Copy CIDR".to_owned() }
                                                 }
                                                 div { class: "stats",
                                                     span { small { "Online" } b { "{online}/{total}" } }
@@ -494,6 +504,7 @@ pub fn WarpView(
                                         b { StatusDot { tone: StatusTone::Ok } "{minted.kind}" }
                                     }
                                     div { class: "cmd",
+                                        CopyButton { text: minted.token.clone(), title: "Copy token".to_owned() }
                                         pre { "{minted.token}" }
                                     }
                                 }

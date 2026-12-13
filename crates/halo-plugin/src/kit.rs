@@ -120,6 +120,28 @@ pub fn PageBand(
 }
 
 #[component]
+pub fn CopyButton(text: String, #[props(default = "Copy".to_owned())] title: String) -> Element {
+    let mut copied = use_signal(|| false);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "iconbtn",
+            title: "{title}",
+            aria_label: "{title}",
+            "data-copied": if copied() { "1" } else { "" },
+            onclick: move |_| {
+                if let Some(win) = web_sys::window() {
+                    let clip = win.navigator().clipboard();
+                    let _ = clip.write_text(&text);
+                    copied.set(true);
+                }
+            },
+            Icon { name: if copied() { "check".to_owned() } else { "copy".to_owned() }, size: 15 }
+        }
+    }
+}
+
+#[component]
 pub fn StatusDot(tone: StatusTone) -> Element {
     let cls = format!("st {}", tone.css_class());
     rsx! { span { class: "{cls}" } }

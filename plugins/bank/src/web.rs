@@ -3,9 +3,9 @@
 use crate::protocol::{CreateBankTokenReq, CreateCacheReq, PathRetentionState, PutPinReq};
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
-use halo_core::format::format_bytes;
+use halo_core::format::{format_bytes, format_count};
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, Icon, PageBand, SshKeysPanel},
+    kit::{Badge, BandTab, ConfirmButton, CopyButton, Icon, PageBand, SshKeysPanel},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone};
@@ -293,7 +293,10 @@ pub fn BankView(
             if let Some(created) = &current.last_created_token {
                 div { class: "token-banner",
                     b { "New token — copy now, it is never shown again" }
-                    div { class: "cmd", pre { "{created.token}" } }
+                    div { class: "cmd",
+                        CopyButton { text: created.token.clone(), title: "Copy token".to_owned() }
+                        pre { "{created.token}" }
+                    }
                 }
             }
             section { class: "set",
@@ -420,7 +423,7 @@ pub fn BankView(
                 div { class: "kpis",
                     div { class: "kpi",
                         span { class: "label", "Valid chunks" }
-                        span { class: "val", "{ov.storage.valid_chunks}" }
+                        span { class: "val", "{format_count(ov.storage.valid_chunks)}" }
                         span { class: "sub", "{format_bytes(ov.storage.stored_bytes)} stored" }
                     }
                     div { class: "kpi",
@@ -551,24 +554,25 @@ pub fn BankView(
                 div { class: "key",
                     span { class: "mute", "Public signing key" }
                     code { "{cache.public_key}" }
+                    CopyButton { text: cache.public_key.clone(), title: "Copy signing key".to_owned() }
                 }
                 div { class: "connect-grid", style: "margin-top: 16px;",
                     div { class: "cmd-card",
                         div { class: "ch", b { "NixOS module" } span { class: "mute", "configuration.nix" } }
-                        div { class: "cb", div { class: "cmd", pre { "{nixos_snippet}" } } }
+                        div { class: "cb", div { class: "cmd", CopyButton { text: nixos_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{nixos_snippet}" } } }
                     }
                     div { class: "cmd-card",
                         div { class: "ch", b { "nix.conf" } span { class: "mute", "/etc/nix/nix.conf" } }
-                        div { class: "cb", div { class: "cmd", pre { "{nix_conf_snippet}" } } }
+                        div { class: "cb", div { class: "cmd", CopyButton { text: nix_conf_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{nix_conf_snippet}" } } }
                     }
                     div { class: "cmd-card",
                         div { class: "ch", b { "Flake nixConfig" } span { class: "mute", "flake.nix" } }
-                        div { class: "cb", div { class: "cmd", pre { "{flake_snippet}" } } }
+                        div { class: "cb", div { class: "cmd", CopyButton { text: flake_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{flake_snippet}" } } }
                     }
                     div { class: "cmd-card",
                         div { class: "ch", b { "Push builds" } span { class: "mute", "bank CLI" } }
                         div { class: "cb",
-                            div { class: "cmd", pre { "{push_snippet}" } }
+                            div { class: "cmd", CopyButton { text: push_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{push_snippet}" } }
                             p { class: "mute", style: "margin:0", "Served over NetBird on {public_url}." }
                         }
                     }
@@ -673,17 +677,17 @@ pub fn BankView(
                         div { class: "kpi",
                             span { class: "label", "Stored on disk" }
                             span { class: "val", "{format_bytes(stored)}" }
-                            span { class: "sub", "{ov.storage.valid_chunks} valid chunks" }
+                            span { class: "sub", "{format_count(ov.storage.valid_chunks)} valid chunks" }
                         }
                         div { class: "kpi",
                             span { class: "label", "Caches" }
                             span { class: "val", "{ov.caches.len()}" }
-                            span { class: "sub", "{total_paths} store paths" }
+                            span { class: "sub", "{format_count(total_paths)} store paths" }
                         }
                         div { class: "kpi",
                             span { class: "label", "Active pins" }
                             span { class: "val", "{ov.pins.len()}" }
-                            span { class: "sub", "{total_unpinned} unpinned >24h" }
+                            span { class: "sub", "{format_count(total_unpinned)} unpinned >24h" }
                         }
                         div { class: "kpi",
                             span { class: "label", "Cleanup" }
@@ -838,11 +842,12 @@ pub fn BankView(
                                             }
                                             div { class: "stats",
                                                 span { small { "Size" } b { "{format_bytes(c_item.total_size_bytes)}" } }
-                                                span { small { "Paths" } b { "{c_item.path_count}" } }
-                                                span { small { "Pins" } b { "{c_item.pin_count}" } }
+                                                span { small { "Paths" } b { "{format_count(c_item.path_count)}" } }
+                                                span { small { "Pins" } b { "{format_count(c_item.pin_count)}" } }
                                             }
                                             div { class: "url-row",
                                                 code { "{sub_url}" }
+                                                CopyButton { text: sub_url.clone(), title: "Copy substituter URL".to_owned() }
                                             }
                                             div { class: "card-actions",
                                                 span { "Last push {fmt_when(c_item.newest_push.as_deref())}" }

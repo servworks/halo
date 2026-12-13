@@ -1052,10 +1052,7 @@ impl CastBackend {
                     .unwrap_or("")
                     .to_owned(),
                 scope: repo.unwrap_or("global").to_owned(),
-                updated_at: s
-                    .get("updated_at")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned),
+                updated_at: opt_ts_field(&s, "updated_at", "updatedAt"),
                 saved: true,
             })
             .collect())
@@ -1178,6 +1175,36 @@ fn opt_str_field(v: &serde_json::Value, a: &str, b: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn opt_ts_field(v: &serde_json::Value, a: &str, b: &str) -> Option<String> {
+    let raw = v.get(a).or_else(|| v.get(b))?;
+    if let Some(n) = raw.as_i64() {
+        let iso = halo_core::format::epoch_to_iso(n);
+        return (!iso.is_empty()).then_some(iso);
+    }
+    if let Some(f) = raw.as_f64()
+        && f.is_finite()
+        && f > 0.0
+    {
+        let iso = halo_core::format::epoch_to_iso(f as i64);
+        return (!iso.is_empty()).then_some(iso);
+    }
+    let s = raw.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.bytes().all(|c| c.is_ascii_digit())
+        && let Ok(n) = s.parse::<i64>()
+    {
+        let iso = halo_core::format::epoch_to_iso(n);
+        return (!iso.is_empty()).then_some(iso);
+    }
+    Some(s.to_owned())
+}
+
+fn ts_field(v: &serde_json::Value, a: &str, b: &str) -> String {
+    opt_ts_field(v, a, b).unwrap_or_default()
+}
+
 fn parse_repo_summary(v: serde_json::Value) -> RepoSummary {
     let owner = str_field(&v, "owner", "namespace");
     let name = str_field(&v, "name", "repo");
@@ -1201,7 +1228,7 @@ fn parse_repo_summary(v: serde_json::Value) -> RepoSummary {
         enabled: v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true),
         private: v.get("private").and_then(|b| b.as_bool()).unwrap_or(false),
         poll_interval: v.get("poll_interval").and_then(|n| n.as_u64()).unwrap_or(0),
-        created_at: str_field(&v, "created_at", "createdAt"),
+        created_at: ts_field(&v, "created_at", "createdAt"),
     }
 }
 
@@ -1216,22 +1243,29 @@ fn parse_run_summary(v: serde_json::Value) -> RunSummary {
         tag: t.get("tag").and_then(|x| x.as_str()).map(str::to_owned),
         source: t.get("source").and_then(|x| x.as_str()).map(str::to_owned),
     });
+    let base_branch = str_field(&v, "branch", "ref");
+    let branch = match trigger.as_ref().and_then(|t| t.tag.as_deref()) {
+        Some(tag) if !tag.is_empty() && !base_branch.contains(tag) => {
+            format!("{base_branch} · tag {tag}")
+        }
+        _ => base_branch,
+    };
     RunSummary {
         id: str_field(&v, "id", "id"),
         number: v.get("number").and_then(|n| n.as_i64()),
         repo_id: str_field(&v, "repo_id", "repoId"),
         repo: str_field(&v, "repo", "repo_name"),
-        branch: str_field(&v, "branch", "ref"),
-        commit: str_field(&v, "commit", "sha"),
+        branch,
+        commit: str_field(&v, "commit", "commit_sha"),
         pr_number: v
             .get("pr_number")
             .or_else(|| v.get("prNumber"))
             .and_then(|n| n.as_i64()),
         status: str_field(&v, "status", "state"),
         priority: v.get("priority").and_then(|n| n.as_i64()).unwrap_or(0) as i32,
-        created_at: str_field(&v, "created_at", "createdAt"),
-        started_at: opt_str_field(&v, "started_at", "startedAt"),
-        finished_at: opt_str_field(&v, "finished_at", "finishedAt"),
+        created_at: ts_field(&v, "created_at", "createdAt"),
+        started_at: opt_ts_field(&v, "started_at", "startedAt"),
+        finished_at: opt_ts_field(&v, "finished_at", "finishedAt"),
         eval_log_id: opt_str_field(&v, "eval_log_id", "evalLogId"),
         error: opt_str_field(&v, "error", "error"),
         trigger,
@@ -1262,7 +1296,7 @@ fn parse_warnings(v: Option<&serde_json::Value>) -> Vec<EvalWarning> {
 
 fn parse_job_detail(v: serde_json::Value, _base_url: &str) -> JobDetail {
     let id = str_field(&v, "id", "id");
-    let publications = v
+    let publications: Vec<JobPublication> = v
         .get("publications")
         .and_then(|a| a.as_array())
         .map(|arr| {
@@ -1274,7 +1308,7 @@ fn parse_job_detail(v: serde_json::Value, _base_url: &str) -> JobDetail {
                     status: str_field(p, "status", "status"),
                     attempts: p.get("attempts").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
                     last_error: opt_str_field(p, "last_error", "lastError"),
-                    next_attempt_at: opt_str_field(p, "next_attempt_at", "nextAttemptAt"),
+                    next_attempt_at: opt_ts_field(p, "next_attempt_at", "nextAttemptAt"),
                 })
                 .collect()
         })
@@ -1304,6 +1338,17 @@ fn parse_job_detail(v: serde_json::Value, _base_url: &str) -> JobDetail {
                 .collect()
         })
         .unwrap_or_default();
+    let raw_status = str_field(&v, "status", "state");
+    let cached = raw_status == "cached"
+        || v.get("cached").and_then(|b| b.as_bool()).unwrap_or(false)
+        || v.get("cache_status").and_then(|s| s.as_str()) == Some("cached");
+    let status = if raw_status == "cached" {
+        "succeeded".to_owned()
+    } else {
+        raw_status
+    };
+    let pin = opt_str_field(&v, "pin", "pin")
+        .or_else(|| publications.iter().find_map(|p| p.pin_name.clone()));
     JobDetail {
         id,
         run_id: str_field(&v, "run_id", "runId"),
@@ -1311,8 +1356,8 @@ fn parse_job_detail(v: serde_json::Value, _base_url: &str) -> JobDetail {
         source_attr: opt_str_field(&v, "source_attr", "sourceAttr"),
         recipe: opt_str_field(&v, "recipe", "recipe"),
         system: str_field(&v, "system", "system"),
-        status: str_field(&v, "status", "state"),
-        cached: v.get("cached").and_then(|b| b.as_bool()).unwrap_or(false),
+        status,
+        cached,
         builder: opt_str_field(&v, "builder", "builder"),
         drv_path: opt_str_field(&v, "drv_path", "drvPath"),
         outputs: v
@@ -1326,9 +1371,9 @@ fn parse_job_detail(v: serde_json::Value, _base_url: &str) -> JobDetail {
             .unwrap_or_default(),
         publications,
         artifacts,
-        pin: opt_str_field(&v, "pin", "pin"),
-        started_at: opt_str_field(&v, "started_at", "startedAt"),
-        finished_at: opt_str_field(&v, "finished_at", "finishedAt"),
+        pin,
+        started_at: opt_ts_field(&v, "started_at", "startedAt"),
+        finished_at: opt_ts_field(&v, "finished_at", "finishedAt"),
         attempts: v.get("attempts").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         log_id: opt_str_field(&v, "log_id", "logId"),
         error: opt_str_field(&v, "error", "error"),
@@ -1372,7 +1417,7 @@ fn parse_builder(v: serde_json::Value) -> BuilderSummary {
             .unwrap_or_default(),
         enabled: v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true),
         host_key: str_field(&v, "host_key", "hostKey"),
-        last_check: opt_str_field(&v, "last_check", "lastCheck"),
+        last_check: opt_ts_field(&v, "last_check", "lastCheck"),
         last_error: opt_str_field(&v, "last_error", "lastError"),
     }
 }

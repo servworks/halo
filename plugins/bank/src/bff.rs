@@ -650,7 +650,11 @@ impl BankBackend {
         for c in &mut caches {
             let pcount = pins.iter().filter(|p| p.cache == c.name).count() as u64;
             c.pin_count = pcount;
-            c.unpinned_count = c.path_count.saturating_sub(pcount);
+            c.unpinned_count = if c.pruned {
+                c.path_count.saturating_sub(pcount)
+            } else {
+                0
+            };
         }
         let mut artifacts = Vec::new();
         for c in caches.iter().take(8) {
@@ -1252,6 +1256,75 @@ pub fn init_pins_db(db_path: &Path, legacy_json: Option<&Path>) -> anyhow::Resul
     Ok(conn)
 }
 
+fn is_pruned_cache(name: &str) -> bool {
+    matches!(name, "bresilla" | "packages")
+}
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((s.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for &b in s.as_bytes() {
+        if b == b'=' {
+            break;
+        }
+        if let Some(v) = b64_val(b) {
+            buf = (buf << 6) | u32::from(v);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buf >> bits) as u8);
+            }
+        }
+    }
+    out
+}
+
+fn b64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn extract_public_key(keypair: &str) -> String {
+    let Some((name, rest)) = keypair.split_once(':') else {
+        return keypair.to_owned();
+    };
+    let raw = b64_decode(rest.trim());
+    if raw.len() <= 32 {
+        return keypair.to_owned();
+    }
+    format!("{name}:{}", b64_encode(&raw[32..]))
+}
+
 /// Reads caches, chunk storage stats, and LFS counts directly from `bank`'s read-only SQLite DB.
 pub fn read_bank_caches_and_storage(
     db_path: &Path,
@@ -1261,35 +1334,52 @@ pub fn read_bank_caches_and_storage(
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let mut caches = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT c.name, c.is_public, COUNT(o.id), COALESCE(SUM(n.nar_size), 0), MAX(o.created_at)
+    let sql_with_key = "SELECT c.name, c.is_public, COUNT(o.id), COALESCE(SUM(n.nar_size), 0), MAX(o.created_at), COALESCE(c.keypair, '')
          FROM cache c
          LEFT JOIN object o ON o.cache_id = c.id
          LEFT JOIN nar n ON n.id = o.nar_id
          WHERE c.deleted_at IS NULL
          GROUP BY c.id
-         ORDER BY c.name",
-    ) && let Ok(rows) = stmt.query_map([], |row| {
-        let count: i64 = row.get(2).unwrap_or(0);
-        let bytes: i64 = row.get(3).unwrap_or(0);
-        Ok(CacheSummary {
-            name: row.get(0)?,
-            public_key: String::new(),
-            is_public: row.get::<_, i64>(1).unwrap_or(0) != 0,
-            path_count: count.max(0) as u64,
-            total_size_bytes: bytes.max(0) as u64,
-            pin_count: 0,
-            unpinned_count: count.max(0) as u64,
-            newest_push: row.get::<_, Option<String>>(4).ok().flatten(),
-            pruned: false,
+         ORDER BY c.name";
+    let sql_no_key = "SELECT c.name, c.is_public, COUNT(o.id), COALESCE(SUM(n.nar_size), 0), MAX(o.created_at), ''
+         FROM cache c
+         LEFT JOIN object o ON o.cache_id = c.id
+         LEFT JOIN nar n ON n.id = o.nar_id
+         WHERE c.deleted_at IS NULL
+         GROUP BY c.id
+         ORDER BY c.name";
+    let stmt_res = conn
+        .prepare(sql_with_key)
+        .or_else(|_| conn.prepare(sql_no_key));
+    if let Ok(mut stmt) = stmt_res
+        && let Ok(rows) = stmt.query_map([], |row| {
+            let name: String = row.get(0)?;
+            let count: i64 = row.get(2).unwrap_or(0);
+            let bytes: i64 = row.get(3).unwrap_or(0);
+            let keypair: String = row.get(5).unwrap_or_default();
+            let pruned = is_pruned_cache(&name);
+            Ok(CacheSummary {
+                name,
+                public_key: extract_public_key(&keypair),
+                is_public: row.get::<_, i64>(1).unwrap_or(0) != 0,
+                path_count: count.max(0) as u64,
+                total_size_bytes: bytes.max(0) as u64,
+                pin_count: 0,
+                unpinned_count: if pruned { count.max(0) as u64 } else { 0 },
+                newest_push: row.get::<_, Option<String>>(4).ok().flatten(),
+                pruned,
+            })
         })
-    }) {
+    {
         for r in rows.flatten() {
             caches.push(r);
         }
     }
 
-    let mut storage = CacheStorageOverview::default();
+    let mut storage = CacheStorageOverview {
+        gc_last: "not run since startup".to_owned(),
+        ..CacheStorageOverview::default()
+    };
     if let Ok((valid, deleted, bytes)) = conn.query_row(
         "SELECT
             COALESCE(SUM(CASE WHEN state = 'V' THEN 1 ELSE 0 END), 0),
