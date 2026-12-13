@@ -43,6 +43,7 @@ pub struct HaloConfig {
     pub cache_ttl_secs: u64,
     pub dev_user: Option<String>,
     pub dev_roles: Vec<String>,
+    pub trust_proxy_headers: bool,
     pub oidc: Option<OidcConfig>,
     pub proxy_secret_file: Option<PathBuf>,
     pub plugins_dir: Option<PathBuf>,
@@ -62,6 +63,7 @@ impl HaloConfig {
             cache_ttl_secs: 3,
             dev_user: None,
             dev_roles: Vec::new(),
+            trust_proxy_headers: false,
             oidc: None,
             proxy_secret_file: None,
             plugins_dir: None,
@@ -109,6 +111,8 @@ impl HaloConfig {
                 .filter(|s| !s.is_empty())
                 .collect();
         }
+        cfg.trust_proxy_headers = env_str("HALO_TRUST_PROXY_HEADERS")
+            .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"));
         cfg.proxy_secret_file = env_cred_or_path("HALO_PROXY_SECRET_FILE", "proxy-secret");
 
         cfg.plugins_dir = cli_plugins_dir.or_else(|| env_path("HALO_PLUGINS_DIR"));

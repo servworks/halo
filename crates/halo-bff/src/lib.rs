@@ -115,8 +115,8 @@ pub fn build_router(state: Arc<AppState>) -> anyhow::Result<Router> {
         .unwrap_or_else(|| "/oauth2".to_owned());
 
     let mut plugin_routers = Router::new();
-    for plugin in state.registry.all() {
-        let sub = plugin.router(state.host.clone())?;
+    if let Some(active) = state.registry.get(&state.config.app) {
+        let sub = active.router(state.host.clone())?;
         plugin_routers = plugin_routers.merge(sub);
     }
 

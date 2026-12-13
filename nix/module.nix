@@ -40,6 +40,18 @@ let
     ]
     ++ extPluginCreds
   );
+  secretFiles =
+    [
+      { name = "services.halo.oidcEnvFile"; value = cfg.oidcEnvFile; }
+      { name = "services.halo.tokenFile"; value = cfg.tokenFile; }
+      { name = "services.halo.proxySecretFile"; value = cfg.proxySecretFile; }
+      { name = "services.halo.warpServiceSecretFile"; value = cfg.warpServiceSecretFile; }
+      { name = "services.halo.kanidmTokenFile"; value = cfg.kanidmTokenFile; }
+    ]
+    ++ lib.mapAttrsToList (id: p: {
+      name = "services.halo.plugins.${id}.tokenFile";
+      value = p.tokenFile;
+    }) cfg.plugins;
 in {
   options.services.halo = {
     enable = lib.mkEnableOption "halo Servworks web UI and BFF";
@@ -96,9 +108,9 @@ in {
               description = "External plugin endpoint (http://..., https://..., or unix:///path.sock).";
             };
             tokenFile = lib.mkOption {
-              type = lib.types.nullOr lib.types.path;
+              type = lib.types.nullOr lib.types.str;
               default = null;
-              description = "Optional bearer token credential file loaded via LoadCredential.";
+              description = "Runtime path to bearer token credential file loaded via LoadCredential.";
             };
             adminOnly = lib.mkOption {
               type = lib.types.bool;
@@ -116,33 +128,33 @@ in {
     };
 
     oidcEnvFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to systemd LoadCredential env file holding OIDC secrets.";
+      description = "Runtime path to systemd LoadCredential env file holding OIDC secrets.";
     };
 
     tokenFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to bearer token credential file for the backend service.";
+      description = "Runtime path to bearer token credential file for the backend service.";
     };
 
     proxySecretFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to trusted proxy secret credential file.";
+      description = "Runtime path to trusted proxy secret credential file.";
     };
 
     warpServiceSecretFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to Warp HMAC internal admin secret credential file.";
+      description = "Runtime path to Warp HMAC internal admin secret credential file.";
     };
 
     kanidmTokenFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to embedded Kanidm API token credential file (gate plugin).";
+      description = "Runtime path to embedded Kanidm API token credential file (gate plugin).";
     };
 
     readOnlyPaths = lib.mkOption {
@@ -165,6 +177,11 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = map (item: {
+      assertion = item.value == null || !(lib.hasPrefix "/nix/store/" item.value);
+      message = "${item.name} must be a runtime secret path, not a /nix/store/ path.";
+    }) secretFiles;
+
     environment.systemPackages = [ cfg.package ];
 
     systemd.services.halo = {
@@ -195,16 +212,28 @@ in {
         ReadOnlyPaths = cfg.readOnlyPaths;
         ReadWritePaths = cfg.readWritePaths;
         NoNewPrivileges = true;
+        CapabilityBoundingSet = [ "" ];
+        AmbientCapabilities = [ "" ];
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectSystem = "strict";
         ProtectHome = true;
+        ProtectClock = true;
+        ProtectHostname = true;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
+        ProtectKernelLogs = true;
         ProtectControlGroups = true;
+        ProtectProc = "invisible";
+        ProcSubset = "pid";
         LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
         RestrictNamespaces = true;
         RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
         UMask = "0077";
       };
     };

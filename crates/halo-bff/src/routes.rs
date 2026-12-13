@@ -54,7 +54,10 @@ async fn get_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
 }
 
 async fn list_plugins(State(state): State<Arc<AppState>>) -> Json<PluginsListResponse> {
-    let mut plugins = state.registry.manifests();
+    let mut plugins = Vec::new();
+    if let Some(active) = state.registry.get(&state.config.app) {
+        plugins.push(active.manifest());
+    }
     plugins.extend(state.external.manifests());
     Json(PluginsListResponse {
         active: state.config.app.clone(),

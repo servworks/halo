@@ -5,7 +5,10 @@ use axum::{
     body::Body,
     extract::State,
     http::{HeaderMap, Request, StatusCode, header},
-    response::sse::{Event as SseEvent, Sse},
+    response::{
+        IntoResponse,
+        sse::{Event as SseEvent, Sse},
+    },
     routing::{get, patch, post, put},
 };
 use base64::{
@@ -19,10 +22,12 @@ use halo_bff::{
     registry::PluginRegistry,
 };
 use halo_core::MockHaloTransport;
-use halo_plugin_bank::bff::init_pins_db;
+use halo_plugin_bank::bff::{
+    init_pins_db, read_bank_caches_and_storage, read_bank_paths, read_bank_tokens,
+};
 use halo_plugin_cast::{
     bff::{CastPlugin, CastPluginConfig, decode_cast_sse_frame},
-    protocol::LogStreamEvent,
+    protocol::{LogStreamEvent, PutSecretReq, TriggerRunReq},
 };
 use halo_plugin_gate::{
     bff::{GatePlugin, GatePluginConfig},
@@ -278,6 +283,52 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
         logout.headers().get(header::LOCATION).unwrap(),
         "https://gate.bresilla.com/ui/logout"
     );
+
+    // 6. Header spoofing is ignored when OIDC is enabled (X-Auth-Request-User / X-Forwarded-* cannot bypass OIDC)
+    let spoof = app
+        .clone()
+        .oneshot(
+            Request::get("/bff/v1/session")
+                .header("x-auth-request-user", "bresilla")
+                .header("x-auth-request-groups", "admin,silo_admin")
+                .header("x-forwarded-preferred-username", "bresilla")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let spoof_json: serde_json::Value =
+        serde_json::from_slice(&spoof.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(spoof_json["identity"]["user"].is_null());
+    assert_eq!(spoof_json["is_admin"], false);
+
+    // 7. CRLF injection in logout redirect is rejected
+    assert_eq!(
+        halo_bff::auth::validate_logout_redirect(
+            Some("/ok\r\nSet-Cookie: evil=1"),
+            "https://gate.bresilla.com/ui/logout",
+            &["gate.bresilla.com".into()]
+        ),
+        "https://gate.bresilla.com/ui/logout"
+    );
+
+    // 8. Only active --app plugin routes are mounted (silo must NOT mount /bff/v1/info/*)
+    let wrong_plugin = app
+        .oneshot(
+            Request::get("/bff/v1/info/snapshot")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        wrong_plugin
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("text/html")
+    );
 }
 
 #[tokio::test]
@@ -481,6 +532,35 @@ fn bank_sqlite_pins_migration_and_warp_hmac_and_sqlite_snapshot_work() {
         .unwrap();
     assert_eq!(count, 1);
 
+    // Bank read-only SQLite reader against real bank server.db schema
+    let bank_db = tmp.path().join("bank_server.db");
+    let bconn = Connection::open(&bank_db).unwrap();
+    bconn
+        .execute_batch(
+            "CREATE TABLE cache (id INT PRIMARY KEY, name TEXT, is_public INT, deleted_at TEXT);
+             INSERT INTO cache VALUES (1, 'packages', 1, NULL);
+             CREATE TABLE nar (id INT PRIMARY KEY, nar_size INT);
+             INSERT INTO nar VALUES (1, 4096);
+             CREATE TABLE object (id INT PRIMARY KEY, cache_id INT, nar_id INT, store_path TEXT, created_at TEXT, system TEXT);
+             INSERT INTO object VALUES (1, 1, 1, '/nix/store/0123456789abcdefghijklmnopqrstuv-halo-0.1.0', '2026-12-13', 'x86_64-linux');
+             CREATE TABLE chunk (id INT PRIMARY KEY, state TEXT, chunk_size INT, file_size INT);
+             INSERT INTO chunk VALUES (1, 'V', 4096, 2048);
+             CREATE TABLE token (jti TEXT PRIMARY KEY, name TEXT, subject TEXT, expires_at TEXT, revoked INT, created_at TEXT);
+             INSERT INTO token VALUES ('jti-1', 'packages:push', 'ci', NULL, 0, '2026-12-13');",
+        )
+        .unwrap();
+    drop(bconn);
+    let (bcaches, bstorage, _) = read_bank_caches_and_storage(&bank_db).unwrap();
+    assert_eq!(bcaches.len(), 1);
+    assert_eq!(bcaches[0].name, "packages");
+    assert_eq!(bcaches[0].path_count, 1);
+    assert_eq!(bstorage.stored_bytes, 2048);
+    let bpaths = read_bank_paths(&bank_db, "packages").unwrap();
+    assert_eq!(bpaths.len(), 1);
+    let btokens = read_bank_tokens(&bank_db).unwrap();
+    assert_eq!(btokens.len(), 1);
+    assert_eq!(btokens[0].id, "jti-1");
+
     let secret = "0123456789abcdef0123456789abcdef";
     let body = br#"{"session_id":"s1"}"#;
     let (ts, nonce, sig) =
@@ -519,9 +599,32 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     let cast_mock = Router::new()
         .route(
             "/api/v1/runs",
-            get(|| async {
-                Json(json!([{"id":"r1","repo":"org/team/app","branch":"main","status":"running"}]))
+            get(|headers: HeaderMap| async move {
+                if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some("cast.bresilla.com") {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error":"host not allowed"}))).into_response();
+                }
+                Json(json!([{"id":"r1","repo":"servworks/halo","branch":"main","status":"running"}])).into_response()
             }),
+        )
+        .route(
+            "/api/v1/runs/r1",
+            get(|| async {
+                Json(json!({"id":"r1","repo":"servworks/halo","branch":"main","status":"running"}))
+            }),
+        )
+        .route(
+            "/api/v1/runs/r1/jobs",
+            get(|| async {
+                Json(json!([{"id":"j1","attr":"packages.x86_64-linux.default","system":"x86_64-linux","status":"succeeded"}]))
+            }),
+        )
+        .route(
+            "/api/v1/repos/servworks/halo/trigger",
+            post(|| async { Json(json!({"id":"r2"})) }),
+        )
+        .route(
+            "/api/v1/repos/servworks/halo/secrets/TOKEN",
+            put(|| async { StatusCode::NO_CONTENT }),
         )
         .route("/api/v1/repos", get(|| async { Json(json!([])) }))
         .route(
@@ -551,11 +654,33 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     let cast_url = spawn_mock_http(cast_mock).await;
     let cast_plugin = CastPlugin::new(CastPluginConfig {
         url: cast_url,
+        host: Some("cast.bresilla.com".into()),
         ..Default::default()
     });
     let ov = cast_plugin.backend().overview().await.unwrap();
     assert_eq!(ov.runs.len(), 1);
-    assert_eq!(ov.runs[0].repo, "org/team/app");
+    assert_eq!(ov.runs[0].repo, "servworks/halo");
+    let detail = cast_plugin.backend().run_detail("r1").await.unwrap();
+    assert_eq!(detail.jobs.len(), 1);
+    assert_eq!(detail.jobs[0].id, "j1");
+    cast_plugin
+        .backend()
+        .trigger_run(&TriggerRunReq {
+            repo: "servworks/halo".into(),
+            branch: Some("main".into()),
+            commit: None,
+        })
+        .await
+        .unwrap();
+    cast_plugin
+        .backend()
+        .put_secret(&PutSecretReq {
+            name: "TOKEN".into(),
+            value: "secret".into(),
+            repo: Some("servworks/halo".into()),
+        })
+        .await
+        .unwrap();
 
     let seen_patch = Arc::new(Mutex::new(serde_json::Value::Null));
     let seen_clone = seen_patch.clone();

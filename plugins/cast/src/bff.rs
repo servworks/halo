@@ -19,12 +19,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
-    check_readyz, env_cred_or_path, env_str, fetch_readyz, proxy_add_ssh_key, proxy_delete_ssh_key,
-    proxy_list_ssh_keys, send_json_with_token, send_text_with_token,
+    env_cred_or_path, env_str, proxy_add_ssh_key, proxy_delete_ssh_key, proxy_list_ssh_keys,
+    send_json_with_token, send_text_with_token,
 };
 use halo_protocol::{
-    ActionResult, CreateSshKeyReq, Identity, PluginManifest, SshKeyItem,
-    routes::{encode_repo_id, encode_segment},
+    ActionResult, CreateSshKeyReq, Identity, PluginManifest, ReadyzInfo, SshKeyItem,
+    routes::{encode_path_segments, encode_segment},
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -37,6 +37,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct CastPluginConfig {
     pub url: String,
+    pub host: Option<String>,
     pub token_file: Option<PathBuf>,
     pub cache_ttl_secs: u64,
 }
@@ -44,7 +45,8 @@ pub struct CastPluginConfig {
 impl Default for CastPluginConfig {
     fn default() -> Self {
         Self {
-            url: "http://127.0.0.1:8090".to_owned(),
+            url: "http://127.0.0.1:8085".to_owned(),
+            host: None,
             token_file: None,
             cache_ttl_secs: 3,
         }
@@ -57,6 +59,7 @@ impl CastPluginConfig {
         if let Some(v) = env_str("CAST_URL") {
             cfg.url = v;
         }
+        cfg.host = env_str("CAST_HOST");
         cfg.token_file = env_cred_or_path("CAST_TOKEN_FILE", "cast-token");
         if let Some(v) = env_str("HALO_CACHE_TTL_SECS")
             && let Ok(secs) = v.parse::<u64>()
@@ -80,7 +83,13 @@ impl CastPlugin {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let cache = BffCache::new(Duration::from_secs(cfg.cache_ttl_secs.max(1)), 512);
-        let backend = CastBackend::new(http, cfg.url, TokenFileLoader::new(cfg.token_file), cache);
+        let backend = CastBackend::new(
+            http,
+            cfg.url,
+            cfg.host,
+            TokenFileLoader::new(cfg.token_file),
+            cache,
+        );
         Self {
             backend: Arc::new(backend),
         }
@@ -158,8 +167,12 @@ impl HaloBffPlugin for CastPlugin {
 
     fn readiness(&self) -> BoxFuture<'_, (String, String)> {
         Box::pin(async move {
-            let url = format!("{}/readyz", self.backend.base_url);
-            let status = check_readyz(&self.backend.http, &url).await;
+            let rz = self.backend.fetch_readyz().await;
+            let status = if rz.status == "ready" || rz.status == "ok" {
+                "ok".to_owned()
+            } else {
+                rz.status
+            };
             ("cast".to_owned(), status)
         })
     }
@@ -390,6 +403,7 @@ async fn cast_delete_secret(
 pub struct CastBackend {
     http: reqwest::Client,
     base_url: String,
+    host_header: Option<String>,
     token: TokenFileLoader,
     cache: BffCache,
 }
@@ -398,14 +412,76 @@ impl CastBackend {
     pub fn new(
         http: reqwest::Client,
         base_url: String,
+        host_header: Option<String>,
         token: TokenFileLoader,
         cache: BffCache,
     ) -> Self {
         Self {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
+            host_header,
             token,
             cache,
+        }
+    }
+
+    fn extra_headers(&self) -> Vec<(&str, &str)> {
+        match &self.host_header {
+            Some(h) => vec![("host", h.as_str())],
+            None => Vec::new(),
+        }
+    }
+
+    async fn fetch_readyz(&self) -> ReadyzInfo {
+        let url = format!("{}/readyz", self.base_url);
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(2));
+        if let Some(h) = &self.host_header {
+            req = req.header("host", h);
+        }
+        match req.send().await {
+            Ok(res) if res.status().is_success() => {
+                if let Ok(val) = res.json::<serde_json::Value>().await {
+                    return ReadyzInfo {
+                        status: val
+                            .get("status")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("ready")
+                            .to_owned(),
+                        service: val
+                            .get("service")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("cast")
+                            .to_owned(),
+                        version: val
+                            .get("version")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        checks: val
+                            .get("checks")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({})),
+                    };
+                }
+                ReadyzInfo {
+                    status: "ready".to_owned(),
+                    service: "cast".to_owned(),
+                    version: String::new(),
+                    checks: serde_json::json!({}),
+                }
+            }
+            Ok(res) => ReadyzInfo {
+                status: format!("http_{}", res.status().as_u16()),
+                service: "cast".to_owned(),
+                version: String::new(),
+                checks: serde_json::json!({}),
+            },
+            Err(e) => ReadyzInfo {
+                status: "unreachable".to_owned(),
+                service: "cast".to_owned(),
+                version: String::new(),
+                checks: serde_json::json!({ "error": e.to_string() }),
+            },
         }
     }
 
@@ -414,6 +490,7 @@ impl CastBackend {
         if let Some(ov) = self.cache.get_json::<CastOverview>(KEY).await {
             return Ok(ov);
         }
+        let hdrs = self.extra_headers();
         let repos_url = format!("{}/api/v1/repos", self.base_url);
         let runs_url = format!("{}/api/v1/runs", self.base_url);
         let (repos_val, runs_val, readyz) = tokio::join!(
@@ -423,7 +500,7 @@ impl CastBackend {
                 Method::GET,
                 &repos_url,
                 None,
-                &[],
+                &hdrs,
             ),
             send_json_with_token::<serde_json::Value>(
                 &self.http,
@@ -431,9 +508,9 @@ impl CastBackend {
                 Method::GET,
                 &runs_url,
                 None,
-                &[],
+                &hdrs,
             ),
-            fetch_readyz(&self.http, &self.base_url, "cast"),
+            self.fetch_readyz(),
         );
 
         let repos = repos_val
@@ -470,15 +547,40 @@ impl CastBackend {
     }
 
     pub async fn run_detail(&self, run_id: &str) -> BffResult<RunDetail> {
-        let url = format!("{}/api/v1/runs/{}", self.base_url, encode_segment(run_id));
-        let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &[]).await?;
+        let hdrs = self.extra_headers();
+        let seg = encode_segment(run_id);
+        let run_url = format!("{}/api/v1/runs/{seg}", self.base_url);
+        let jobs_url = format!("{}/api/v1/runs/{seg}/jobs", self.base_url);
+        let (run_res, jobs_res) = tokio::join!(
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &run_url,
+                None,
+                &hdrs,
+            ),
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &jobs_url,
+                None,
+                &hdrs,
+            ),
+        );
+        let val = run_res?;
         let run = parse_run_summary(val.clone());
-        let jobs = val
-            .get("jobs")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
+        let jobs_arr = jobs_res
+            .ok()
+            .and_then(|v| {
+                v.as_array()
+                    .or_else(|| v.get("jobs").and_then(|a| a.as_array()))
+                    .cloned()
+            })
+            .or_else(|| val.get("jobs").and_then(|v| v.as_array()).cloned())
+            .unwrap_or_default();
+        let jobs = jobs_arr
             .into_iter()
             .map(|j| parse_job_detail(j, &self.base_url))
             .collect();
@@ -492,8 +594,9 @@ impl CastBackend {
     }
 
     pub async fn trigger_run(&self, req: &TriggerRunReq) -> BffResult<ActionResult> {
-        let encoded_repo = encode_repo_id(&req.repo);
-        let url = format!("{}/api/v1/repos/{encoded_repo}/trigger", self.base_url);
+        let hdrs = self.extra_headers();
+        let repo_path = encode_path_segments(&req.repo);
+        let url = format!("{}/api/v1/repos/{repo_path}/trigger", self.base_url);
         let body = serde_json::json!({
             "branch": req.branch,
             "commit": req.commit,
@@ -504,7 +607,7 @@ impl CastBackend {
             Method::POST,
             &url,
             Some(&body),
-            &[],
+            &hdrs,
         )
         .await?;
         self.cache.invalidate("cast:overview").await;
@@ -516,13 +619,14 @@ impl CastBackend {
     }
 
     pub async fn cancel_run(&self, run_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/runs/{}/cancel",
             self.base_url,
             encode_segment(run_id)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         self.cache.invalidate("cast:overview").await;
         Ok(ActionResult {
             ok: true,
@@ -532,13 +636,14 @@ impl CastBackend {
     }
 
     pub async fn restart_run(&self, run_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/runs/{}/restart",
             self.base_url,
             encode_segment(run_id)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         self.cache.invalidate("cast:overview").await;
         Ok(ActionResult {
             ok: true,
@@ -548,13 +653,14 @@ impl CastBackend {
     }
 
     pub async fn restart_job(&self, job_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/jobs/{}/restart",
             self.base_url,
             encode_segment(job_id)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         self.cache.invalidate("cast:overview").await;
         Ok(ActionResult {
             ok: true,
@@ -564,13 +670,14 @@ impl CastBackend {
     }
 
     pub async fn retry_publication(&self, pub_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/publications/{}/retry",
             self.base_url,
             encode_segment(pub_id)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         Ok(ActionResult {
             ok: true,
             message: format!("publication {pub_id} requeued"),
@@ -579,12 +686,13 @@ impl CastBackend {
     }
 
     pub async fn job_log(&self, job_id: &str) -> BffResult<String> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/jobs/{}/log",
             self.base_url,
             encode_segment(job_id)
         );
-        send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &[]).await
+        send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await
     }
 
     /// Proxies Cast's base64-encoded SSE log stream and emits decoded UTF-8 `LogStreamEvent` frames.
@@ -608,6 +716,9 @@ impl CastBackend {
             )
         };
         let mut req = self.http.get(&path).header("accept", "text/event-stream");
+        if let Some(h) = &self.host_header {
+            req = req.header("host", h);
+        }
         if let Some(bearer) = self.token.get() {
             req = req.bearer_auth(bearer);
         }
@@ -658,6 +769,7 @@ impl CastBackend {
     }
 
     pub async fn builders(&self) -> BffResult<BuildersState> {
+        let hdrs = self.extra_headers();
         let builders_url = format!("{}/api/v1/builders", self.base_url);
         let systems_url = format!("{}/api/v1/systems", self.base_url);
         let (builders_res, systems_res) = tokio::join!(
@@ -667,7 +779,7 @@ impl CastBackend {
                 Method::GET,
                 &builders_url,
                 None,
-                &[],
+                &hdrs,
             ),
             send_json_with_token::<serde_json::Value>(
                 &self.http,
@@ -675,7 +787,7 @@ impl CastBackend {
                 Method::GET,
                 &systems_url,
                 None,
-                &[],
+                &hdrs,
             ),
         );
         let builders: Vec<BuilderSummary> = builders_res
@@ -733,7 +845,7 @@ impl CastBackend {
                 Method::GET,
                 &cap_url,
                 None,
-                &[],
+                &hdrs,
             )
             .await
                 && let Some(arr) = val
@@ -779,6 +891,7 @@ impl CastBackend {
     }
 
     pub async fn save_builder(&self, req: &BuilderInput) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!("{}/api/v1/builders", self.base_url);
         let body = serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?;
         let _ = send_text_with_token(
@@ -787,7 +900,7 @@ impl CastBackend {
             Method::POST,
             &url,
             Some(&body),
-            &[],
+            &hdrs,
         )
         .await?;
         Ok(ActionResult {
@@ -798,9 +911,10 @@ impl CastBackend {
     }
 
     pub async fn delete_builder(&self, name: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!("{}/api/v1/builders/{}", self.base_url, encode_segment(name));
-        let _ =
-            send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &[]).await?;
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
         Ok(ActionResult {
             ok: true,
             message: format!("builder '{name}' deleted"),
@@ -809,13 +923,14 @@ impl CastBackend {
     }
 
     pub async fn check_builder(&self, name: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/builders/{}/check",
             self.base_url,
             encode_segment(name)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         Ok(ActionResult {
             ok: true,
             message: format!("builder '{name}' check completed"),
@@ -824,13 +939,14 @@ impl CastBackend {
     }
 
     pub async fn refresh_hostkey(&self, name: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/builders/{}/hostkey",
             self.base_url,
             encode_segment(name)
         );
         let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         Ok(ActionResult {
             ok: true,
             message: format!("builder '{name}' hostkey updated"),
@@ -839,6 +955,7 @@ impl CastBackend {
     }
 
     pub async fn set_system(&self, system: &str, req: &SetSystemReq) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/systems/{}",
             self.base_url,
@@ -846,8 +963,15 @@ impl CastBackend {
         );
         let body =
             serde_json::json!({ "builder": req.builder_name, "builder_name": req.builder_name });
-        let _ = send_text_with_token(&self.http, &self.token, Method::PUT, &url, Some(&body), &[])
-            .await?;
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PUT,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
         Ok(ActionResult {
             ok: true,
             message: format!("assigned {system} -> {}", req.builder_name),
@@ -856,16 +980,17 @@ impl CastBackend {
     }
 
     pub async fn list_secrets(&self, repo: Option<&str>) -> BffResult<Vec<SecretStatus>> {
+        let hdrs = self.extra_headers();
         let url = match repo.filter(|r| !r.is_empty()) {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets",
                 self.base_url,
-                encode_repo_id(r)
+                encode_path_segments(r)
             ),
             None => format!("{}/api/v1/secrets", self.base_url),
         };
         let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &[])
+            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs)
                 .await
                 .unwrap_or_else(|_| serde_json::json!([]));
         let arr = val
@@ -892,11 +1017,12 @@ impl CastBackend {
     }
 
     pub async fn put_secret(&self, req: &PutSecretReq) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = match req.repo.as_deref().filter(|r| !r.is_empty()) {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets/{}",
                 self.base_url,
-                encode_repo_id(r),
+                encode_path_segments(r),
                 encode_segment(&req.name)
             ),
             None => format!(
@@ -906,8 +1032,15 @@ impl CastBackend {
             ),
         };
         let body = serde_json::json!({ "value": req.value });
-        let _ = send_text_with_token(&self.http, &self.token, Method::PUT, &url, Some(&body), &[])
-            .await?;
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PUT,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
         Ok(ActionResult {
             ok: true,
             message: format!("secret '{}' saved", req.name),
@@ -916,17 +1049,18 @@ impl CastBackend {
     }
 
     pub async fn delete_secret(&self, name: &str, repo: Option<&str>) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
         let url = match repo.filter(|r| !r.is_empty()) {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets/{}",
                 self.base_url,
-                encode_repo_id(r),
+                encode_path_segments(r),
                 encode_segment(name)
             ),
             None => format!("{}/api/v1/secrets/{}", self.base_url, encode_segment(name)),
         };
-        let _ =
-            send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &[]).await?;
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
         Ok(ActionResult {
             ok: true,
             message: format!("secret '{name}' deleted"),
@@ -935,15 +1069,18 @@ impl CastBackend {
     }
 
     pub async fn list_ssh_keys(&self) -> BffResult<Vec<SshKeyItem>> {
-        proxy_list_ssh_keys(&self.http, &self.token, &self.base_url, &[]).await
+        let hdrs = self.extra_headers();
+        proxy_list_ssh_keys(&self.http, &self.token, &self.base_url, &hdrs).await
     }
 
     pub async fn add_ssh_key(&self, req: &CreateSshKeyReq) -> BffResult<SshKeyItem> {
-        proxy_add_ssh_key(&self.http, &self.token, &self.base_url, req, &[]).await
+        let hdrs = self.extra_headers();
+        proxy_add_ssh_key(&self.http, &self.token, &self.base_url, req, &hdrs).await
     }
 
     pub async fn delete_ssh_key(&self, id: &str) -> BffResult<()> {
-        proxy_delete_ssh_key(&self.http, &self.token, &self.base_url, id, &[]).await
+        let hdrs = self.extra_headers();
+        proxy_delete_ssh_key(&self.http, &self.token, &self.base_url, id, &hdrs).await
     }
 }
 

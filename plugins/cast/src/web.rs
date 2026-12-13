@@ -8,6 +8,8 @@ use halo_plugin::{
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone, routes::encode_segment};
+use std::cell::RefCell;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -51,7 +53,23 @@ fn status_tone(status: &str) -> StatusTone {
     }
 }
 
-fn open_log_stream(mut store: Signal<CastStore>, job_id: String) {
+struct ActiveLogStream {
+    source: web_sys::EventSource,
+    _on_log: Closure<dyn FnMut(web_sys::MessageEvent)>,
+}
+
+impl Drop for ActiveLogStream {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
+fn open_log_stream(
+    mut store: Signal<CastStore>,
+    slot: &Rc<RefCell<Option<ActiveLogStream>>>,
+    job_id: String,
+) {
+    slot.borrow_mut().take();
     {
         let mut w = store.write();
         w.active_log_job = Some(job_id.clone());
@@ -68,7 +86,10 @@ fn open_log_stream(mut store: Signal<CastStore>, job_id: String) {
             }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
         let _ = es.add_event_listener_with_callback("log", on_log.as_ref().unchecked_ref());
-        on_log.forget();
+        *slot.borrow_mut() = Some(ActiveLogStream {
+            source: es,
+            _on_log: on_log,
+        });
     }
 }
 
@@ -79,6 +100,11 @@ pub fn CastView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut store = use_signal(CastStore::default);
+    let log_stream = use_hook(|| Rc::new(RefCell::new(None::<ActiveLogStream>)));
+    let log_stream_drop = log_stream.clone();
+    use_drop(move || {
+        log_stream_drop.borrow_mut().take();
+    });
     let mut loaded = use_signal(|| false);
     let mut trig_repo = use_signal(String::new);
     let mut trig_branch = use_signal(String::new);
@@ -391,6 +417,7 @@ pub fn CastView(
                                 for job in &detail.jobs {
                                     {
                                         let jid = job.id.clone();
+                                        let stream_slot = log_stream.clone();
                                         rsx! {
                                             tr {
                                                 td { code { "{job.attr}" } }
@@ -429,7 +456,7 @@ pub fn CastView(
                                                 td {
                                                     button {
                                                         class: "ghost small",
-                                                        onclick: move |_| open_log_stream(store, jid.clone()),
+                                                        onclick: move |_| open_log_stream(store, &stream_slot, jid.clone()),
                                                         "Stream Log"
                                                     }
                                                 }

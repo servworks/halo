@@ -518,24 +518,23 @@ impl CsrfManager {
     }
 }
 
-/// Resolves caller identity from OIDC session cookie, trusted proxy headers, or fixture mode.
+/// Resolves caller identity from OIDC session cookie, explicitly trusted proxy headers (OIDC-off only), or fixture mode.
 pub fn resolve_identity(
     headers: &HeaderMap,
     cfg: &HaloConfig,
     oidc: Option<&OidcManager>,
 ) -> Identity {
-    if let Some(mgr) = oidc
-        && let Some(id) = mgr.read_session(headers)
-    {
-        return id;
+    if let Some(mgr) = oidc {
+        return mgr.read_session(headers).unwrap_or_default();
     }
 
-    if let Some(user) = headers
-        .get("x-forwarded-preferred-username")
-        .or_else(|| headers.get("x-auth-request-user"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if cfg.trust_proxy_headers
+        && let Some(user) = headers
+            .get("x-forwarded-preferred-username")
+            .or_else(|| headers.get("x-auth-request-user"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         let roles: BTreeSet<String> = headers
             .get("x-forwarded-groups")
@@ -646,7 +645,10 @@ pub fn validate_logout_redirect(
     default_sign_out: &str,
     allowed_hosts: &[String],
 ) -> String {
-    if let Some(raw) = rd_param.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw) = rd_param
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'))
+    {
         if raw.starts_with('/') && !raw.starts_with("//") && !raw.contains('\\') {
             return raw.to_owned();
         }

@@ -3,7 +3,7 @@
 use crate::protocol::{
     ArtifactEntry, BankOverview, CacheStorageOverview, CacheSummary, CreateBankTokenReq,
     CreateCacheReq, CreatedBankToken, IssuedToken, LfsOverview, OciRepoSummary, PathListResult,
-    PathRetentionState, PinEntry, PutPinReq, StorePathItem,
+    PinEntry, PutPinReq, StorePathItem,
 };
 use axum::{
     Json, Router,
@@ -23,18 +23,22 @@ use halo_protocol::{
     ActionResult, CreateSshKeyReq, Identity, PluginManifest, SshKeyItem, routes::encode_segment,
 };
 use reqwest::Method;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::process::Command;
 
 #[derive(Debug, Clone)]
 pub struct BankPluginConfig {
     pub url: String,
     pub host: Option<String>,
     pub token_file: Option<PathBuf>,
+    pub server_db: Option<PathBuf>,
+    pub admin_bin: String,
+    pub server_config: Option<PathBuf>,
     pub pins_db: Option<PathBuf>,
     pub legacy_pins_json: Option<PathBuf>,
 }
@@ -45,6 +49,9 @@ impl Default for BankPluginConfig {
             url: "http://127.0.0.1:8081".to_owned(),
             host: None,
             token_file: None,
+            server_db: None,
+            admin_bin: "bank".to_owned(),
+            server_config: None,
             pins_db: None,
             legacy_pins_json: None,
         }
@@ -59,6 +66,20 @@ impl BankPluginConfig {
         }
         cfg.host = env_str("BANK_HOST");
         cfg.token_file = env_cred_or_path("BANK_TOKEN_FILE", "bank-token");
+        cfg.server_db = env_path("BANK_DB_PATH")
+            .or_else(|| env_path("ATTICD_DB_PATH"))
+            .or_else(|| {
+                let atticd = PathBuf::from("/var/lib/atticd/server.db");
+                if atticd.is_file() {
+                    return Some(atticd);
+                }
+                let bank = PathBuf::from("/var/lib/bank/server.db");
+                if bank.is_file() { Some(bank) } else { None }
+            });
+        if let Some(v) = env_str("BANK_BIN") {
+            cfg.admin_bin = v;
+        }
+        cfg.server_config = env_path("BANK_CONFIG");
         cfg.pins_db = env_path("BANK_PINS_DB");
         cfg.legacy_pins_json = env_path("BANK_LEGACY_PINS_JSON");
         cfg
@@ -101,6 +122,9 @@ impl BankPlugin {
             self.config.url.clone(),
             self.config.host.clone(),
             TokenFileLoader::new(self.config.token_file.clone()),
+            self.config.server_db.clone(),
+            self.config.admin_bin.clone(),
+            self.config.server_config.clone(),
             self.config.pins_db.clone(),
             self.config.legacy_pins_json.clone(),
             cache,
@@ -308,16 +332,23 @@ pub struct BankBackend {
     base_url: String,
     host_header: Option<String>,
     token: TokenFileLoader,
+    server_db: Option<PathBuf>,
+    admin_bin: String,
+    server_config: Option<PathBuf>,
     pins_db: Option<Mutex<Connection>>,
     cache: BffCache,
 }
 
 impl BankBackend {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         http: reqwest::Client,
         base_url: String,
         host_header: Option<String>,
         token: TokenFileLoader,
+        server_db: Option<PathBuf>,
+        admin_bin: String,
+        server_config: Option<PathBuf>,
         pins_db_path: Option<PathBuf>,
         legacy_pins_json: Option<PathBuf>,
         cache: BffCache,
@@ -330,6 +361,9 @@ impl BankBackend {
             base_url: base_url.trim_end_matches('/').to_owned(),
             host_header,
             token,
+            server_db,
+            admin_bin,
+            server_config,
             pins_db,
             cache,
         }
@@ -349,58 +383,30 @@ impl BankBackend {
         }
         let hdrs = self.extra_headers();
         let readyz = fetch_readyz(&self.http, &self.base_url, "bank").await;
-        let caches_val: serde_json::Value = send_json_with_token(
-            &self.http,
-            &self.token,
-            Method::GET,
-            &format!("{}/_api/v1/cache-config", self.base_url),
-            None,
-            &hdrs,
-        )
-        .await
-        .unwrap_or_else(|_| serde_json::json!([]));
-
-        let mut caches = Vec::new();
-        if let Some(arr) = caches_val
-            .as_array()
-            .or_else(|| caches_val.get("caches").and_then(|v| v.as_array()))
+        let (mut caches, storage, lfs) = if let Some(db_path) = &self.server_db
+            && db_path.is_file()
         {
-            for c in arr {
-                caches.push(CacheSummary {
-                    name: c
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_owned(),
-                    public_key: c
-                        .get("public_key")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_owned(),
-                    is_public: c
-                        .get("is_public")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                    path_count: c.get("path_count").and_then(|v| v.as_u64()).unwrap_or(0),
-                    total_size_bytes: c
-                        .get("total_size_bytes")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
-                    pin_count: c.get("pin_count").and_then(|v| v.as_u64()).unwrap_or(0),
-                    unpinned_count: c
-                        .get("unpinned_count")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
-                    newest_push: c
-                        .get("newest_push")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned),
-                    pruned: c.get("pruned").and_then(|v| v.as_bool()).unwrap_or(false),
-                });
-            }
-        }
+            read_bank_caches_and_storage(db_path).unwrap_or_else(|_| {
+                (
+                    Vec::new(),
+                    CacheStorageOverview::default(),
+                    LfsOverview::default(),
+                )
+            })
+        } else {
+            (
+                Vec::new(),
+                CacheStorageOverview::default(),
+                LfsOverview::default(),
+            )
+        };
 
         let pins = self.list_pins(&caches).await;
+        for c in &mut caches {
+            let pcount = pins.iter().filter(|p| p.cache == c.name).count() as u64;
+            c.pin_count = pcount;
+            c.unpinned_count = c.path_count.saturating_sub(pcount);
+        }
         let mut artifacts = Vec::new();
         for c in caches.iter().take(8) {
             let url = format!("{}/{}/artifacts", self.base_url, encode_segment(&c.name));
@@ -476,14 +482,10 @@ impl BankBackend {
         let ov = BankOverview {
             caches,
             pins,
-            storage: CacheStorageOverview::default(),
+            storage,
             artifacts,
             oci_repos,
-            lfs: LfsOverview {
-                enabled: true,
-                object_count: 0,
-                total_bytes: 0,
-            },
+            lfs,
             readyz,
         };
         self.cache.put_json(KEY, &ov).await;
@@ -572,56 +574,29 @@ impl BankBackend {
         if !validate_cache_name(cache) {
             return Err(BffError::bad_request("invalid cache name"));
         }
-        let hdrs = self.extra_headers();
-        let url = format!(
-            "{}/_api/v1/cache-config/{}/paths",
-            self.base_url,
-            encode_segment(cache)
-        );
-        let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs)
-                .await
-                .unwrap_or_else(|_| serde_json::json!([]));
-        let raw_items = val
-            .as_array()
-            .or_else(|| val.get("items").and_then(|v| v.as_array()))
-            .cloned()
-            .unwrap_or_default();
+        let raw_items = if let Some(db_path) = &self.server_db
+            && db_path.is_file()
+        {
+            read_bank_paths(db_path, cache)
+                .map_err(|e| BffError::internal(format!("bank sqlite read failed: {e}")))?
+        } else {
+            Vec::new()
+        };
         let q = query.unwrap_or("").trim().to_ascii_lowercase();
+        let mut counts = BTreeMap::new();
+        let mut systems_set = std::collections::BTreeSet::new();
+        for item in &raw_items {
+            if !item.system.is_empty() {
+                systems_set.insert(item.system.clone());
+            }
+            let st_key = item
+                .state
+                .map(|s| format!("{s:?}").to_ascii_lowercase())
+                .unwrap_or_else(|| "unpinned".to_owned());
+            *counts.entry(st_key).or_insert(0usize) += 1;
+        }
         let mut items: Vec<StorePathItem> = raw_items
             .into_iter()
-            .map(|v| {
-                let sp = v
-                    .get("store_path")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let (hash, name) = split_store_path(&sp);
-                StorePathItem {
-                    store_path: sp,
-                    hash,
-                    name,
-                    nar_size_bytes: v
-                        .get("nar_size")
-                        .or_else(|| v.get("nar_size_bytes"))
-                        .and_then(|n| n.as_u64())
-                        .unwrap_or(0),
-                    created_at: v
-                        .get("created_at")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_owned(),
-                    state: v
-                        .get("state")
-                        .and_then(|s| serde_json::from_value::<PathRetentionState>(s.clone()).ok()),
-                    held_by_pins: Vec::new(),
-                    system: v
-                        .get("system")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_owned(),
-                }
-            })
             .filter(|item| {
                 (q.is_empty() || item.store_path.to_ascii_lowercase().contains(&q))
                     && state_filter.is_none_or(|sf| {
@@ -629,7 +604,7 @@ impl BankBackend {
                             || item
                                 .state
                                 .map(|st| format!("{st:?}").eq_ignore_ascii_case(sf))
-                                .unwrap_or(false)
+                                .unwrap_or(sf.eq_ignore_ascii_case("unpinned"))
                     })
             })
             .collect();
@@ -650,8 +625,8 @@ impl BankBackend {
             total,
             page,
             total_pages,
-            counts: BTreeMap::new(),
-            systems: Vec::new(),
+            counts,
+            systems: systems_set.into_iter().collect(),
         })
     }
 
@@ -779,48 +754,60 @@ impl BankBackend {
         })
     }
 
+    async fn run_bank_admin(&self, args: &[&str]) -> BffResult<String> {
+        let mut cmd = Command::new(&self.admin_bin);
+        if let Some(cfg_path) = &self.server_config {
+            cmd.arg("-f").arg(cfg_path);
+        }
+        cmd.arg("admin").args(args);
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| BffError::upstream(format!("failed to invoke bank admin: {e}")))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let msg = if stderr.trim().is_empty() {
+                stdout.trim().to_owned()
+            } else {
+                stderr.trim().to_owned()
+            };
+            return Err(BffError::upstream(format!("bank admin failed: {msg}")));
+        }
+        Ok(stdout)
+    }
+
     pub async fn list_tokens(&self) -> BffResult<Vec<IssuedToken>> {
-        let hdrs = self.extra_headers();
-        let url = format!("{}/_api/v1/tokens", self.base_url);
-        let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs)
-                .await
-                .unwrap_or_else(|_| serde_json::json!([]));
-        let arr = val
-            .get("tokens")
-            .and_then(|v| v.as_array())
-            .or_else(|| val.as_array())
-            .cloned()
-            .unwrap_or_default();
+        if let Some(db_path) = &self.server_db
+            && db_path.is_file()
+        {
+            return read_bank_tokens(db_path)
+                .map_err(|e| BffError::internal(format!("bank token ledger read failed: {e}")));
+        }
+        let stdout = self.run_bank_admin(&["token", "list", "--json"]).await?;
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap_or_default();
         Ok(arr
             .into_iter()
             .map(|t| IssuedToken {
                 id: t
-                    .get("id")
-                    .or_else(|| t.get("jti"))
+                    .get("jti")
+                    .or_else(|| t.get("id"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_owned(),
                 cache: t
-                    .get("cache")
+                    .get("name")
                     .and_then(|v| v.as_str())
                     .unwrap_or("*")
                     .to_owned(),
                 sub: t
-                    .get("sub")
+                    .get("subject")
+                    .or_else(|| t.get("sub"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_owned(),
-                access: t
-                    .get("access")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("pull")
-                    .to_owned(),
-                validity: t
-                    .get("validity")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned(),
+                access: "token".to_owned(),
+                validity: String::new(),
                 created_at: t
                     .get("created_at")
                     .and_then(|v| v.as_str())
@@ -836,27 +823,34 @@ impl BankBackend {
     }
 
     pub async fn create_token(&self, req: &CreateBankTokenReq) -> BffResult<CreatedBankToken> {
-        let hdrs = self.extra_headers();
-        let url = format!("{}/_api/v1/tokens", self.base_url);
-        let body = serde_json::json!({
-            "cache": req.cache,
-            "sub": req.sub,
-            "access": req.access,
-            "validity": req.validity,
-        });
-        let val: serde_json::Value = send_json_with_token(
-            &self.http,
-            &self.token,
-            Method::POST,
-            &url,
-            Some(&body),
-            &hdrs,
-        )
-        .await?;
+        let label = format!("{}:{}", req.cache, req.access);
+        let mut args = vec![
+            "token",
+            "create",
+            "--sub",
+            req.sub.as_str(),
+            "--name",
+            label.as_str(),
+            "--validity",
+            req.validity.as_str(),
+            "--read",
+            req.cache.as_str(),
+            "--json",
+        ];
+        if req.access.eq_ignore_ascii_case("push") || req.access.eq_ignore_ascii_case("admin") {
+            args.push("--write");
+            args.push(req.cache.as_str());
+        }
+        if req.access.eq_ignore_ascii_case("admin") {
+            args.push("--admin");
+        }
+        let stdout = self.run_bank_admin(&args).await?;
+        let val: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| BffError::upstream(format!("invalid bank admin JSON: {e}")))?;
         Ok(CreatedBankToken {
             id: val
-                .get("id")
-                .or_else(|| val.get("jti"))
+                .get("jti")
+                .or_else(|| val.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("tok")
                 .to_owned(),
@@ -872,9 +866,8 @@ impl BankBackend {
     }
 
     pub async fn revoke_token(&self, id: &str) -> BffResult<ActionResult> {
-        let hdrs = self.extra_headers();
-        let url = format!("{}/_api/v1/tokens/{}", self.base_url, encode_segment(id));
-        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+        let _ = self
+            .run_bank_admin(&["token", "revoke", id, "--json"])
             .await?;
         Ok(ActionResult {
             ok: true,
@@ -884,14 +877,11 @@ impl BankBackend {
     }
 
     pub async fn trigger_gc(&self) -> BffResult<ActionResult> {
-        let hdrs = self.extra_headers();
-        let url = format!("{}/_api/v1/gc", self.base_url);
-        let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        let _ = self.run_bank_admin(&["gc"]).await?;
         self.cache.invalidate("bank:overview").await;
         Ok(ActionResult {
             ok: true,
-            message: "background garbage collection started".to_owned(),
+            message: "garbage collection completed".to_owned(),
             redirect: None,
         })
     }
@@ -970,4 +960,155 @@ pub fn init_pins_db(db_path: &Path, legacy_json: Option<&Path>) -> anyhow::Resul
         }
     }
     Ok(conn)
+}
+
+/// Reads caches, chunk storage stats, and LFS counts directly from `bank`'s read-only SQLite DB.
+pub fn read_bank_caches_and_storage(
+    db_path: &Path,
+) -> anyhow::Result<(Vec<CacheSummary>, CacheStorageOverview, LfsOverview)> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut caches = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT c.name, c.is_public, COUNT(o.id), COALESCE(SUM(n.nar_size), 0), MAX(o.created_at)
+         FROM cache c
+         LEFT JOIN object o ON o.cache_id = c.id
+         LEFT JOIN nar n ON n.id = o.nar_id
+         WHERE c.deleted_at IS NULL
+         GROUP BY c.id
+         ORDER BY c.name",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        let count: i64 = row.get(2).unwrap_or(0);
+        let bytes: i64 = row.get(3).unwrap_or(0);
+        Ok(CacheSummary {
+            name: row.get(0)?,
+            public_key: String::new(),
+            is_public: row.get::<_, i64>(1).unwrap_or(0) != 0,
+            path_count: count.max(0) as u64,
+            total_size_bytes: bytes.max(0) as u64,
+            pin_count: 0,
+            unpinned_count: count.max(0) as u64,
+            newest_push: row.get::<_, Option<String>>(4).ok().flatten(),
+            pruned: false,
+        })
+    }) {
+        for r in rows.flatten() {
+            caches.push(r);
+        }
+    }
+
+    let mut storage = CacheStorageOverview::default();
+    if let Ok((valid, deleted, bytes)) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN state = 'V' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN state = 'D' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN state = 'V' THEN COALESCE(file_size, chunk_size) ELSE 0 END), 0)
+         FROM chunk",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0).unwrap_or(0),
+                r.get::<_, i64>(1).unwrap_or(0),
+                r.get::<_, i64>(2).unwrap_or(0),
+            ))
+        },
+    ) {
+        storage.valid_chunks = valid.max(0) as u64;
+        storage.deleted_chunks = deleted.max(0) as u64;
+        storage.stored_bytes = bytes.max(0) as u64;
+    }
+
+    let mut lfs = LfsOverview {
+        enabled: true,
+        object_count: 0,
+        total_bytes: 0,
+    };
+    if let Ok((cnt, sz)) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM lfs_object",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0).unwrap_or(0),
+                r.get::<_, i64>(1).unwrap_or(0),
+            ))
+        },
+    ) {
+        lfs.object_count = cnt.max(0) as u64;
+        lfs.total_bytes = sz.max(0) as u64;
+    }
+
+    Ok((caches, storage, lfs))
+}
+
+/// Reads store paths for a cache directly from `bank`'s read-only SQLite DB.
+pub fn read_bank_paths(db_path: &Path, cache: &str) -> anyhow::Result<Vec<StorePathItem>> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut out = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT o.store_path, COALESCE(n.nar_size, 0), COALESCE(o.created_at, ''), COALESCE(o.system, '')
+         FROM object o
+         JOIN cache c ON c.id = o.cache_id
+         LEFT JOIN nar n ON n.id = o.nar_id
+         WHERE c.name = ?1 AND c.deleted_at IS NULL
+         ORDER BY o.created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![cache], |row| {
+        let sp: String = row.get(0)?;
+        let (hash, name) = split_store_path(&sp);
+        let nar_size: i64 = row.get(1).unwrap_or(0);
+        Ok(StorePathItem {
+            store_path: sp,
+            hash,
+            name,
+            nar_size_bytes: nar_size.max(0) as u64,
+            created_at: row.get::<_, String>(2).unwrap_or_default(),
+            state: None,
+            held_by_pins: Vec::new(),
+            system: row.get::<_, String>(3).unwrap_or_default(),
+        })
+    })?;
+    for r in rows.flatten() {
+        out.push(r);
+    }
+    Ok(out)
+}
+
+/// Reads the token ledger directly from `bank`'s read-only SQLite DB.
+pub fn read_bank_tokens(db_path: &Path) -> anyhow::Result<Vec<IssuedToken>> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut out = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT jti, name, subject, expires_at, revoked, created_at
+         FROM token
+         ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let name: String = row.get(1).unwrap_or_default();
+        let (cache, access) = name
+            .split_once(':')
+            .map(|(c, a)| (c.to_owned(), a.to_owned()))
+            .unwrap_or_else(|| ("*".to_owned(), "token".to_owned()));
+        Ok(IssuedToken {
+            id: row.get(0)?,
+            cache,
+            sub: row.get(2).unwrap_or_default(),
+            access,
+            validity: String::new(),
+            created_at: row.get::<_, String>(5).unwrap_or_default(),
+            expires_at: row.get::<_, Option<String>>(3).ok().flatten(),
+            revoked: row.get::<_, i64>(4).unwrap_or(0) != 0,
+        })
+    })?;
+    for r in rows.flatten() {
+        out.push(r);
+    }
+    Ok(out)
 }
