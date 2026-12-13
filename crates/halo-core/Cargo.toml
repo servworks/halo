@@ -9,6 +9,5 @@ publish = false
 
 [dependencies]
 halo-protocol.workspace = true
-futures-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

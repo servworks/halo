@@ -1,7 +1,8 @@
 //! Renderer-agnostic `Ctrl+K` command palette index and keyboard reducer.
 
-use halo_protocol::{AppKind, tokens::SERVICES};
+use halo_protocol::{PluginManifest, tokens::SERVICES};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaletteKind {
@@ -30,9 +31,17 @@ pub struct PaletteState {
 }
 
 impl PaletteState {
-    pub fn for_app(app: AppKind, extra_routes: Vec<PaletteItem>) -> Self {
-        let mut items = Vec::with_capacity(SERVICES.len() + extra_routes.len());
+    /// Builds a palette from known Servworks services plus all dynamically registered plugins.
+    pub fn for_plugins(
+        active_id: &str,
+        plugins: &[PluginManifest],
+        extra_routes: Vec<PaletteItem>,
+    ) -> Self {
+        let mut items = Vec::with_capacity(SERVICES.len() + plugins.len() + extra_routes.len());
+        let mut seen = BTreeSet::new();
+
         for svc in SERVICES {
+            seen.insert(svc.id.to_owned());
             items.push(PaletteItem {
                 id: format!("svc:{}", svc.id),
                 label: svc.name.to_owned(),
@@ -40,9 +49,40 @@ impl PaletteState {
                 icon: svc.icon.to_owned(),
                 kind: PaletteKind::Service,
                 target: svc.url.to_owned(),
-                is_current: svc.id == app.as_str(),
+                is_current: svc.id == active_id,
             });
         }
+
+        for plugin in plugins {
+            if seen.insert(plugin.id.clone()) {
+                items.push(PaletteItem {
+                    id: format!("plugin:{}", plugin.id),
+                    label: plugin.title.clone(),
+                    description: plugin.description.clone(),
+                    icon: plugin.icon.clone(),
+                    kind: PaletteKind::Service,
+                    target: plugin
+                        .url
+                        .clone()
+                        .unwrap_or_else(|| format!("/?app={}", plugin.id)),
+                    is_current: plugin.id == active_id,
+                });
+            }
+            if plugin.id == active_id {
+                for cmd in &plugin.commands {
+                    items.push(PaletteItem {
+                        id: cmd.id.clone(),
+                        label: cmd.label.clone(),
+                        description: cmd.description.clone(),
+                        icon: cmd.icon.clone(),
+                        kind: PaletteKind::Route,
+                        target: cmd.target.clone(),
+                        is_current: false,
+                    });
+                }
+            }
+        }
+
         items.extend(extra_routes);
         Self {
             open: false,

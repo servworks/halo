@@ -1,4 +1,4 @@
-//! Health, readiness (`oath::observability::ReadyzResponse`), and direct-loopback `/metrics`.
+//! Health, dynamic plugin readiness (`oath::observability::ReadyzResponse`), and direct-loopback `/metrics`.
 
 use crate::AppState;
 use axum::{
@@ -34,6 +34,13 @@ pub async fn readyz(State(state): State<Arc<AppState>>) -> (StatusCode, Json<Rea
             "missing".to_owned()
         },
     );
+    if let Some(plugin) = state.registry.get(&state.config.app) {
+        let (k, v) = plugin.readiness().await;
+        checks.insert(format!("plugin:{k}"), v);
+    }
+    for (k, v) in state.external.readiness_checks().await {
+        checks.insert(k, v);
+    }
     let (ready, resp) = ReadyzResponse::new("halo", env!("CARGO_PKG_VERSION"), checks);
     let status = if ready {
         StatusCode::OK

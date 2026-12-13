@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
-use halo_protocol::{AppKind, tokens};
+use halo_protocol::tokens;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ impl StaticAssets {
     }
 
     /// Minimal SPA bootstrap shell mounting `halo-web` (or future `halo-morf`) for the active app.
-    pub fn spa_shell(&self, app: AppKind) -> String {
+    pub fn spa_shell(&self, app_id: &str, title: &str) -> String {
         let script_tag = if self.js_entry.is_some() {
             r#"<script type="module" src="/assets/boot.js"></script>"#
         } else {
@@ -58,8 +58,8 @@ impl StaticAssets {
 {script_tag}
 </body>
 </html>"#,
-            app = app.as_str(),
-            title = app.title(),
+            app = app_id,
+            title = title,
         )
     }
 }
@@ -183,10 +183,14 @@ pub async fn serve_spa_shell(State(state): State<Arc<AppState>>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     apply_security_headers(&mut headers);
+    let title = state
+        .active_manifest()
+        .map(|m| m.title)
+        .unwrap_or_else(|| state.config.app.clone());
     (
         StatusCode::OK,
         headers,
-        Html(state.assets.spa_shell(state.config.app)),
+        Html(state.assets.spa_shell(&state.config.app, &title)),
     )
         .into_response()
 }

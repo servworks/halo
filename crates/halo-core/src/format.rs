@@ -1,6 +1,6 @@
 //! Shared formatting helpers and strict input validators for all 7 apps.
 
-use halo_protocol::{StatusTone, veco::LanguageShare};
+use halo_protocol::{LanguageShare, StatusTone};
 use std::collections::BTreeMap;
 
 /// Formats a byte count using binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).

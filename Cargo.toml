@@ -3,8 +3,16 @@ resolver = "3"
 members = [
     "crates/halo-protocol",
     "crates/halo-core",
+    "crates/halo-plugin",
     "crates/halo-bff",
     "crates/halo-web",
+    "plugins/info",
+    "plugins/silo",
+    "plugins/bank",
+    "plugins/cast",
+    "plugins/warp",
+    "plugins/gate",
+    "plugins/veco",
 ]
 
 [workspace.package]
@@ -16,6 +24,7 @@ repository = "https://github.com/servworks/halo"
 [workspace.dependencies]
 halo-protocol = { path = "crates/halo-protocol" }
 halo-core = { path = "crates/halo-core" }
+halo-plugin = { path = "crates/halo-plugin" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-core = "0.3"

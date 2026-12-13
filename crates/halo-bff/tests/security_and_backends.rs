@@ -1,4 +1,4 @@
-//! Integration & security tests for `halo-bff` (OIDC+PKCE+nonce, CSRF, alias same-origin, all 7 backends).
+//! Integration & security tests for modular `halo-bff` (OIDC+PKCE+nonce, CSRF, all 7 compiled plugins, and external HTTP/UDS plugin API).
 
 use axum::{
     Json, Router,
@@ -14,23 +14,37 @@ use base64::{
 };
 use halo_bff::{
     AppState, build_router,
-    clients::{
-        bank::init_pins_db,
-        cast::decode_cast_sse_frame,
-        info::{load_snapshot_from_dirs, mutate_dump_targets},
-        silo::{parse_lifecycle_xml, serialize_lifecycle_xml},
-        veco::{highlight_code_html, render_markdown_safe},
-        warp::{read_warp_sqlite_snapshot, sign_warp_internal_request},
-    },
     config::{HaloConfig, OidcConfig, RunMode},
+    external::ExternalPluginSpec,
+    registry::PluginRegistry,
 };
-use halo_protocol::{
-    AppKind,
-    cast::LogStreamEvent,
-    info::{DumpAction, DumpChangeRequest},
-    silo::LifecycleRule,
+use halo_core::MockHaloTransport;
+use halo_plugin_bank::bff::init_pins_db;
+use halo_plugin_cast::{
+    bff::{CastPlugin, CastPluginConfig, decode_cast_sse_frame},
+    protocol::LogStreamEvent,
 };
-use hmac::{Hmac, KeyInit, Mac};
+use halo_plugin_gate::{
+    bff::{GatePlugin, GatePluginConfig},
+    protocol::UpdatePersonReq,
+};
+use halo_plugin_info::{
+    bff::{InfoPlugin, InfoPluginConfig, load_snapshot_from_dirs, mutate_dump_targets},
+    protocol::{DumpAction, DumpChangeRequest},
+    state::InfoStore,
+};
+use halo_plugin_silo::{
+    bff::{SiloPlugin, SiloPluginConfig, parse_lifecycle_xml, serialize_lifecycle_xml},
+    protocol::{LifecycleRule, PresignReq},
+    state::SiloStore,
+};
+use halo_plugin_veco::{
+    bff::{VecoPlugin, VecoPluginConfig, highlight_code_html, render_markdown_safe},
+    protocol::RepoTab,
+    state::VecoStore,
+};
+use halo_plugin_warp::bff::{read_warp_sqlite_snapshot, sign_warp_internal_request};
+use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use rusqlite::Connection;
 use serde_json::json;
@@ -127,7 +141,7 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     let issuer = spawn_mock_http(mock_idp).await;
     *idp.issuer.lock().unwrap() = issuer.clone();
 
-    let mut cfg = HaloConfig::default_for(AppKind::Silo, "127.0.0.1:0".parse().unwrap());
+    let mut cfg = HaloConfig::default_for("silo", "127.0.0.1:0".parse().unwrap());
     cfg.public_origin = "https://silo.bresilla.com".into();
     cfg.alias_origins = vec!["https://storage.bresilla.com".into()];
     cfg.oidc = Some(OidcConfig {
@@ -145,9 +159,8 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
         allowed_logout_hosts: vec!["gate.bresilla.com".into()],
     });
     let state = AppState::build(cfg).unwrap();
-    let app = build_router(state);
+    let app = build_router(state).unwrap();
 
-    // 1. Start OIDC flow -> verifies state, PKCE S256 challenge, and nonce
     let start_resp = app
         .clone()
         .oneshot(
@@ -185,7 +198,6 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
         .unwrap()
         .to_owned();
 
-    // 2. Fail-closed on nonce mismatch
     *idp.nonce_override.lock().unwrap() = Some("wrong-nonce".into());
     let bad_nonce = app
         .clone()
@@ -200,7 +212,6 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(bad_nonce.status(), StatusCode::FORBIDDEN);
     *idp.nonce_override.lock().unwrap() = None;
 
-    // 3. Fail-closed on userinfo.sub != id_token.sub
     *idp.userinfo_sub.lock().unwrap() = "sub-mallory".into();
     let bad_sub = app
         .clone()
@@ -215,7 +226,6 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(bad_sub.status(), StatusCode::FORBIDDEN);
     *idp.userinfo_sub.lock().unwrap() = "sub-alice".into();
 
-    // 4. Valid callback establishes session cookie and `/oauth2/auth` returns 202
     let ok_cb = app
         .clone()
         .oneshot(
@@ -254,7 +264,6 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(fwd.status(), StatusCode::ACCEPTED);
     assert_eq!(fwd.headers().get("x-auth-request-user").unwrap(), "alice");
 
-    // 5. Global sign-out redirects to allowlisted gate logout and blocks open redirects
     let logout = app
         .clone()
         .oneshot(
@@ -274,19 +283,21 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
 #[tokio::test]
 async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
     let tmp = TempDir::new().unwrap();
-    let mut cfg = HaloConfig::default_for(AppKind::Info, "127.0.0.1:0".parse().unwrap());
+    let mut cfg = HaloConfig::default_for("info", "127.0.0.1:0".parse().unwrap());
     cfg.mode = RunMode::Fixture;
     cfg.dev_user = Some("alice".into());
     cfg.dev_roles = vec!["admin".into()];
     cfg.public_origin = "https://info.bresilla.com".into();
     cfg.alias_origins = vec!["https://status.bresilla.com".into()];
-    cfg.status_data_dir = tmp.path().join("status");
-    cfg.dump_dir = tmp.path().join("dump");
 
-    let state = AppState::build(cfg).unwrap();
-    let app = build_router(state);
+    let mut reg = PluginRegistry::new();
+    reg.register(Arc::new(InfoPlugin::new(InfoPluginConfig {
+        status_data_dir: tmp.path().join("status"),
+        dump_dir: tmp.path().join("dump"),
+    })));
+    let state = AppState::build_with_registry(cfg, reg).unwrap();
+    let app = build_router(state).unwrap();
 
-    // Acquire session + CSRF cookie
     let sess_resp = app
         .clone()
         .oneshot(Request::get("/bff/v1/session").body(Body::empty()).unwrap())
@@ -314,7 +325,6 @@ async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
         "keep": "14d 8w"
     });
 
-    // Reject foreign origin
     let evil = app
         .clone()
         .oneshot(
@@ -330,7 +340,6 @@ async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
         .unwrap();
     assert_eq!(evil.status(), StatusCode::FORBIDDEN);
 
-    // Reject missing CSRF even on allowed alias origin
     let no_csrf = app
         .clone()
         .oneshot(
@@ -345,7 +354,6 @@ async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
         .unwrap();
     assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
 
-    // Accept valid alias origin + CSRF token
     let ok = app
         .clone()
         .oneshot(
@@ -361,7 +369,6 @@ async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
         .unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
 
-    // Direct loopback metrics allowed, proxied X-Forwarded-For forbidden
     let mut direct_req = Request::get("/metrics").body(Body::empty()).unwrap();
     direct_req
         .extensions_mut()
@@ -474,18 +481,16 @@ fn bank_sqlite_pins_migration_and_warp_hmac_and_sqlite_snapshot_work() {
         .unwrap();
     assert_eq!(count, 1);
 
-    // Warp HMAC signature verification matches `warp/src/server/control/service_auth.rs`
     let secret = "0123456789abcdef0123456789abcdef";
     let body = br#"{"session_id":"s1"}"#;
     let (ts, nonce, sig) =
         sign_warp_internal_request(secret, "POST", "/internal/v1/ssh/kill-session", body).unwrap();
     let body_hash = hex::encode(Sha256::digest(body));
     let canonical = format!("POST\n/internal/v1/ssh/kill-session\n{ts}\n{nonce}\n{body_hash}");
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).unwrap();
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(canonical.as_bytes());
     assert_eq!(sig, hex::encode(mac.finalize().into_bytes()));
 
-    // Warp read-only SQLite snapshot reader
     let warp_db = tmp.path().join("warp.db");
     let conn = Connection::open(&warp_db).unwrap();
     conn.execute_batch(
@@ -503,7 +508,6 @@ fn bank_sqlite_pins_migration_and_warp_hmac_and_sqlite_snapshot_work() {
 
 #[tokio::test]
 async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
-    // 1. Cast base64 SSE frame decoder + live stream
     let chunk_b64 = STANDARD.encode("hello from nix build\n");
     assert_eq!(
         decode_cast_sse_frame("data", &chunk_b64),
@@ -545,16 +549,14 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
             }),
         );
     let cast_url = spawn_mock_http(cast_mock).await;
-    let mut cfg = HaloConfig::default_for(AppKind::Cast, "127.0.0.1:0".parse().unwrap());
-    cfg.mode = RunMode::Fixture;
-    cfg.dev_user = Some("alice".into());
-    cfg.cast_url = cast_url;
-    let st = AppState::build(cfg).unwrap();
-    let ov = st.cast.overview().await.unwrap();
+    let cast_plugin = CastPlugin::new(CastPluginConfig {
+        url: cast_url,
+        ..Default::default()
+    });
+    let ov = cast_plugin.backend().overview().await.unwrap();
     assert_eq!(ov.runs.len(), 1);
     assert_eq!(ov.runs[0].repo, "org/team/app");
 
-    // 2. Gate update_person omits blank legal_name
     let seen_patch = Arc::new(Mutex::new(serde_json::Value::Null));
     let seen_clone = seen_patch.clone();
     let gate_mock = Router::new()
@@ -579,14 +581,16 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
             get(|| async { Json(json!({"keys":[{"kid":"k1","alg":"ML-DSA-65","kty":"AKP"}]})) }),
         );
     let gate_url = spawn_mock_http(gate_mock).await;
-    let mut gcfg = HaloConfig::default_for(AppKind::Gate, "127.0.0.1:0".parse().unwrap());
-    gcfg.gate_url = gate_url.clone();
-    gcfg.kanidm_url = gate_url;
-    let gst = AppState::build(gcfg).unwrap();
-    gst.gate
+    let gate_plugin = GatePlugin::new(GatePluginConfig {
+        gate_url: gate_url.clone(),
+        kanidm_url: gate_url,
+        ..Default::default()
+    });
+    gate_plugin
+        .backend()
         .update_person(
             "alice",
-            &halo_protocol::gate::UpdatePersonReq {
+            &UpdatePersonReq {
                 display_name: Some("Alice".into()),
                 legal_name: Some("   ".into()),
                 mail: vec![],
@@ -598,7 +602,6 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     assert!(patch_body["attrs"].get("legalname").is_none());
     assert_eq!(patch_body["attrs"]["displayname"][0], "Alice");
 
-    // 3. Veco Unix-domain socket forwarding actual caller identity (NO forceAdmin) + Markdown XSS sanitization + syntect
     let md_html = render_markdown_safe("# Hello\n\n<script>alert(1)</script>\n\nSafe **text**");
     assert!(md_html.contains("<h1>Hello</h1>"));
     assert!(md_html.contains("<strong>text</strong>"));
@@ -629,18 +632,19 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
         let _ = axum::serve(uds_listener, veco_mock).await;
     });
 
-    let mut vcfg = HaloConfig::default_for(AppKind::Veco, "127.0.0.1:0".parse().unwrap());
-    vcfg.veco_socket = Some(sock_path);
-    let vst = AppState::build(vcfg).unwrap();
+    let veco_plugin = VecoPlugin::new(VecoPluginConfig {
+        socket_path: Some(sock_path),
+        http_url: None,
+        ..Default::default()
+    });
     let non_admin = halo_protocol::Identity {
         user: Some("bob".into()),
         roles: ["veco_user".to_owned()].into_iter().collect(),
     };
-    let vov = vst.veco.overview(&non_admin).await.unwrap();
+    let vov = veco_plugin.backend().overview(&non_admin).await.unwrap();
     assert!(vov.radicle_online);
     assert_eq!(seen_groups.lock().unwrap().as_str(), "veco_user");
 
-    // 4. Static assets, brotli serving, CSS ETag, and strict CSP SPA shell
     let dist = tmp.path().join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(
@@ -649,10 +653,10 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     )
     .unwrap();
     std::fs::write(dist.join("halo-web.js.br"), b"compressed-br-bytes").unwrap();
-    let mut acfg = HaloConfig::default_for(AppKind::Silo, "127.0.0.1:0".parse().unwrap());
+    let mut acfg = HaloConfig::default_for("silo", "127.0.0.1:0".parse().unwrap());
     acfg.assets_dir = Some(dist);
     let astate = AppState::build(acfg).unwrap();
-    let arouter = build_router(astate);
+    let arouter = build_router(astate).unwrap();
 
     let shell = arouter
         .clone()
@@ -680,6 +684,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     )
     .unwrap();
     assert!(html.contains(r#"<meta name="halo-app" content="silo">"#));
+    assert!(html.contains(r#"src="/assets/boot.js""#));
 
     let br = arouter
         .oneshot(
@@ -695,7 +700,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
 }
 
 #[tokio::test]
-async fn silo_token_file_reloads_on_401() {
+async fn silo_token_file_reloads_on_401_and_plugin_stores_work() {
     let tmp = TempDir::new().unwrap();
     let tok_path = tmp.path().join("silo.token");
     std::fs::write(&tok_path, "stale-token").unwrap();
@@ -752,26 +757,29 @@ async fn silo_token_file_reloads_on_401() {
         );
 
     let url = spawn_mock_http(mock_silo).await;
-    let mut cfg = HaloConfig::default_for(AppKind::Silo, "127.0.0.1:0".parse().unwrap());
-    cfg.silo_control_url = url.clone();
-    cfg.silo_s3_url = url;
-    cfg.silo_token_file = Some(tok_path);
-    let st = AppState::build(cfg).unwrap();
+    let silo_plugin = SiloPlugin::new(SiloPluginConfig {
+        control_url: url.clone(),
+        s3_url: url,
+        public_s3_url: None,
+        region: "us-east-1".into(),
+        token_file: Some(tok_path),
+    });
 
-    // Auto-reloads token file on 401 and succeeds on retry
-    let ov = st.silo.overview().await.unwrap();
+    let silo_backend = silo_plugin.backend(
+        reqwest::Client::new(),
+        halo_plugin::bff::BffCache::new(std::time::Duration::from_secs(3), 64),
+    );
+
+    let ov = silo_backend.overview().await.unwrap();
     assert_eq!(ov.buckets.len(), 1);
     assert_eq!(ov.buckets[0].name, "bucket1");
 
-    // Parses S3KeySummary.revoked accurately
-    let keys = st.silo.list_keys().await.unwrap();
+    let keys = silo_backend.list_keys().await.unwrap();
     assert_eq!(keys.len(), 1);
     assert!(keys[0].revoked);
 
-    // Presigned share URL TTL is clamped strictly to ephemeral STS credential expiry (<= 120s)
-    let link = st
-        .silo
-        .presign(&halo_protocol::silo::PresignReq {
+    let link = silo_backend
+        .presign(&PresignReq {
             bucket: "bucket1".into(),
             key: "hello.txt".into(),
             method: "GET".into(),
@@ -781,4 +789,252 @@ async fn silo_token_file_reloads_on_401() {
         .unwrap();
     assert!(link.ttl_seconds <= 120);
     assert!(link.url.contains("X-Amz-Security-Token=sts-tok"));
+
+    // Verify plugin stores work purely over MockHaloTransport
+    let mock = MockHaloTransport::new();
+    assert!(
+        InfoStore::validate_dump_request(
+            &DumpAction::Add,
+            &DumpChangeRequest {
+                name: "BadName".into(),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    let mut silo_store = SiloStore::default();
+    assert!(
+        silo_store
+            .presign(
+                &mock,
+                PresignReq {
+                    bucket: "bad..bkt".into(),
+                    key: "x".into(),
+                    method: "GET".into(),
+                    ttl_seconds: 60,
+                }
+            )
+            .await
+            .is_err()
+    );
+    let mut veco_store = VecoStore::default();
+    veco_store
+        .open_repo(&mock, "servworks/halo".into(), RepoTab::Code)
+        .await;
+    assert_eq!(veco_store.active_tab, RepoTab::Code);
+    assert!(veco_store.issues.data().is_none());
+}
+
+#[tokio::test]
+async fn external_http_and_uds_plugins_discover_proxy_and_report_readiness() {
+    let tmp = TempDir::new().unwrap();
+    let ext_token_path = tmp.path().join("mytool.token");
+    std::fs::write(&ext_token_path, "ext-secret-token").unwrap();
+
+    // 1. Mock external HTTP binary serving /.well-known/halo-plugin.json + /api/v1/*
+    let seen_user = Arc::new(Mutex::new(String::new()));
+    let su = seen_user.clone();
+    let mock_http_plugin = Router::new()
+        .route(
+            "/.well-known/halo-plugin.json",
+            get(|| async {
+                Json(json!({
+                    "id": "mytool",
+                    "title": "MyTool",
+                    "description": "External binary plugin",
+                    "icon": "box",
+                    "version": "0.9.0",
+                    "health_path": "/readyz",
+                    "api_prefix": "/api/v1",
+                    "nav": [
+                        { "id": "overview", "label": "Overview", "path": "/", "endpoint": "/status", "view": "dashboard" }
+                    ],
+                    "actions": [
+                        { "id": "sync", "label": "Sync", "method": "POST", "endpoint": "/sync", "confirm": true }
+                    ]
+                }))
+            }),
+        )
+        .route("/readyz", get(|| async { Json(json!({"status": "ok"})) }))
+        .route(
+            "/api/v1/status",
+            get(move |headers: HeaderMap| {
+                let su = su.clone();
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    assert_eq!(auth, "Bearer ext-secret-token");
+                    assert_eq!(headers.get("x-halo-plugin-id").unwrap(), "mytool");
+                    *su.lock().unwrap() = headers
+                        .get("x-forwarded-user")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    Json(json!({"state": "healthy", "jobs": 4}))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/sync",
+            post(|| async { Json(json!({"ok": true, "message": "synced"})) }),
+        );
+    let http_url = spawn_mock_http(mock_http_plugin).await;
+
+    // 2. Mock external Unix-domain socket binary
+    let uds_path = tmp.path().join("socktool.sock");
+    let uds_listener = UnixListener::bind(&uds_path).unwrap();
+    let mock_uds_plugin = Router::new()
+        .route(
+            "/.well-known/halo-plugin.json",
+            get(|| async {
+                Json(json!({
+                    "id": "socktool",
+                    "title": "SockTool",
+                    "description": "UDS external plugin",
+                    "health_path": "/readyz"
+                }))
+            }),
+        )
+        .route("/readyz", get(|| async { Json(json!({"status": "ok"})) }))
+        .route("/ping", get(|| async { Json(json!({"pong": true})) }));
+    tokio::spawn(async move {
+        let _ = axum::serve(uds_listener, mock_uds_plugin).await;
+    });
+
+    let dist = tmp.path().join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+
+    let mut cfg = HaloConfig::default_for("mytool", "127.0.0.1:0".parse().unwrap());
+    cfg.mode = RunMode::Fixture;
+    cfg.dev_user = Some("alice".into());
+    cfg.dev_roles = vec!["admin".into()];
+    cfg.public_origin = "https://mytool.bresilla.com".into();
+    cfg.assets_dir = Some(dist);
+    cfg.external_plugins = vec![
+        ExternalPluginSpec {
+            id: Some("mytool".into()),
+            endpoint: http_url,
+            token_file: Some(ext_token_path),
+            admin_only: false,
+            manifest: None,
+        },
+        ExternalPluginSpec::parse_spec(&format!("socktool=unix://{}", uds_path.display())).unwrap(),
+    ];
+
+    let state = AppState::build(cfg).unwrap();
+    state.external.refresh_discovery().await;
+    let app = build_router(state).unwrap();
+
+    // 1. /bff/v1/plugins lists compiled + discovered external plugins
+    let plist = app
+        .clone()
+        .oneshot(Request::get("/bff/v1/plugins").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(plist.status(), StatusCode::OK);
+    let plist_body: serde_json::Value =
+        serde_json::from_slice(&plist.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(plist_body["active"], "mytool");
+    let plugins_arr = plist_body["plugins"].as_array().unwrap();
+    assert!(
+        plugins_arr
+            .iter()
+            .any(|p| p["id"] == "mytool" && p["title"] == "MyTool" && p["kind"] == "external")
+    );
+    assert!(
+        plugins_arr
+            .iter()
+            .any(|p| p["id"] == "socktool" && p["kind"] == "external")
+    );
+
+    // 2. GET /bff/v1/ext/mytool/status proxies with token + X-Forwarded-User
+    let status_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/bff/v1/ext/mytool/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    let st_json: serde_json::Value =
+        serde_json::from_slice(&status_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(st_json["state"], "healthy");
+    assert_eq!(seen_user.lock().unwrap().as_str(), "alice");
+
+    // 3. POST /bff/v1/ext/mytool/sync enforces CSRF & same-origin
+    let sess = app
+        .clone()
+        .oneshot(Request::get("/bff/v1/session").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let csrf_cookie = sess
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let sess_json: serde_json::Value =
+        serde_json::from_slice(&sess.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let csrf_token = sess_json["csrf_token"].as_str().unwrap().to_owned();
+
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::post("/bff/v1/ext/mytool/sync")
+                .header(header::ORIGIN, "https://mytool.bresilla.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+
+    let synced = app
+        .clone()
+        .oneshot(
+            Request::post("/bff/v1/ext/mytool/sync")
+                .header(header::ORIGIN, "https://mytool.bresilla.com")
+                .header(header::COOKIE, &csrf_cookie)
+                .header("x-halo-csrf", &csrf_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(synced.status(), StatusCode::OK);
+
+    // 4. Unix-domain socket external plugin proxy works
+    let uds_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/bff/v1/ext/socktool/ping")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(uds_resp.status(), StatusCode::OK);
+    let uds_json: serde_json::Value =
+        serde_json::from_slice(&uds_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(uds_json["pong"], true);
+
+    // 5. /readyz reports readiness of both external plugins
+    let readyz = app
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(readyz.status(), StatusCode::OK);
+    let rz: serde_json::Value =
+        serde_json::from_slice(&readyz.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(rz["checks"]["plugin:mytool"], "ok");
+    assert_eq!(rz["checks"]["plugin:socktool"], "ok");
 }

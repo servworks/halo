@@ -1,7 +1,6 @@
 //! OIDC + PKCE + nonce authentication, global sign-out, __Host- CSRF, and alias-domain same-origin.
 
 use crate::config::{HaloConfig, OidcConfig, RunMode};
-use crate::error::{BffError, BffResult};
 use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit},
@@ -12,8 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD};
+use halo_plugin::bff::{BffError, BffResult, HostAuth};
 use halo_protocol::Identity;
-use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -465,7 +465,7 @@ impl CsrfManager {
     }
 
     fn sign(&self, user: &str, nonce: &str) -> String {
-        let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(self.secret.as_slice())
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(self.secret.as_slice())
             .expect("HMAC accepts 32-byte key");
         mac.update(user.as_bytes());
         mac.update(&[0]);
@@ -821,6 +821,38 @@ pub async fn oidc_callback_handler(
         .as_ref()
         .ok_or_else(|| BffError::bad_request("OIDC is not configured"))?;
     mgr.handle_callback(&headers, &q).await
+}
+
+/// Bridges `halo-bff` OIDC/CSRF/same-origin enforcement into `halo_plugin::bff::BffHost`.
+pub struct HaloHostAuth {
+    config: HaloConfig,
+    oidc: Option<Arc<OidcManager>>,
+    csrf: Arc<CsrfManager>,
+}
+
+impl HaloHostAuth {
+    pub fn new(config: HaloConfig, oidc: Option<Arc<OidcManager>>, csrf: Arc<CsrfManager>) -> Self {
+        Self { config, oidc, csrf }
+    }
+}
+
+impl HostAuth for HaloHostAuth {
+    fn resolve_identity(&self, headers: &HeaderMap) -> Identity {
+        resolve_identity(headers, &self.config, self.oidc.as_deref())
+    }
+
+    fn check_same_origin(&self, headers: &HeaderMap) -> BffResult<()> {
+        if check_same_origin(headers, &self.config) {
+            Ok(())
+        } else {
+            Err(BffError::forbidden("cross-origin request rejected"))
+        }
+    }
+
+    fn verify_csrf(&self, headers: &HeaderMap) -> bool {
+        let id = self.resolve_identity(headers);
+        self.csrf.verify(headers, id.user.as_deref())
+    }
 }
 
 pub async fn oidc_sign_out_handler(

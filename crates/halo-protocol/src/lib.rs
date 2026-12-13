@@ -1,113 +1,43 @@
-//! Shared DTOs, action commands, errors, routes, and design tokens for halo.
+//! Shared generic protocol DTOs, plugin manifests, errors, routes, and design tokens for halo.
 
-pub mod bank;
-pub mod cast;
-pub mod gate;
-pub mod info;
+pub mod plugin;
 pub mod routes;
-pub mod silo;
 pub mod tokens;
-pub mod veco;
-pub mod warp;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AppKind {
-    Info,
-    Silo,
-    Bank,
-    Cast,
-    Warp,
-    Gate,
-    Veco,
-}
+pub use plugin::{
+    ExternalPluginDiscovery, ExternalViewKind, PluginActionField, PluginActionSpec, PluginCommand,
+    PluginKind, PluginManifest, PluginNavItem, PluginsListResponse,
+};
 
-impl AppKind {
-    pub const ALL: [AppKind; 7] = [
-        AppKind::Warp,
-        AppKind::Veco,
-        AppKind::Cast,
-        AppKind::Bank,
-        AppKind::Silo,
-        AppKind::Gate,
-        AppKind::Info,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Silo => "silo",
-            Self::Bank => "bank",
-            Self::Cast => "cast",
-            Self::Warp => "warp",
-            Self::Gate => "gate",
-            Self::Veco => "veco",
-        }
-    }
-
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Silo => "silo",
-            Self::Bank => "bank",
-            Self::Cast => "cast",
-            Self::Warp => "warp",
-            Self::Gate => "gate",
-            Self::Veco => "veco",
-        }
-    }
-
-    pub const fn admin_role(self) -> &'static str {
-        match self {
-            Self::Info => "info_admin",
-            Self::Silo => "silo_admin",
-            Self::Bank => "bank_admin",
-            Self::Cast => "cast_admin",
-            Self::Warp => "warp_admin",
-            Self::Gate => "gate_admin",
-            Self::Veco => "veco_admin",
-        }
-    }
-
-    pub const fn default_icon(self) -> &'static str {
-        match self {
-            Self::Info => "server",
-            Self::Silo => "box",
-            Self::Bank => "database",
-            Self::Cast => "builds",
-            Self::Warp => "globe",
-            Self::Gate => "user",
-            Self::Veco => "repo",
-        }
+/// Normalizes a plugin/app identifier (handling legacy Servworks aliases).
+pub fn normalize_plugin_id(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "status" => "info".to_owned(),
+        "id" => "gate".to_owned(),
+        "git" => "veco".to_owned(),
+        other => other.to_owned(),
     }
 }
 
-impl fmt::Display for AppKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+/// Validates that a plugin identifier is a lowercase ASCII slug (`[a-z0-9][a-z0-9_-]{0,31}`).
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
     }
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
 }
 
-impl FromStr for AppKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "info" | "status" => Ok(Self::Info),
-            "silo" => Ok(Self::Silo),
-            "bank" => Ok(Self::Bank),
-            "cast" => Ok(Self::Cast),
-            "warp" => Ok(Self::Warp),
-            "gate" | "id" => Ok(Self::Gate),
-            "veco" | "git" => Ok(Self::Veco),
-            other => Err(format!("unknown halo app: {other}")),
-        }
-    }
+/// Returns the default admin role name for a plugin ID (e.g. `silo` -> `silo_admin`).
+pub fn admin_role_for(plugin_id: &str) -> String {
+    format!("{}_admin", normalize_plugin_id(plugin_id))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,8 +56,8 @@ impl Identity {
         self.signed_in() && (self.roles.contains("admin") || self.roles.contains(role))
     }
 
-    pub fn is_admin_for(&self, app: AppKind) -> bool {
-        self.has_role(app.admin_role())
+    pub fn is_admin_for(&self, plugin_id: &str) -> bool {
+        self.has_role(&admin_role_for(plugin_id))
     }
 }
 
@@ -304,7 +234,7 @@ impl<T> BffResponse<T> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
-    pub app: AppKind,
+    pub app: String,
     pub identity: Identity,
     pub is_admin: bool,
     pub csrf_token: String,
@@ -350,4 +280,12 @@ pub struct ActionResult {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LanguageShare {
+    pub name: String,
+    pub bytes: u64,
+    pub percent: f64,
+    pub color: String,
 }

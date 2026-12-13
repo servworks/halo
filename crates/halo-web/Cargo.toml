@@ -1,48 +1,51 @@
 [package]
 name = "halo-web"
-description = "Replaceable Dioxus WASM SPA frontend for halo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
-publish = false
+
+[features]
+default = [
+    "plugin-info",
+    "plugin-silo",
+    "plugin-bank",
+    "plugin-cast",
+    "plugin-warp",
+    "plugin-gate",
+    "plugin-veco",
+]
+plugin-info = ["dep:halo-plugin-info"]
+plugin-silo = ["dep:halo-plugin-silo"]
+plugin-bank = ["dep:halo-plugin-bank"]
+plugin-cast = ["dep:halo-plugin-cast"]
+plugin-warp = ["dep:halo-plugin-warp"]
+plugin-gate = ["dep:halo-plugin-gate"]
+plugin-veco = ["dep:halo-plugin-veco"]
 
 [dependencies]
-halo-protocol.workspace = true
-halo-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-futures-core.workspace = true
+halo-protocol = { workspace = true }
+halo-core = { workspace = true }
+halo-plugin = { workspace = true, features = ["web"] }
+
+halo-plugin-info = { path = "../../plugins/info", features = ["web"], optional = true }
+halo-plugin-silo = { path = "../../plugins/silo", features = ["web"], optional = true }
+halo-plugin-bank = { path = "../../plugins/bank", features = ["web"], optional = true }
+halo-plugin-cast = { path = "../../plugins/cast", features = ["web"], optional = true }
+halo-plugin-warp = { path = "../../plugins/warp", features = ["web"], optional = true }
+halo-plugin-gate = { path = "../../plugins/gate", features = ["web"], optional = true }
+halo-plugin-veco = { path = "../../plugins/veco", features = ["web"], optional = true }
 
 dioxus = { version = "0.7", features = ["web"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 wasm-bindgen = "=0.2.130"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-gloo-net = "0.6"
-gloo-timers = { version = "0.3", features = ["futures"] }
 web-sys = { version = "0.3", features = [
     "Window",
     "Document",
     "Element",
     "HtmlElement",
     "CssStyleDeclaration",
-    "HtmlInputElement",
-    "HtmlMetaElement",
-    "Location",
-    "History",
     "Storage",
-    "Event",
+    "Location",
     "KeyboardEvent",
-    "MessageEvent",
-    "EventSource",
-    "EventTarget",
-    "Navigator",
-    "Clipboard",
-    "File",
-    "FileList",
-    "FormData",
-    "Headers",
-    "RequestInit",
-    "RequestCredentials",
-    "Response",
 ] }

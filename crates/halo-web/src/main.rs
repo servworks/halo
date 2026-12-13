@@ -1,28 +1,37 @@
-//! `halo-web` Dioxus 0.7 WASM SPA entrypoint mounting the active app from `<meta name="halo-app">`.
+//! Generic Dioxus WASM SPA entrypoint dispatching dynamically to compiled or external Halo plugins.
 
-mod api;
-mod apps;
-mod kit;
+mod external;
+mod registry;
 
-use api::BrowserHaloApi;
-use apps::{
-    bank::BankView, cast::CastView, gate::GateView, info::InfoView, nav_tabs_for, silo::SiloView,
-    veco::VecoView, warp::WarpView,
-};
 use dioxus::prelude::*;
-use halo_core::{HaloApi, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs};
-use halo_protocol::{AppKind, Flash, SessionInfo};
-use kit::{CommandPalette, FlashBanner, Header};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
+use external::ExternalPluginView;
+use halo_core::{HaloTransportExt, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs};
+use halo_plugin::{
+    kit::{CommandPalette, FlashBanner, Header},
+    web::{BrowserTransport, WebHost},
+};
+use halo_protocol::{Flash, PluginManifest, SessionInfo, normalize_plugin_id};
+use registry::WebPluginRegistry;
+use wasm_bindgen::{JsCast, closure::Closure};
 
-fn detect_app_kind() -> AppKind {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.query_selector(r#"meta[name="halo-app"]"#).ok().flatten())
-        .and_then(|el| el.get_attribute("content"))
-        .and_then(|s| s.parse::<AppKind>().ok())
-        .unwrap_or(AppKind::Info)
+fn main() {
+    #[cfg(target_arch = "wasm32")]
+    dioxus::launch(App);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = App;
+}
+
+fn detect_app() -> String {
+    if let Some(doc) = web_sys::window().and_then(|w| w.document())
+        && let Ok(Some(el)) = doc.query_selector("meta[name='halo-app']")
+        && let Some(content) = el.get_attribute("content")
+    {
+        let norm = normalize_plugin_id(&content);
+        if !norm.is_empty() {
+            return norm;
+        }
+    }
+    "info".to_owned()
 }
 
 fn load_prefs() -> UiPrefs {
@@ -37,139 +46,191 @@ fn load_prefs() -> UiPrefs {
         .unwrap_or_default()
 }
 
-fn apply_prefs(prefs: &UiPrefs) {
-    let Some(win) = web_sys::window() else {
-        return;
-    };
-    if let Ok(Some(storage)) = win.local_storage()
-        && let Ok(json) = serde_json::to_string(prefs)
-    {
-        let _ = storage.set_item("halo_prefs", &json);
-    }
-    if let Some(root) = win.document().and_then(|d| d.document_element()) {
-        match prefs.theme {
-            ThemeMode::System => {
-                let _ = root.remove_attribute("data-theme");
-            }
-            ThemeMode::Light => {
-                let _ = root.set_attribute("data-theme", "light");
-            }
-            ThemeMode::Dark => {
-                let _ = root.set_attribute("data-theme", "dark");
-            }
+fn apply_and_save_prefs(prefs: &UiPrefs) {
+    if let Some(win) = web_sys::window() {
+        if let Ok(Some(storage)) = win.local_storage()
+            && let Ok(json) = serde_json::to_string(prefs)
+        {
+            let _ = storage.set_item("halo_prefs", &json);
         }
-        if let Some(html_el) = root.dyn_ref::<web_sys::HtmlElement>() {
-            let _ = html_el
-                .style()
-                .set_property("--site-accent-hue", &prefs.accent_hue.to_string());
-            let _ = html_el
-                .style()
-                .set_property("zoom", &format!("{}%", prefs.zoom_pct));
+        if let Some(doc) = win.document()
+            && let Some(root) = doc.document_element()
+        {
+            match prefs.theme {
+                ThemeMode::Light => {
+                    let _ = root.set_attribute("data-theme", "light");
+                }
+                ThemeMode::Dark => {
+                    let _ = root.set_attribute("data-theme", "dark");
+                }
+                ThemeMode::System => {
+                    let _ = root.remove_attribute("data-theme");
+                }
+            }
+            if let Ok(html_el) = root.dyn_into::<web_sys::HtmlElement>() {
+                let style = html_el.style();
+                let _ = style.set_property("--accent-hue", &prefs.accent_hue.to_string());
+                let _ = style.set_property("font-size", &format!("{}%", prefs.zoom_pct));
+            }
         }
     }
 }
 
 #[component]
 fn App() -> Element {
-    let app = detect_app_kind();
-    let api = use_hook(BrowserHaloApi::new);
-    let nav_tabs = nav_tabs_for(app);
+    let app_id = use_hook(detect_app);
+    let registry = use_hook(|| std::rc::Rc::new(WebPluginRegistry::with_compiled_defaults()));
+    let transport = use_hook(BrowserTransport::new);
+
+    let mut session = use_signal(|| Option::<SessionInfo>::None);
+    let mut plugins = use_signal(Vec::<PluginManifest>::new);
+    let mut flash = use_signal(|| Option::<Flash>::None);
+    let mut prefs = use_signal(load_prefs);
+
+    let active_manifest = plugins()
+        .into_iter()
+        .find(|p| p.id == app_id)
+        .or_else(|| registry.get(&app_id).map(|p| p.manifest()));
+
+    let nav_tabs: Vec<(String, String)> = if let Some(compiled) = registry.get(&app_id) {
+        compiled.nav_tabs()
+    } else if let Some(m) = &active_manifest {
+        m.nav
+            .iter()
+            .map(|n| (n.id.clone(), n.label.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let default_tab = nav_tabs
         .first()
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
-
     let mut active_tab = use_signal(move || default_tab);
-    let mut session = use_signal(|| None::<SessionInfo>);
-    let mut flash = use_signal(|| None::<Flash>);
-    let mut prefs = use_signal(load_prefs);
-    let mut palette = use_signal(move || {
-        let extra = nav_tabs_for(app)
-            .into_iter()
-            .map(|(k, label)| PaletteItem {
-                id: format!("tab:{k}"),
-                label,
-                description: format!("{} section", app.title()),
-                icon: app.default_icon().to_owned(),
-                kind: PaletteKind::Route,
-                target: format!("tab:{k}"),
-                is_current: false,
-            })
-            .collect();
-        PaletteState::for_app(app, extra)
+
+    let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
+
+    use_effect(move || {
+        apply_and_save_prefs(&prefs());
     });
 
-    let api_sess = api.clone();
+    // Global Ctrl+K / Cmd+K & Escape shortcut handler
     use_effect(move || {
-        apply_prefs(&prefs());
-        let client = api_sess.clone();
-        spawn(async move {
-            if let Ok(s) = client.session().await {
-                session.set(Some(s));
-            }
-        });
-        if let Some(win) = web_sys::window() {
-            let mut pal = palette;
-            let on_key = Closure::wrap(Box::new(move |e: web_sys::KeyboardEvent| {
-                if (e.ctrl_key() || e.meta_key()) && e.key().eq_ignore_ascii_case("k") {
-                    e.prevent_default();
-                    pal.write().toggle();
-                } else if e.key() == "Escape" && pal.read().open {
-                    pal.write().close();
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let closure =
+            Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+                let key = ev.key();
+                if (ev.ctrl_key() || ev.meta_key()) && key.eq_ignore_ascii_case("k") {
+                    ev.prevent_default();
+                    palette.write().toggle();
+                } else if key == "Escape" && palette().open {
+                    palette.write().close();
                 }
-            }) as Box<dyn FnMut(web_sys::KeyboardEvent)>);
-            let _ =
-                win.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref());
-            on_key.forget();
+            });
+        let _ = win.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
+        closure.forget();
+    });
+
+    // Fetch session & plugin manifests on mount
+    let t_boot = transport.clone();
+    let app_boot = app_id.clone();
+    let mut booted = use_signal(|| false);
+    use_effect(move || {
+        if !booted() {
+            booted.set(true);
+            let client = t_boot.clone();
+            let active_id = app_boot.clone();
+            spawn(async move {
+                if let Ok(info) = client.session().await {
+                    client.set_csrf(info.csrf_token.clone());
+                    session.set(Some(info));
+                }
+                if let Ok(resp) = client.list_plugins().await {
+                    let list = resp.plugins;
+                    let tab_items: Vec<PaletteItem> = list
+                        .iter()
+                        .find(|p| p.id == active_id)
+                        .map(|m| {
+                            m.nav
+                                .iter()
+                                .map(|n| PaletteItem {
+                                    id: format!("tab:{}", n.id),
+                                    label: n.label.clone(),
+                                    description: format!("{} tab", m.title),
+                                    icon: m.icon.clone(),
+                                    kind: PaletteKind::Route,
+                                    target: format!("tab:{}", n.id),
+                                    is_current: false,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    palette.set(PaletteState::for_plugins(&active_id, &list, tab_items));
+                    plugins.set(list);
+                }
+            });
         }
     });
 
-    let on_flash = EventHandler::new(move |f: Flash| {
-        flash.set(Some(f));
-    });
+    let header_title = active_manifest
+        .as_ref()
+        .map(|m| m.title.clone())
+        .unwrap_or_else(|| app_id.clone());
+    let header_icon = active_manifest
+        .as_ref()
+        .map(|m| m.icon.clone())
+        .unwrap_or_else(|| "box".to_owned());
+
+    let on_flash = EventHandler::new(move |f: Flash| flash.set(Some(f)));
+
+    let host_manifest = active_manifest
+        .clone()
+        .unwrap_or_else(|| PluginManifest::compiled(&app_id, &app_id, "", "box"));
+    let web_host = WebHost {
+        transport: transport.clone(),
+        session: session(),
+        active_tab: active_tab(),
+        manifest: host_manifest,
+    };
 
     rsx! {
         Header {
-            app,
+            title: header_title,
+            icon: header_icon,
             session: session(),
-            nav_tabs,
+            nav_tabs: nav_tabs,
             active_tab: active_tab(),
-            on_tab: move |t| active_tab.set(t),
+            on_tab: move |t: String| active_tab.set(t),
             on_open_palette: move |_| palette.write().open_palette(),
-            prefs,
+            prefs: prefs,
             on_prefs_change: move |next: UiPrefs| {
-                apply_prefs(&next);
+                apply_and_save_prefs(&next);
                 prefs.set(next);
-            },
+            }
         }
         CommandPalette {
-            palette,
+            palette: palette,
             on_close: move |_| palette.write().close(),
-            on_navigate_tab: move |t| active_tab.set(t),
+            on_navigate_tab: move |t: String| active_tab.set(t),
         }
-        main {
+        main { class: "page",
             FlashBanner {
                 flash: flash(),
                 on_dismiss: move |_| flash.set(None),
             }
-            match app {
-                AppKind::Info => rsx! { InfoView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Silo => rsx! { SiloView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Bank => rsx! { BankView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Cast => rsx! { CastView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Warp => rsx! { WarpView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Gate => rsx! { GateView { api: api.clone(), active_tab: active_tab(), on_flash } },
-                AppKind::Veco => rsx! { VecoView { api: api.clone(), active_tab: active_tab(), on_flash } },
+            if let Some(plugin) = registry.get(&app_id) {
+                {plugin.render(web_host, on_flash)}
+            } else if active_manifest.is_some() {
+                ExternalPluginView { host: web_host, on_flash: on_flash }
+            } else {
+                div { class: "card",
+                    h2 { "Plugin \"{app_id}\" is not loaded" }
+                    p { class: "mute", "Enable its Cargo plugin feature or attach it as an external plugin (--plugin / HALO_PLUGINS_DIR)." }
+                }
             }
         }
-    }
-}
-
-fn main() {
-    #[cfg(target_arch = "wasm32")]
-    dioxus::launch(App);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = App;
     }
 }

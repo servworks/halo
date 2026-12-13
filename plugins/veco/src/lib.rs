@@ -1,0 +1,34 @@
+//! Halo plugin for Veco (Git, Radicle, and Forge with lazy per-tab hydration).
+
+pub mod protocol;
+pub mod state;
+
+#[cfg(feature = "bff")]
+pub mod bff;
+
+#[cfg(feature = "web")]
+pub mod web;
+
+use halo_protocol::{ExternalViewKind, PluginManifest, PluginNavItem};
+
+pub fn manifest() -> PluginManifest {
+    PluginManifest::compiled("veco", "veco", "Repositories & wikis", "repo")
+        .with_url("https://veco.bresilla.com/")
+        .with_nav(vec![
+            nav_item("repos", "Repositories"),
+            nav_item("search", "Search"),
+            nav_item("trash", "Trash"),
+            nav_item("ops", "ACL & Doctor"),
+            nav_item("tokens", "Tokens & SSH"),
+        ])
+}
+
+fn nav_item(id: &str, label: &str) -> PluginNavItem {
+    PluginNavItem {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        path: format!("/{id}"),
+        endpoint: None,
+        view: ExternalViewKind::Dashboard,
+    }
+}

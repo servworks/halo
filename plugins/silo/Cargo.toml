@@ -1,0 +1,48 @@
+[package]
+name = "halo-plugin-silo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+bff = [
+    "halo-plugin/bff",
+    "dep:anyhow",
+    "dep:axum",
+    "dep:bytes",
+    "dep:chrono",
+    "dep:hex",
+    "dep:hmac",
+    "dep:quick-xml",
+    "dep:reqwest",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:url",
+]
+web = [
+    "halo-plugin/web",
+    "dep:dioxus",
+]
+
+[dependencies]
+halo-protocol = { workspace = true }
+halo-core = { workspace = true }
+halo-plugin = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures-core = { workspace = true }
+
+anyhow = { version = "1", optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
+bytes = { version = "1", optional = true }
+chrono = { version = "0.4", features = ["serde"], optional = true }
+hex = { version = "0.4", optional = true }
+hmac = { version = "0.13", optional = true }
+quick-xml = { version = "0.39", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream", "query", "multipart"], optional = true }
+sha2 = { version = "0.11", optional = true }
+tokio = { version = "1", features = ["sync"], optional = true }
+url = { version = "2", optional = true }
+
+dioxus = { version = "0.7", features = ["web"], optional = true }

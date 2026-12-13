@@ -1,0 +1,52 @@
+[package]
+name = "halo-plugin-veco"
+description = "Halo plugin for Veco Git, Radicle, and Forge with lazy per-tab hydration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+bff = [
+    "halo-plugin/bff",
+    "dep:ammonia",
+    "dep:anyhow",
+    "dep:axum",
+    "dep:bytes",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:pulldown-cmark",
+    "dep:reqwest",
+    "dep:syntect",
+    "dep:tokio",
+]
+web = [
+    "halo-plugin/web",
+    "dep:dioxus",
+]
+
+[dependencies]
+halo-protocol = { workspace = true }
+halo-core = { workspace = true }
+halo-plugin = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures-core = { workspace = true }
+
+# Optional BFF dependencies
+ammonia = { version = "4", optional = true }
+anyhow = { version = "1", optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
+bytes = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"], optional = true }
+pulldown-cmark = { version = "0.13", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+syntect = { version = "5", default-features = false, features = ["default-fancy"], optional = true }
+tokio = { version = "1", features = ["net", "rt", "macros"], optional = true }
+
+# Optional Web dependencies
+dioxus = { version = "0.7", features = ["web"], optional = true }

@@ -1,0 +1,48 @@
+[package]
+name = "halo-plugin-cast"
+description = "Halo plugin for Cast CI builds, live logs, builders, and secrets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+bff = [
+    "halo-plugin/bff",
+    "dep:anyhow",
+    "dep:async-stream",
+    "dep:axum",
+    "dep:base64",
+    "dep:futures-util",
+    "dep:reqwest",
+    "dep:tokio",
+]
+web = [
+    "halo-plugin/web",
+    "dep:dioxus",
+    "dep:wasm-bindgen",
+    "dep:web-sys",
+]
+
+[dependencies]
+halo-protocol = { workspace = true }
+halo-core = { workspace = true }
+halo-plugin = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures-core = { workspace = true }
+
+# Optional BFF dependencies
+anyhow = { version = "1", optional = true }
+async-stream = { version = "0.3", optional = true }
+axum = { version = "0.8", optional = true }
+base64 = { version = "0.22", optional = true }
+futures-util = { version = "0.3", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"], optional = true }
+tokio = { version = "1", features = ["macros", "rt"], optional = true }
+
+# Optional Web dependencies
+dioxus = { version = "0.7", features = ["web"], optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+web-sys = { version = "0.3", features = ["EventSource", "MessageEvent"], optional = true }
