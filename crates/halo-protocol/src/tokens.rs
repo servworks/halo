@@ -352,6 +352,81 @@ pub const ICONS: &[(&str, &str)] = &[
         "radicle",
         r#"<circle cx="12" cy="4.5" r="2.5" fill="currentColor" stroke="none"/><circle cx="5" cy="18" r="2.5" fill="currentColor" stroke="none"/><circle cx="19" cy="18" r="2.5" fill="currentColor" stroke="none"/><path d="M12 6.8L5.9 16.1M12 6.8l6.1 9.3M7.5 18h9"/>"#,
     ),
+    (
+        "file",
+        r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>"#,
+    ),
+    (
+        "file-diff",
+        r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M12 10v6M9 18h6"/>"#,
+    ),
+    (
+        "file-text",
+        r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>"#,
+    ),
+    (
+        "folder-open",
+        r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H5l-2 7z"/><path d="M5 10h16l-2 9H3z"/>"#,
+    ),
+    (
+        "pr-merged",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M8.5 7.5C11 10 13 15 15.5 17"/>"#,
+    ),
+    (
+        "pr-closed",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5v-4M15.5 5.5l5 5M20.5 5.5l-5 5"/>"#,
+    ),
+    (
+        "star-fill",
+        r#"<path fill="currentColor" d="M12 2.5l2.9 5.88 6.5.94-4.7 4.58 1.11 6.47L12 17.3l-5.81 3.07 1.11-6.47-4.7-4.58 6.5-.94z"/>"#,
+    ),
+    (
+        "eye",
+        r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>"#,
+    ),
+    (
+        "compare",
+        r#"<path d="M7 16V4M4 7l3-3 3 3M17 8v12M14 17l3 3 3-3"/>"#,
+    ),
+    (
+        "comment",
+        r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#,
+    ),
+    (
+        "milestone",
+        r#"<path d="M12 3v3M5 6h12l2.5 3L17 12H5zM12 12v9"/>"#,
+    ),
+    (
+        "edit",
+        r#"<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>"#,
+    ),
+    ("webhook", r#"<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>"#),
+    ("upload", r#"<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>"#),
+    (
+        "sidebar",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+    ),
+    (
+        "split",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>"#,
+    ),
+    ("chevron-down", r#"<path d="M6 9l6 6 6-6"/>"#),
+    (
+        "caret-down",
+        r#"<path d="M7 10l5 5 5-5z" fill="currentColor" stroke="none"/>"#,
+    ),
+    (
+        "info",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#,
+    ),
+    (
+        "release",
+        r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>"#,
+    ),
+    (
+        "copy",
+        r#"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
+    ),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[

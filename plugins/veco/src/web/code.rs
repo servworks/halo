@@ -1,0 +1,2726 @@
+//! Repository Code, Tree, Blob, Blame, Commits, Commit Detail, Branches, Tags, Compare, Search, and Activity views.
+
+use crate::protocol::{
+    CreateBranchReq, CreatePatchReq, DeleteFileReq, GitCommitItem, GitRepoSummary, RepoBlobView,
+    RepoTab, RepoTreeView, SaveFileReq,
+};
+use crate::state::{LoadState, VecoStore};
+use crate::web::{
+    archive_href, file_icon, fmt_when, mini_avatar, mirror_web_target, rel_time, render_diff_table,
+    short_did, short_rid,
+};
+use dioxus::prelude::*;
+use halo_core::format::format_bytes;
+use halo_plugin::{
+    kit::{Badge, ConfirmButton, Icon, copy_to_clipboard},
+    web::BrowserTransport,
+};
+use halo_protocol::{Flash, StatusTone};
+use std::collections::BTreeMap;
+
+#[component]
+pub fn RepoCodeSection(
+    repo: GitRepoSummary,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let current = store.read().clone();
+    let cur_ref = current
+        .active_ref
+        .clone()
+        .unwrap_or_else(|| repo.default_branch.clone());
+
+    match current.active_tab {
+        RepoTab::Commits => {
+            if let Some(commit) = current.active_commit.clone() {
+                rsx! {
+                    CommitDetailView { repo, cur_ref, commit, transport, store, on_flash }
+                }
+            } else {
+                rsx! {
+                    CommitsListView { repo, cur_ref, transport, store, on_flash }
+                }
+            }
+        }
+        RepoTab::Branches => rsx! {
+            BranchesView { repo, cur_ref, signed_in, transport, store, on_flash }
+        },
+        RepoTab::Tags => rsx! {
+            TagsView { repo, transport, store }
+        },
+        RepoTab::Compare => rsx! {
+            CompareView { repo, cur_ref, signed_in, transport, store, on_flash }
+        },
+        RepoTab::Search => rsx! {
+            RepoSearchView { repo, cur_ref, transport, store, on_flash }
+        },
+        RepoTab::Activity => rsx! {
+            RepoActivityView { repo, store }
+        },
+        _ => {
+            if let Some(blob) = current.blob.clone() {
+                rsx! {
+                    BlobView { repo, cur_ref, blob, signed_in, transport, store, on_flash }
+                }
+            } else {
+                rsx! {
+                    TreeView { repo, cur_ref, signed_in, transport, store, on_flash }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Repo Controls: Stats Bar, Branch Picker, Clone Popup, File Sidebar
+// ---------------------------------------------------------------------------
+
+#[component]
+fn RepoStatsBar(
+    repo: GitRepoSummary,
+    active: String,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let commits_n = store.read().commits.data().map(|c| c.len()).unwrap_or(0);
+    let branches_n = repo.branches.len().max(1);
+    let tags_n = repo.tags.len();
+
+    let go = |tab: RepoTab| {
+        let c = transport.clone();
+        move |_: MouseEvent| {
+            let client = c.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.active_tab = tab;
+                st.blob = None;
+                st.blame = None;
+                st.active_commit = None;
+                st.load_active_tab(&client).await;
+                store.set(st);
+            });
+        }
+    };
+
+    rsx! {
+        div { class: "repo-stats-bar",
+            button {
+                r#type: "button",
+                class: if active == "commits" { "repo-stat on" } else { "repo-stat" },
+                onclick: go(RepoTab::Commits),
+                Icon { name: "commit".to_owned(), size: 14 }
+                b { "{commits_n}" }
+                span { if commits_n == 1 { "Commit" } else { "Commits" } }
+            }
+            button {
+                r#type: "button",
+                class: if active == "branches" { "repo-stat on" } else { "repo-stat" },
+                onclick: go(RepoTab::Branches),
+                Icon { name: "branch".to_owned(), size: 14 }
+                b { "{branches_n}" }
+                span { if branches_n == 1 { "Branch" } else { "Branches" } }
+            }
+            button {
+                r#type: "button",
+                class: if active == "tags" { "repo-stat on" } else { "repo-stat" },
+                onclick: go(RepoTab::Tags),
+                Icon { name: "tag".to_owned(), size: 14 }
+                b { "{tags_n}" }
+                span { if tags_n == 1 { "Tag" } else { "Tags" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn RefPicker(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    #[props(default)] prefix: String,
+    on_select: EventHandler<String>,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let mut filter = use_signal(String::new);
+    let mut pane = use_signal(|| {
+        if !repo.branches.contains(&cur_ref) && repo.tags.contains(&cur_ref) {
+            "tags".to_owned()
+        } else {
+            "branches".to_owned()
+        }
+    });
+    let is_tag = !repo.branches.contains(&cur_ref) && repo.tags.contains(&cur_ref);
+    let fq = filter().trim().to_ascii_lowercase();
+    let branches: Vec<String> = repo
+        .branches
+        .iter()
+        .filter(|b| fq.is_empty() || b.to_ascii_lowercase().contains(&fq))
+        .cloned()
+        .collect();
+    let tags: Vec<String> = repo
+        .tags
+        .iter()
+        .filter(|t| fq.is_empty() || t.to_ascii_lowercase().contains(&fq))
+        .cloned()
+        .collect();
+
+    rsx! {
+        details { class: "branch-pop",
+            summary { class: "branch-btn", aria_label: "Switch branch or tag",
+                Icon { name: if is_tag { "tag".to_owned() } else { "branch".to_owned() }, size: 14 }
+                if !prefix.is_empty() {
+                    span { class: "branch-prefix", "{prefix}" }
+                }
+                strong { class: "branch-label", "{cur_ref}" }
+                Icon { name: "caret-down".to_owned(), size: 12, class: "branch-caret".to_owned() }
+            }
+            div { class: "branch-menu",
+                div { class: "branch-search",
+                    input {
+                        r#type: "search",
+                        class: "branch-filter",
+                        placeholder: "Filter branch or tag...",
+                        value: "{filter}",
+                        oninput: move |e| filter.set(e.value()),
+                    }
+                }
+                div { class: "branch-tabs",
+                    button {
+                        r#type: "button",
+                        class: if pane() == "branches" { "branch-tab on" } else { "branch-tab" },
+                        onclick: move |_| pane.set("branches".to_owned()),
+                        Icon { name: "branch".to_owned(), size: 13 }
+                        span { "Branches" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if pane() == "tags" { "branch-tab on" } else { "branch-tab" },
+                        onclick: move |_| pane.set("tags".to_owned()),
+                        Icon { name: "tag".to_owned(), size: 13 }
+                        span { "Tags" }
+                    }
+                }
+                if pane() == "branches" {
+                    div { class: "branch-list",
+                        if branches.is_empty() {
+                            div { class: "branch-empty", "No matching branches." }
+                        } else {
+                            for b in branches {
+                                {
+                                    let b_click = b.clone();
+                                    let on = b == cur_ref;
+                                    let is_def = b == repo.default_branch;
+                                    rsx! {
+                                        a {
+                                            class: if on { "branch-item on" } else { "branch-item" },
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                on_select.call(b_click.clone());
+                                            },
+                                            span { class: "branch-check",
+                                                if on { Icon { name: "check".to_owned(), size: 13 } }
+                                            }
+                                            span { class: "branch-item-name", "{b}" }
+                                            if is_def {
+                                                span { class: "branch-def-tag", "default" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "branch-list",
+                        if tags.is_empty() {
+                            div { class: "branch-none", "No tags" }
+                        } else {
+                            for t in tags {
+                                {
+                                    let t_click = t.clone();
+                                    let on = t == cur_ref;
+                                    rsx! {
+                                        a {
+                                            class: if on { "branch-item on" } else { "branch-item" },
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                on_select.call(t_click.clone());
+                                            },
+                                            span { class: "branch-check",
+                                                if on { Icon { name: "check".to_owned(), size: 13 } }
+                                            }
+                                            span { class: "branch-item-name", "{t}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "branch-foot",
+                    {
+                        let c1 = transport.clone();
+                        let c2 = transport.clone();
+                        rsx! {
+                            a {
+                                href: "#",
+                                onclick: move |e| {
+                                    e.prevent_default();
+                                    let client = c1.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        st.active_tab = RepoTab::Branches;
+                                        st.blob = None;
+                                        st.load_active_tab(&client).await;
+                                        store.set(st);
+                                    });
+                                },
+                                "View all branches"
+                            }
+                            a {
+                                href: "#",
+                                onclick: move |e| {
+                                    e.prevent_default();
+                                    let client = c2.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        st.active_tab = RepoTab::Tags;
+                                        st.blob = None;
+                                        st.load_active_tab(&client).await;
+                                        store.set(st);
+                                    });
+                                },
+                                "View all tags"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flash>) -> Element {
+    let mut tab = use_signal(|| "https".to_owned());
+    let https_url = format!("https://veco.bresilla.com/{}.git", repo.full_name);
+    let ssh_url = format!("git@veco.bresilla.com:{}.git", repo.full_name);
+    let rad_cmd = repo
+        .radicle_published
+        .then(|| {
+            repo.radicle_rid
+                .as_ref()
+                .map(|rid| format!("rad clone {rid}"))
+        })
+        .flatten();
+
+    let (active_val, active_hint) = match tab().as_str() {
+        "ssh" => (
+            ssh_url.clone(),
+            "Clone using your SSH key on veco.bresilla.com".to_owned(),
+        ),
+        "radicle" => (
+            rad_cmd.clone().unwrap_or_default(),
+            "Peer-to-peer clone over Radicle".to_owned(),
+        ),
+        _ => (
+            https_url.clone(),
+            "Clone via HTTPS or personal access token".to_owned(),
+        ),
+    };
+    let copy_val = active_val.clone();
+    let tar_href = archive_href(&repo.full_name, &cur_ref, "tar.gz");
+    let zip_href = archive_href(&repo.full_name, &cur_ref, "zip");
+
+    rsx! {
+        details { class: "clone-pop",
+            summary {
+                Icon { name: "code".to_owned(), size: 14 }
+                span { "Code" }
+                Icon { name: "caret-down".to_owned(), size: 12 }
+            }
+            div { class: "clone-menu",
+                div { class: "clone-tabs", role: "tablist",
+                    button {
+                        r#type: "button",
+                        class: if tab() == "https" { "clone-tab active" } else { "clone-tab" },
+                        onclick: move |_| tab.set("https".to_owned()),
+                        "HTTPS"
+                    }
+                    button {
+                        r#type: "button",
+                        class: if tab() == "ssh" { "clone-tab active" } else { "clone-tab" },
+                        onclick: move |_| tab.set("ssh".to_owned()),
+                        "SSH"
+                    }
+                    if rad_cmd.is_some() {
+                        button {
+                            r#type: "button",
+                            class: if tab() == "radicle" { "clone-tab active" } else { "clone-tab" },
+                            onclick: move |_| tab.set("radicle".to_owned()),
+                            "Radicle"
+                        }
+                    }
+                }
+                div { class: "clone-body",
+                    div { class: "clone-input-row",
+                        input { r#type: "text", class: "clone-input", readonly: true, value: "{active_val}" }
+                        button {
+                            r#type: "button",
+                            class: "clone-copy-btn",
+                            title: "Copy",
+                            onclick: move |_| {
+                                copy_to_clipboard(&copy_val);
+                                on_flash.call(Flash::success("Copied clone URL"));
+                            },
+                            Icon { name: "copy".to_owned(), size: 14 }
+                        }
+                    }
+                    div { class: "clone-hint", "{active_hint}" }
+                    if tab() == "radicle" && let Some(rid) = &repo.radicle_rid {
+                        {
+                            let seed_cmd = format!("rad seed {rid}");
+                            let sync_cmd = format!("rad sync --fetch {rid}");
+                            let sc1 = seed_cmd.clone();
+                            let sc2 = sync_cmd.clone();
+                            rsx! {
+                                div { class: "clone-rad-extra",
+                                    div { class: "clone-rad-row",
+                                        span { class: "clone-rad-title", "Seed it on your node" }
+                                        div { class: "clone-input-row",
+                                            input { r#type: "text", class: "clone-input", readonly: true, value: "{seed_cmd}" }
+                                            button {
+                                                r#type: "button",
+                                                class: "clone-copy-btn",
+                                                onclick: move |_| {
+                                                    copy_to_clipboard(&sc1);
+                                                    on_flash.call(Flash::success("Copied seed command"));
+                                                },
+                                                Icon { name: "copy".to_owned(), size: 14 }
+                                            }
+                                        }
+                                    }
+                                    div { class: "clone-rad-row",
+                                        span { class: "clone-rad-title", "Fetch the latest from the network" }
+                                        div { class: "clone-input-row",
+                                            input { r#type: "text", class: "clone-input", readonly: true, value: "{sync_cmd}" }
+                                            button {
+                                                r#type: "button",
+                                                class: "clone-copy-btn",
+                                                onclick: move |_| {
+                                                    copy_to_clipboard(&sc2);
+                                                    on_flash.call(Flash::success("Copied sync command"));
+                                                },
+                                                Icon { name: "copy".to_owned(), size: 14 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "clone-foot",
+                    a { href: "{tar_href}",
+                        Icon { name: "download".to_owned(), size: 13 }
+                        span { "Download .tar.gz" }
+                    }
+                    a { href: "{zip_href}",
+                        Icon { name: "download".to_owned(), size: 13 }
+                        span { "Download .zip" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RepoRightSidebar(
+    repo: GitRepoSummary,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut side_q = use_signal(String::new);
+    let mut open_desc = use_signal(|| false);
+    let mut open_rad = use_signal(|| false);
+    let mut open_mir = use_signal(|| false);
+    let mut open_rel = use_signal(|| false);
+
+    let releases = store.read().releases.data().cloned().unwrap_or_default();
+    let rad_seeds = store
+        .read()
+        .overview
+        .data()
+        .map(|o| o.radicle_status.seeds.clone())
+        .unwrap_or_default();
+
+    let run_side_search = {
+        let c = transport.clone();
+        let rn = repo.full_name.clone();
+        move || {
+            let q = side_q().trim().to_owned();
+            let client = c.clone();
+            let repo_name = rn.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.active_tab = RepoTab::Search;
+                if !q.is_empty() {
+                    let _ = st.search(&client, &format!("{repo_name} {q}")).await;
+                }
+                store.set(st);
+            });
+        }
+    };
+
+    rsx! {
+        aside { class: "repo-side repo-home-sidebar-top",
+            div { class: "side-search",
+                input {
+                    placeholder: "Search code…",
+                    aria_label: "Search code",
+                    value: "{side_q}",
+                    oninput: move |e| side_q.set(e.value()),
+                    onkeydown: {
+                        let rs = run_side_search.clone();
+                        move |e| {
+                            if e.key() == Key::Enter {
+                                rs();
+                            }
+                        }
+                    },
+                }
+                span { class: "kbd-hint", "S" }
+                button {
+                    r#type: "button",
+                    aria_label: "Search",
+                    onclick: move |_| run_side_search(),
+                    Icon { name: "search".to_owned(), size: 14 }
+                }
+            }
+
+            // Description section
+            section {
+                class: if open_desc() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                div {
+                    class: "sidebar-head sidebar-toggle",
+                    onclick: move |_| open_desc.set(!open_desc()),
+                    Icon { name: "book".to_owned(), size: 15 }
+                    span { class: "sidebar-title", "Description" }
+                    span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                }
+                div { class: "sidebar-body",
+                    p { class: "repo-description",
+                        if repo.description.is_empty() { "No description provided." } else { "{repo.description}" }
+                    }
+                    if !repo.website.is_empty() {
+                        div { class: "sidebar-row",
+                            span { class: "sidebar-arrowhead", Icon { name: "globe".to_owned(), size: 14 } }
+                            a { class: "sidebar-value", href: "{repo.website}", target: "_blank", rel: "noreferrer noopener", "{repo.website}" }
+                        }
+                    }
+                    if !repo.topics.is_empty() {
+                        div { class: "tag-list",
+                            for t in &repo.topics {
+                                span { class: "topic-pill", "{t}" }
+                            }
+                        }
+                    }
+                    div { class: "sidebar-row", span { class: "sidebar-key", "Stars" } span { class: "sidebar-value", "{repo.stars}" } }
+                    div { class: "sidebar-row", span { class: "sidebar-key", "Watchers" } span { class: "sidebar-value", "{repo.watchers}" } }
+                    div { class: "sidebar-row", span { class: "sidebar-key", "Forks" } span { class: "sidebar-value", "{repo.forks}" } }
+                }
+            }
+
+            // Radicle section
+            if repo.radicle_published && let Some(rid) = &repo.radicle_rid {
+                {
+                    let rid_copy = rid.clone();
+                    let clone_cmd = format!("rad clone {rid}");
+                    let clone_copy = clone_cmd.clone();
+                    let seeds_n = rad_seeds.len();
+                    let pct = if seeds_n > 0 { 100 } else { 0 };
+                    rsx! {
+                        section {
+                            class: if open_rad() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                            div {
+                                class: "sidebar-head sidebar-toggle",
+                                onclick: move |_| open_rad.set(!open_rad()),
+                                Icon { name: "radicle".to_owned(), size: 15 }
+                                span { class: "sidebar-dot sidebar-dot-ok" }
+                                span { class: "sidebar-title", "Radicle" }
+                                span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                            }
+                            div { class: "sidebar-body",
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", "ID" }
+                                    button {
+                                        r#type: "button",
+                                        class: "sidebar-copy",
+                                        onclick: move |_| {
+                                            copy_to_clipboard(&rid_copy);
+                                            on_flash.call(Flash::success("RID copied"));
+                                        },
+                                        span { "{short_rid(rid)}" }
+                                        Icon { name: "copy".to_owned(), size: 12 }
+                                    }
+                                }
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", "Seeds" }
+                                    span { class: "sidebar-seeds",
+                                        span { class: "sidebar-bar", span { style: "width:{pct}%" } }
+                                        span { "{seeds_n}/{seeds_n}" }
+                                    }
+                                }
+                                if !repo.radicle_delegates.is_empty() {
+                                    div { class: "sidebar-row",
+                                        span { class: "sidebar-key", "Delegate" }
+                                        span { class: "sidebar-value",
+                                            "{repo.radicle_delegates.iter().map(|d| short_did(d)).collect::<Vec<_>>().join(\", \")}"
+                                        }
+                                    }
+                                }
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", "Clone" }
+                                    button {
+                                        r#type: "button",
+                                        class: "sidebar-copy",
+                                        onclick: move |_| {
+                                            copy_to_clipboard(&clone_copy);
+                                            on_flash.call(Flash::success("Clone command copied"));
+                                        },
+                                        span { "rad clone" }
+                                        Icon { name: "copy".to_owned(), size: 12 }
+                                    }
+                                }
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", "" }
+                                    a {
+                                        class: "sidebar-more",
+                                        href: "https://app.radicle.xyz/nodes/seed.radicle.garden/{rid}",
+                                        target: "_blank",
+                                        rel: "noopener",
+                                        "Open in explorer ↗"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Mirror section
+            if !repo.mirrors.is_empty() {
+                {
+                    let bad = repo.mirrors.iter().any(|m| m.status != "ok" && m.status != "synced");
+                    rsx! {
+                        section {
+                            class: if open_mir() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                            div {
+                                class: "sidebar-head sidebar-toggle",
+                                onclick: move |_| open_mir.set(!open_mir()),
+                                Icon { name: "mirror".to_owned(), size: 15 }
+                                span { class: if bad { "sidebar-dot sidebar-dot-warn" } else { "sidebar-dot sidebar-dot-ok" } }
+                                span { class: "sidebar-title", "Mirror" }
+                                span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                            }
+                            div { class: "sidebar-body",
+                                for m in &repo.mirrors {
+                                    {
+                                        let arrow = match m.mode.as_str() {
+                                            "push" => "↗",
+                                            "pull" => "↙",
+                                            _ => "↔",
+                                        };
+                                        let dot_cls = if m.status == "ok" || m.status == "synced" {
+                                            "sidebar-dot sidebar-dot-ok"
+                                        } else {
+                                            "sidebar-dot sidebar-dot-warn"
+                                        };
+                                        let (label, href) = mirror_web_target(&m.url)
+                                            .unwrap_or_else(|| (m.url.clone(), "#".to_owned()));
+                                        rsx! {
+                                            div { class: "sidebar-entry",
+                                                div { class: "sidebar-row sidebar-link",
+                                                    span { class: "sidebar-arrowhead", "{arrow}" }
+                                                    a { class: "sidebar-value", href: "{href}", target: "_blank", rel: "noopener", "{label}" }
+                                                    span { class: "{dot_cls}" }
+                                                }
+                                                if !m.message.is_empty() && m.status != "ok" {
+                                                    div { class: "sidebar-detail", "{m.message}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Releases section
+            if !releases.is_empty() {
+                {
+                    let latest = &releases[0];
+                    let c_rel = transport.clone();
+                    rsx! {
+                        section {
+                            class: if open_rel() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                            div {
+                                class: "sidebar-head sidebar-toggle",
+                                onclick: move |_| open_rel.set(!open_rel()),
+                                Icon { name: "tag".to_owned(), size: 15 }
+                                span { class: "sidebar-title", "Releases" }
+                                span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                            }
+                            div { class: "sidebar-body",
+                                div { class: "sidebar-row",
+                                    a {
+                                        class: "row-link sidebar-value",
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            let client = c_rel.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                st.active_tab = RepoTab::Releases;
+                                                st.load_active_tab(&client).await;
+                                                store.set(st);
+                                            });
+                                        },
+                                        "{latest.title}"
+                                    }
+                                    Badge { label: latest.tag_name.clone(), tone: StatusTone::Ok }
+                                }
+                                div { class: "sidebar-row",
+                                    span { class: "mute", "{rel_time(&latest.published_at)}" }
+                                }
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-more", "All {releases.len()} release(s) →" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Languages section (always open, non-collapsible)
+            if !repo.languages.is_empty() {
+                section { class: "sidebar-section",
+                    div { class: "sidebar-head",
+                        Icon { name: "code".to_owned(), size: 15 }
+                        span { class: "sidebar-title", "Languages" }
+                    }
+                    div { class: "sidebar-body",
+                        div { class: "lang-bar",
+                            for l in &repo.languages {
+                                span { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
+                            }
+                        }
+                        div { class: "lang-legend",
+                            for l in &repo.languages {
+                                span {
+                                    span { class: "lang-dot", style: "background:{l.color}" }
+                                    b { "{l.name}" }
+                                    " {l.percent:.1}%"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LeftTreeSidebar(
+    repo_full: String,
+    cur_ref: String,
+    current_path: String,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let entries = store.read().root_entries.clone();
+    rsx! {
+        aside { class: "tree-sidebar", aria_label: "Repository file tree",
+            div { class: "tree-head", style: "justify-content:flex-start",
+                Icon { name: "sidebar".to_owned(), size: 15 }
+                span { "Files" }
+            }
+            if entries.is_empty() {
+                div { class: "tree-empty", "No files in repository." }
+            } else {
+                ul { class: "tree-list",
+                    for ent in entries {
+                        {
+                            let is_dir = ent.kind == "dir" || ent.kind == "tree";
+                            let is_active = current_path == ent.path
+                                || (is_dir && current_path.starts_with(&format!("{}/", ent.path)));
+                            let ep = ent.path.clone();
+                            let rn = repo_full.clone();
+                            let rf = cur_ref.clone();
+                            let c = transport.clone();
+                            rsx! {
+                                li { style: "display:contents",
+                                    a {
+                                        class: if is_active { "tree-file active" } else { "tree-file" },
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            let client = c.clone();
+                                            let rname = rn.clone();
+                                            let rref = rf.clone();
+                                            let path = ep.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                if is_dir {
+                                                    st.blob = None;
+                                                    st.blame = None;
+                                                    match st.fetch_tree(&client, &rname, Some(&rref), &path).await {
+                                                        Ok(t) => st.tree = LoadState::Ready(t),
+                                                        Err(err) => st.tree = LoadState::Error(err),
+                                                    }
+                                                } else if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
+                                                    st.blob = Some(b);
+                                                    st.blame = None;
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        {file_icon(&ent.name, is_dir)}
+                                        span { "{ent.name}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tree View (Root = 2-col with right sidebar; Subdir = left tree + main)
+// ---------------------------------------------------------------------------
+
+#[component]
+fn TreeView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut goto_q = use_signal(String::new);
+    let mut show_add_file = use_signal(|| false);
+    let mut nf_path = use_signal(String::new);
+    let mut nf_msg = use_signal(String::new);
+    let mut nf_content = use_signal(String::new);
+
+    let current = store.read().clone();
+    let tree_opt: Option<RepoTreeView> = current.tree.data().cloned();
+    let clean_dir = tree_opt
+        .as_ref()
+        .map(|t| t.path.trim_matches('/').to_owned())
+        .unwrap_or_default();
+    let is_subdir = !clean_dir.is_empty();
+    let prefix = if is_subdir {
+        format!("{clean_dir}/")
+    } else {
+        String::new()
+    };
+
+    let open_path = {
+        let rn = repo.full_name.clone();
+        let rf = cur_ref.clone();
+        let c = transport.clone();
+        move |path: String, is_dir: bool| {
+            let client = c.clone();
+            let rname = rn.clone();
+            let rref = rf.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                if is_dir {
+                    st.blob = None;
+                    st.blame = None;
+                    match st.fetch_tree(&client, &rname, Some(&rref), &path).await {
+                        Ok(t) => st.tree = LoadState::Ready(t),
+                        Err(e) => st.tree = LoadState::Error(e),
+                    }
+                } else if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
+                    st.blob = Some(b);
+                    st.blame = None;
+                }
+                store.set(st);
+            });
+        }
+    };
+
+    let open_commit = {
+        let rn = repo.full_name.clone();
+        let c = transport.clone();
+        move |sha: String| {
+            let client = c.clone();
+            let rname = rn.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &sha).await {
+                    st.active_commit = Some(detail);
+                    st.active_tab = RepoTab::Commits;
+                }
+                store.set(st);
+            });
+        }
+    };
+
+    let on_switch_ref = {
+        let c = transport.clone();
+        EventHandler::new(move |r: String| {
+            let client = c.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.switch_ref(&client, r).await;
+                store.set(st);
+            });
+        })
+    };
+
+    let dir_parts: Vec<String> = clean_dir
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let parent_dir = clean_dir
+        .rsplit_once('/')
+        .map(|(p, _)| p.to_owned())
+        .unwrap_or_default();
+
+    let latest_commit = tree_opt
+        .as_ref()
+        .and_then(|t| t.latest_commit.clone())
+        .or_else(|| current.commits.data().and_then(|c| c.first().cloned()));
+
+    let gq = goto_q().trim().to_ascii_lowercase();
+    let filtered_entries: Vec<crate::protocol::TreeEntry> = tree_opt
+        .as_ref()
+        .map(|t| {
+            t.entries
+                .iter()
+                .filter(|e| gq.is_empty() || e.name.to_ascii_lowercase().contains(&gq))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let main_col = rsx! {
+        div { class: "repo-main",
+            if !is_subdir {
+                RepoStatsBar { repo: repo.clone(), active: String::new(), transport: transport.clone(), store }
+            }
+
+            div { class: "code-toolbar repo-actionbar",
+                div { class: "code-toolbar-left",
+                    RefPicker {
+                        repo: repo.clone(),
+                        cur_ref: cur_ref.clone(),
+                        on_select: on_switch_ref,
+                        transport: transport.clone(),
+                        store,
+                    }
+                    if is_subdir {
+                        div { class: "file-crumbs",
+                            {
+                                let op = open_path.clone();
+                                rsx! {
+                                    a {
+                                        class: "crumb-repo",
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            op(String::new(), true);
+                                        },
+                                        "{repo.name}"
+                                    }
+                                }
+                            }
+                            for (idx, seg) in dir_parts.iter().enumerate() {
+                                span { class: "mute", "/" }
+                                if idx == dir_parts.len() - 1 {
+                                    span { class: "crumb-cur", "{seg}" }
+                                } else {
+                                    {
+                                        let target = dir_parts[..=idx].join("/");
+                                        let op = open_path.clone();
+                                        rsx! {
+                                            a {
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    op(target.clone(), true);
+                                                },
+                                                "{seg}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        {
+                            let cp = clean_dir.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "blob-icon-btn",
+                                    title: "Copy path",
+                                    onclick: move |_| {
+                                        copy_to_clipboard(&cp);
+                                        on_flash.call(Flash::success("Path copied"));
+                                    },
+                                    Icon { name: "copy".to_owned(), size: 13 }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "code-toolbar-right",
+                    div { class: "goto-file-box",
+                        input {
+                            r#type: "search",
+                            class: "goto-file-input",
+                            placeholder: "Go to file",
+                            value: "{goto_q}",
+                            oninput: move |e| goto_q.set(e.value()),
+                        }
+                        kbd { class: "kbd-hint", "T" }
+                    }
+                    if signed_in {
+                        {
+                            let pref = prefix.clone();
+                            rsx! {
+                                details { class: "addfile-pop",
+                                    summary { class: "addfile-btn",
+                                        span { "Add File" }
+                                        Icon { name: "caret-down".to_owned(), size: 12, class: "branch-caret".to_owned() }
+                                    }
+                                    div { class: "addfile-menu",
+                                        button {
+                                            r#type: "button",
+                                            class: "addfile-item",
+                                            onclick: move |_| {
+                                                nf_path.set(pref.clone());
+                                                show_add_file.set(true);
+                                            },
+                                            Icon { name: "plus".to_owned(), size: 14 }
+                                            span { "New File" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if is_subdir {
+                        {
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm",
+                                    onclick: move |_| {
+                                        let client = c.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.active_tab = RepoTab::Commits;
+                                            st.load_active_tab(&client).await;
+                                            store.set(st);
+                                        });
+                                    },
+                                    Icon { name: "history".to_owned(), size: 14 }
+                                    span { "History" }
+                                }
+                            }
+                        }
+                    } else {
+                        ClonePopup { repo: repo.clone(), cur_ref: cur_ref.clone(), on_flash }
+                    }
+                }
+            }
+
+            // New File Drawer
+            if signed_in && show_add_file() {
+                div { class: "gbox addfile-drawer",
+                    div { class: "gbox-head",
+                        span { class: "inline-actions", style: "gap:6px",
+                            Icon { name: "plus".to_owned(), size: 14 }
+                            span { "New file" }
+                        }
+                        button { r#type: "button", class: "blob-icon-btn", onclick: move |_| show_add_file.set(false),
+                            Icon { name: "x".to_owned(), size: 14 }
+                        }
+                    }
+                    div { class: "gbox-body",
+                        div { class: "stack",
+                            div { class: "fields",
+                                label { "file path" }
+                                input { placeholder: "docs/notes.md", value: "{nf_path}", oninput: move |e| nf_path.set(e.value()) }
+                                label { "commit message" }
+                                input { placeholder: "docs: add file", value: "{nf_msg}", oninput: move |e| nf_msg.set(e.value()) }
+                            }
+                            textarea { placeholder: "File contents…", value: "{nf_content}", oninput: move |e| nf_content.set(e.value()) }
+                            div { class: "actions",
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let br = cur_ref.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let req = SaveFileReq {
+                                                    branch: br.clone(),
+                                                    path: nf_path().trim().to_owned(),
+                                                    content: nf_content(),
+                                                    message: nf_msg().trim().to_owned(),
+                                                };
+                                                if req.path.is_empty() || req.message.is_empty() {
+                                                    return;
+                                                }
+                                                let client = c.clone();
+                                                let repo_name = rn.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.save_file(&client, &repo_name, req).await {
+                                                        Ok(r) => {
+                                                            show_add_file.set(false);
+                                                            nf_path.set(String::new());
+                                                            nf_msg.set(String::new());
+                                                            nf_content.set(String::new());
+                                                            on_flash.call(Flash::success(r.message));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Commit file"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // File Box
+            match &current.tree {
+                LoadState::Loading => rsx! { div { class: "file-box", div { class: "gbox-body empty", "Loading files…" } } },
+                LoadState::Error(e) => rsx! { div { class: "file-box", div { class: "gbox-body empty", "{e.message}" } } },
+                _ => rsx! {
+                    div { class: "file-box",
+                        div { class: "file-box-head",
+                            if let Some(lc) = latest_commit {
+                                {
+                                    let sha_open = lc.sha.clone();
+                                    let sha_open2 = lc.sha.clone();
+                                    let oc1 = open_commit.clone();
+                                    let oc2 = open_commit.clone();
+                                    let short = if lc.short_sha.is_empty() {
+                                        lc.sha.chars().take(7).collect::<String>()
+                                    } else {
+                                        lc.short_sha.clone()
+                                    };
+                                    rsx! {
+                                        div { class: "commit-summary",
+                                            {mini_avatar(&lc.author)}
+                                            span { class: "row-link", "{lc.author}" }
+                                            a {
+                                                class: "commit-sha",
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    oc1(sha_open.clone());
+                                                },
+                                                "{short}"
+                                            }
+                                            a {
+                                                class: "commit-msg",
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    oc2(sha_open2.clone());
+                                                },
+                                                "{lc.message}"
+                                            }
+                                        }
+                                        span { class: "file-age", title: "{fmt_when(&lc.date)}", "{rel_time(&lc.date)}" }
+                                    }
+                                }
+                            } else {
+                                span { class: "mute", "No commits yet" }
+                            }
+                        }
+                        div { class: "file-rows",
+                            if is_subdir {
+                                {
+                                    let op = open_path.clone();
+                                    let up = parent_dir.clone();
+                                    rsx! {
+                                        div { class: "file-row",
+                                            a {
+                                                class: "file-name is-dir",
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    op(up.clone(), true);
+                                                },
+                                                {file_icon("..", true)}
+                                                span { ".." }
+                                            }
+                                            span { class: "file-msg", "" }
+                                            span { class: "file-age", "" }
+                                        }
+                                    }
+                                }
+                            }
+                            if filtered_entries.is_empty() && !is_subdir {
+                                div { class: "gbox-body empty", "This directory is empty." }
+                            } else {
+                                for ent in filtered_entries {
+                                    {
+                                        let is_dir = ent.kind == "dir" || ent.kind == "tree";
+                                        let ep = ent.path.clone();
+                                        let op = open_path.clone();
+                                        let cls = if is_dir { "file-name is-dir" } else { "file-name" };
+                                        rsx! {
+                                            div { class: "file-row",
+                                                a {
+                                                    class: "{cls}",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        op(ep.clone(), is_dir);
+                                                    },
+                                                    {file_icon(&ent.name, is_dir)}
+                                                    span { "{ent.name}" }
+                                                }
+                                                span { class: "file-msg", "{ent.last_commit_msg}" }
+                                                span {
+                                                    class: "file-age",
+                                                    title: "{fmt_when(&ent.last_commit_at)}",
+                                                    if !ent.last_commit_at.is_empty() {
+                                                        "{rel_time(&ent.last_commit_at)}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+
+            // README box
+            if let Some(tree) = &tree_opt
+                && let Some(html) = &tree.readme_html
+            {
+                {
+                    let rname = tree.readme_name.as_deref().unwrap_or("README.md");
+                    let rpath = if prefix.is_empty() {
+                        rname.to_owned()
+                    } else {
+                        format!("{prefix}{rname}")
+                    };
+                    let op = open_path.clone();
+                    rsx! {
+                        div { class: "readme-box gbox",
+                            div { class: "readme-head",
+                                span { class: "readme-head-title",
+                                    Icon { name: "book".to_owned(), size: 15 }
+                                    span { "{rname}" }
+                                }
+                                if signed_in {
+                                    button {
+                                        r#type: "button",
+                                        class: "blob-icon-btn",
+                                        title: "View/Edit {rname}",
+                                        onclick: move |_| op(rpath.clone(), false),
+                                        Icon { name: "edit".to_owned(), size: 14 }
+                                    }
+                                }
+                            }
+                            div { class: "readme-body prose", dangerous_inner_html: "{html}" }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if is_subdir {
+        rsx! {
+            div { class: "repo-tree-layout",
+                LeftTreeSidebar {
+                    repo_full: repo.full_name,
+                    cur_ref,
+                    current_path: clean_dir,
+                    transport,
+                    store,
+                }
+                {main_col}
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "repo-grid-2col",
+                {main_col}
+                RepoRightSidebar { repo, transport, store, on_flash }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Blob & Blame View (.repo-tree-layout + .blob-commit-bar + .code-wrap)
+// ---------------------------------------------------------------------------
+
+#[component]
+fn BlobView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    blob: RepoBlobView,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let is_md = blob.markdown_html.is_some();
+    let mut md_rendered = use_signal(|| is_md);
+    let mut show_blame = use_signal(|| false);
+    let mut show_edit = use_signal(|| false);
+    let mut edit_content = use_signal(|| blob.raw_text.clone().unwrap_or_default());
+    let mut edit_msg = use_signal(|| format!("update {}", blob.path));
+
+    let parts: Vec<String> = blob
+        .path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let lines_n = blob
+        .raw_text
+        .as_deref()
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    let ext = blob
+        .path
+        .rsplit('.')
+        .next()
+        .unwrap_or("text")
+        .to_ascii_uppercase();
+    let blame_data = store.read().blame.clone();
+
+    let open_dir = {
+        let rn = repo.full_name.clone();
+        let rf = cur_ref.clone();
+        let c = transport.clone();
+        move |dir: String| {
+            let client = c.clone();
+            let rname = rn.clone();
+            let rref = rf.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.blob = None;
+                st.blame = None;
+                if let Ok(t) = st.fetch_tree(&client, &rname, Some(&rref), &dir).await {
+                    st.tree = LoadState::Ready(t);
+                }
+                store.set(st);
+            });
+        }
+    };
+
+    let on_switch_ref = {
+        let c = transport.clone();
+        let rn = repo.full_name.clone();
+        let bp = blob.path.clone();
+        EventHandler::new(move |r: String| {
+            let client = c.clone();
+            let repo_name = rn.clone();
+            let path = bp.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.active_ref = Some(r.clone());
+                st.blame = None;
+                if let Ok(b) = st.fetch_blob(&client, &repo_name, Some(&r), &path).await {
+                    st.blob = Some(b);
+                }
+                store.set(st);
+            });
+        })
+    };
+
+    let copy_path = blob.path.clone();
+    let copy_raw = blob.raw_text.clone().unwrap_or_default();
+
+    rsx! {
+        div { class: "repo-tree-layout",
+            LeftTreeSidebar {
+                repo_full: repo.full_name.clone(),
+                cur_ref: cur_ref.clone(),
+                current_path: blob.path.clone(),
+                transport: transport.clone(),
+                store,
+            }
+            div { class: "repo-main",
+                div { class: "code-toolbar repo-actionbar",
+                    div { class: "code-toolbar-left",
+                        RefPicker {
+                            repo: repo.clone(),
+                            cur_ref: cur_ref.clone(),
+                            on_select: on_switch_ref,
+                            transport: transport.clone(),
+                            store,
+                        }
+                        div { class: "file-crumbs",
+                            {
+                                let od = open_dir.clone();
+                                rsx! {
+                                    a {
+                                        class: "crumb-repo",
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            od(String::new());
+                                        },
+                                        "{repo.name}"
+                                    }
+                                }
+                            }
+                            for (idx, seg) in parts.iter().enumerate() {
+                                span { class: "mute", "/" }
+                                if idx == parts.len() - 1 {
+                                    span { class: "crumb-cur", "{seg}" }
+                                } else {
+                                    {
+                                        let target = parts[..=idx].join("/");
+                                        let od = open_dir.clone();
+                                        rsx! {
+                                            a {
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    od(target.clone());
+                                                },
+                                                "{seg}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "blob-icon-btn",
+                            title: "Copy path",
+                            onclick: move |_| {
+                                copy_to_clipboard(&copy_path);
+                                on_flash.call(Flash::success("Path copied"));
+                            },
+                            Icon { name: "copy".to_owned(), size: 13 }
+                        }
+                    }
+                }
+
+                if let Some(lc) = &blob.last_commit {
+                    div { class: "blob-commit-bar",
+                        div { class: "commit-summary",
+                            {mini_avatar(&lc.author)}
+                            span { class: "row-link", "{lc.author}" }
+                            span { class: "commit-sha", "{lc.sha.chars().take(7).collect::<String>()}" }
+                            span { class: "commit-msg", "{lc.message}" }
+                        }
+                        span { class: "file-age", title: "{fmt_when(&lc.date)}", "{rel_time(&lc.date)}" }
+                    }
+                }
+
+                // Inline edit form if toggled
+                if signed_in && show_edit() {
+                    div { class: "gbox addfile-drawer",
+                        div { class: "gbox-head",
+                            span { "Edit {blob.path}" }
+                            button { r#type: "button", class: "blob-icon-btn", onclick: move |_| show_edit.set(false),
+                                Icon { name: "x".to_owned(), size: 14 }
+                            }
+                        }
+                        div { class: "gbox-body",
+                            div { class: "stack",
+                                div { class: "fields",
+                                    label { "commit message" }
+                                    input { value: "{edit_msg}", oninput: move |e| edit_msg.set(e.value()) }
+                                }
+                                textarea { rows: 14, value: "{edit_content}", oninput: move |e| edit_content.set(e.value()) }
+                                div { class: "actions",
+                                    {
+                                        let rn = repo.full_name.clone();
+                                        let br = cur_ref.clone();
+                                        let bp = blob.path.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let req = SaveFileReq {
+                                                        branch: br.clone(),
+                                                        path: bp.clone(),
+                                                        content: edit_content(),
+                                                        message: edit_msg().trim().to_owned(),
+                                                    };
+                                                    let client = c.clone();
+                                                    let rname = rn.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.save_file(&client, &rname, req).await {
+                                                            Ok(r) => {
+                                                                show_edit.set(false);
+                                                                on_flash.call(Flash::success(r.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Commit changes"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "code-wrap",
+                    div { class: "code-head",
+                        span { class: "inline-actions", style: "gap:8px",
+                            span { "{lines_n} lines" }
+                            span { class: "mute", "|" }
+                            span { "{format_bytes(blob.size)}" }
+                            span { class: "mute", "|" }
+                            span { "{ext}" }
+                        }
+                        div { class: "inline-actions", style: "gap:6px",
+                            if is_md {
+                                div { class: "blob-btn-group", role: "group",
+                                    button {
+                                        r#type: "button",
+                                        class: if !md_rendered() && !show_blame() { "on" } else { "" },
+                                        title: "View source",
+                                        onclick: move |_| {
+                                            md_rendered.set(false);
+                                            show_blame.set(false);
+                                        },
+                                        Icon { name: "code".to_owned(), size: 14 }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if md_rendered() && !show_blame() { "on" } else { "" },
+                                        title: "Display rendered file",
+                                        onclick: move |_| {
+                                            md_rendered.set(true);
+                                            show_blame.set(false);
+                                        },
+                                        Icon { name: "file-text".to_owned(), size: 14 }
+                                    }
+                                }
+                            }
+                            div { class: "blob-btn-group", role: "group",
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let rf = cur_ref.clone();
+                                    let bp = blob.path.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if show_blame() { "on" } else { "" },
+                                            onclick: move |_| {
+                                                let next = !show_blame();
+                                                show_blame.set(next);
+                                                if next {
+                                                    md_rendered.set(false);
+                                                    let client = c.clone();
+                                                    let rname = rn.clone();
+                                                    let rref = rf.clone();
+                                                    let path = bp.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        if let Ok(lines) = st.fetch_blame(&client, &rname, Some(&rref), &path).await {
+                                                            st.blame = Some(lines);
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                }
+                                            },
+                                            if show_blame() { "Normal" } else { "Blame" }
+                                        }
+                                    }
+                                }
+                                {
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    st.active_tab = RepoTab::Commits;
+                                                    st.blob = None;
+                                                    st.load_active_tab(&client).await;
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "History"
+                                        }
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "blob-icon-btn",
+                                title: "Copy file contents",
+                                onclick: move |_| {
+                                    copy_to_clipboard(&copy_raw);
+                                    on_flash.call(Flash::success("Copied file contents"));
+                                },
+                                Icon { name: "copy".to_owned(), size: 14 }
+                            }
+                            if signed_in && !blob.is_binary {
+                                {
+                                    let edit_raw = blob.raw_text.clone().unwrap_or_default();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "blob-icon-btn",
+                                            title: "Edit file",
+                                            onclick: move |_| {
+                                                edit_content.set(edit_raw.clone());
+                                                show_edit.set(!show_edit());
+                                            },
+                                            Icon { name: "edit".to_owned(), size: 14 }
+                                        }
+                                    }
+                                }
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let br = cur_ref.clone();
+                                    let bp = blob.path.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        ConfirmButton {
+                                            label: "Delete".to_owned(),
+                                            class: "blob-icon-btn danger".to_owned(),
+                                            on_confirm: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let req = DeleteFileReq {
+                                                    branch: br.clone(),
+                                                    path: bp.clone(),
+                                                };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.delete_file(&client, &rname, req).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if blob.is_binary {
+                        div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
+                    } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
+                        div { class: "readme-body prose", dangerous_inner_html: "{md}" }
+                    } else if show_blame() {
+                        if let Some(blines) = blame_data {
+                            div { class: "code-scroll",
+                                table { class: "code-table is-blame",
+                                    tbody {
+                                        for (idx, bl) in blines.iter().enumerate() {
+                                            {
+                                                let prev_sha = idx.checked_sub(1).and_then(|i| blines.get(i)).map(|x| x.sha.as_str());
+                                                let start = Some(bl.sha.as_str()) != prev_sha;
+                                                let tr_cls = if idx > 0 && start { "blame-sep" } else { "" };
+                                                rsx! {
+                                                    tr { class: "{tr_cls}",
+                                                        if start {
+                                                            td { class: "blame-meta",
+                                                                code { "{bl.sha.chars().take(7).collect::<String>()}" }
+                                                                " "
+                                                                span { class: "blame-author", "{bl.author}" }
+                                                                " · {rel_time(&bl.date)}"
+                                                            }
+                                                        } else {
+                                                            td { class: "blame-meta blame-cont" }
+                                                        }
+                                                        td { class: "ln", "{bl.line_no}" }
+                                                        td { class: "src", "{bl.content}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "gbox-body empty", "Loading blame…" }
+                        }
+                    } else if let Some(raw) = &blob.raw_text {
+                        div { class: "code-scroll",
+                            table { class: "code-table",
+                                tbody {
+                                    for (idx, line) in raw.lines().enumerate() {
+                                        tr {
+                                            td { class: "ln", "{idx + 1}" }
+                                            td { class: "src", "{line}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commits List & Commit Detail (Unified + Split diff)
+// ---------------------------------------------------------------------------
+
+#[component]
+fn CommitsListView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let current = store.read().clone();
+    let commits_all = current.commits.data().cloned().unwrap_or_default();
+    let q_low = query().trim().to_ascii_lowercase();
+    let shown: Vec<GitCommitItem> = commits_all
+        .into_iter()
+        .filter(|c| {
+            q_low.is_empty()
+                || c.message.to_ascii_lowercase().contains(&q_low)
+                || c.author.to_ascii_lowercase().contains(&q_low)
+                || c.sha.to_ascii_lowercase().contains(&q_low)
+        })
+        .collect();
+
+    let on_switch_ref = {
+        let c = transport.clone();
+        EventHandler::new(move |r: String| {
+            let client = c.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.switch_ref(&client, r).await;
+                store.set(st);
+            });
+        })
+    };
+
+    rsx! {
+        div { class: "repo-main",
+            RepoStatsBar { repo: repo.clone(), active: "commits".to_owned(), transport: transport.clone(), store }
+
+            div { class: "code-toolbar repo-actionbar",
+                div { class: "code-toolbar-left",
+                    RefPicker {
+                        repo: repo.clone(),
+                        cur_ref: cur_ref.clone(),
+                        on_select: on_switch_ref,
+                        transport: transport.clone(),
+                        store,
+                    }
+                    {
+                        let c = transport.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm",
+                                onclick: move |_| {
+                                    let client = c.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        st.active_tab = RepoTab::Compare;
+                                        st.load_active_tab(&client).await;
+                                        store.set(st);
+                                    });
+                                },
+                                Icon { name: "branch".to_owned(), size: 14 }
+                                span { "Compare" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "gbox",
+                div { class: "gbox-head", span { "{shown.len()} Commits" } }
+                div { class: "gbox-body", style: "padding:10px 14px;border-bottom:1px solid var(--line)",
+                    div { class: "toolbar", style: "margin:0",
+                        div { class: "joined",
+                            input {
+                                r#type: "search",
+                                placeholder: "Search commits...",
+                                value: "{query}",
+                                oninput: move |e| query.set(e.value()),
+                            }
+                            button { r#type: "button", class: "ghost", Icon { name: "search".to_owned(), size: 14 } }
+                        }
+                    }
+                }
+                if shown.is_empty() {
+                    div { class: "gbox-body empty", "No commits found matching this filter." }
+                } else {
+                    div { class: "gbox-body flush", style: "overflow-x:auto",
+                        table { class: "commits-table",
+                            thead {
+                                tr {
+                                    th { class: "col-author", "Author" }
+                                    th { class: "col-sha", "SHA1" }
+                                    th { class: "col-msg", "Message" }
+                                    th { class: "col-date", "Date" }
+                                }
+                            }
+                            tbody {
+                                for c in shown {
+                                    {
+                                        let sha = c.sha.clone();
+                                        let sha_copy = c.sha.clone();
+                                        let rn = repo.full_name.clone();
+                                        let cl = transport.clone();
+                                        let sha10: String = c.sha.chars().take(10).collect();
+                                        rsx! {
+                                            tr {
+                                                td { class: "col-author",
+                                                    span { class: "inline-actions", style: "gap:7px",
+                                                        {mini_avatar(&c.author)}
+                                                        span { class: "row-link", "{c.author}" }
+                                                    }
+                                                }
+                                                td { class: "col-sha",
+                                                    a {
+                                                        class: "commit-sha",
+                                                        href: "#",
+                                                        onclick: move |e| {
+                                                            e.prevent_default();
+                                                            let client = cl.clone();
+                                                            let rname = rn.clone();
+                                                            let s = sha.clone();
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &s).await {
+                                                                    st.active_commit = Some(detail);
+                                                                }
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                        "{sha10}"
+                                                    }
+                                                }
+                                                td { class: "col-msg",
+                                                    span { class: "commit-msg-link", "{c.message}" }
+                                                }
+                                                td { class: "col-date",
+                                                    span { class: "inline-actions", style: "gap:6px;justify-content:flex-end",
+                                                        span { title: "{fmt_when(&c.date)}", "{rel_time(&c.date)}" }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "blob-icon-btn",
+                                                            title: "Copy SHA",
+                                                            onclick: move |_| {
+                                                                copy_to_clipboard(&sha_copy);
+                                                                on_flash.call(Flash::success("SHA copied"));
+                                                            },
+                                                            Icon { name: "copy".to_owned(), size: 13 }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn split_patch_sections(diff: &str) -> Vec<(String, String, u32, u32)> {
+    let mut out = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_lines = Vec::new();
+    let mut adds = 0u32;
+    let mut dels = 0u32;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            if !cur_lines.is_empty() {
+                out.push((cur_path.clone(), cur_lines.join("\n"), adds, dels));
+                cur_lines.clear();
+                adds = 0;
+                dels = 0;
+            }
+            cur_path = line.split(" b/").nth(1).unwrap_or("diff").trim().to_owned();
+        } else if cur_path.is_empty()
+            && let Some(p) = line.strip_prefix("+++ b/")
+        {
+            cur_path = p.trim().to_owned();
+        }
+        if line.starts_with('+') && !line.starts_with("+++") {
+            adds += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            dels += 1;
+        }
+        cur_lines.push(line);
+    }
+    if !cur_lines.is_empty() {
+        out.push((cur_path, cur_lines.join("\n"), adds, dels));
+    }
+    out
+}
+
+#[component]
+fn CommitDetailView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    commit: GitCommitItem,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut split = use_signal(|| false);
+    let sections = commit
+        .diff
+        .as_deref()
+        .map(split_patch_sections)
+        .unwrap_or_default();
+    let total_ch = (commit.additions + commit.deletions).max(1);
+    let add_pct = ((commit.additions as f64 / total_ch as f64) * 100.0).round() as u32;
+    let sha_copy = commit.sha.clone();
+    let sha10: String = commit.sha.chars().take(10).collect();
+
+    rsx! {
+        div { class: "gbox", style: "margin-bottom:var(--s3)",
+            div { class: "gbox-head",
+                span { style: "font-size:15px;font-weight:600", "{commit.message}" }
+                div { class: "inline-actions", style: "gap:6px",
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm",
+                        onclick: move |_| store.write().active_commit = None,
+                        "← All Commits"
+                    }
+                    {
+                        let c = transport.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm",
+                                onclick: move |_| {
+                                    let client = c.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        st.active_tab = RepoTab::Code;
+                                        st.active_commit = None;
+                                        st.load_active_tab(&client).await;
+                                        store.set(st);
+                                    });
+                                },
+                                "Browse Source"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "gbox-row",
+                span { class: "inline-actions", style: "gap:7px",
+                    {mini_avatar(&commit.author)}
+                    span { class: "row-link", "{commit.author}" }
+                    span { class: "mute", "committed {rel_time(&commit.date)}" }
+                }
+                span { class: "inline-actions", style: "gap:6px",
+                    span { class: "mute", "commit" }
+                    span { class: "commit-sha", "{sha10}" }
+                    button {
+                        r#type: "button",
+                        class: "blob-icon-btn",
+                        title: "Copy full SHA",
+                        onclick: move |_| {
+                            copy_to_clipboard(&sha_copy);
+                            on_flash.call(Flash::success("SHA copied"));
+                        },
+                        Icon { name: "copy".to_owned(), size: 13 }
+                    }
+                }
+            }
+            div { class: "gbox-row",
+                span { style: "font-size:var(--site-font-small)", b { "{sections.len().max(commit.files_changed as usize)} file(s) changed" } }
+                span { class: "inline-actions", style: "gap:8px;font-size:var(--site-font-small)",
+                    span { class: "diff-stat-add", "+{commit.additions}" }
+                    span { class: "diff-stat-del", "-{commit.deletions}" }
+                    span { class: "diffstat-bar",
+                        i { class: "add", style: "width:{add_pct}%" }
+                        i { class: "del", style: "width:{100 - add_pct}%" }
+                    }
+                }
+            }
+        }
+
+        div { class: "code-toolbar", style: "margin-bottom:var(--s3)",
+            span { class: "mute", "Diff for {repo.name} @ {cur_ref}" }
+            div { class: "blob-btn-group", role: "group",
+                button {
+                    r#type: "button",
+                    class: if !split() { "on" } else { "" },
+                    title: "Unified diff",
+                    onclick: move |_| split.set(false),
+                    Icon { name: "list".to_owned(), size: 14 }
+                }
+                button {
+                    r#type: "button",
+                    class: if split() { "on" } else { "" },
+                    title: "Split diff",
+                    onclick: move |_| split.set(true),
+                    Icon { name: "split".to_owned(), size: 14 }
+                }
+            }
+        }
+
+        if sections.is_empty() {
+            div { class: "gbox", div { class: "gbox-body empty", "No diff content available." } }
+        } else {
+            for (path, patch, adds, dels) in sections {
+                {
+                    let tot = (adds + dels).max(1);
+                    let ap = ((adds as f64 / tot as f64) * 100.0).round() as u32;
+                    let p_copy = path.clone();
+                    rsx! {
+                        details { class: "diff-card", open: true,
+                            summary { class: "diff-head",
+                                span { class: "inline-actions", style: "gap:6px",
+                                    Icon { name: "chevron-right".to_owned(), size: 13, class: "diff-chev".to_owned() }
+                                    span { "{path}" }
+                                    button {
+                                        r#type: "button",
+                                        class: "blob-icon-btn",
+                                        onclick: move |_| {
+                                            copy_to_clipboard(&p_copy);
+                                            on_flash.call(Flash::success("Path copied"));
+                                        },
+                                        Icon { name: "copy".to_owned(), size: 13 }
+                                    }
+                                }
+                                span { class: "inline-actions", style: "gap:8px",
+                                    span {
+                                        span { class: "diff-stat-add", "+{adds}" }
+                                        " "
+                                        span { class: "diff-stat-del", "-{dels}" }
+                                    }
+                                    span { class: "diffstat-bar",
+                                        i { class: "add", style: "width:{ap}%" }
+                                        i { class: "del", style: "width:{100 - ap}%" }
+                                    }
+                                }
+                            }
+                            {render_diff_table(&patch, split())}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Branches, Tags, Compare, Repo Search, Activity Pulse
+// ---------------------------------------------------------------------------
+
+#[component]
+fn BranchesView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let mut new_name = use_signal(String::new);
+    let mut new_from = use_signal(|| repo.default_branch.clone());
+    let mut show_create = use_signal(|| false);
+
+    let default_b = if repo.default_branch.is_empty() {
+        "main".to_owned()
+    } else {
+        repo.default_branch.clone()
+    };
+    let q_low = query().trim().to_ascii_lowercase();
+    let others: Vec<String> = repo
+        .branches
+        .iter()
+        .filter(|b| {
+            *b != &default_b && (q_low.is_empty() || b.to_ascii_lowercase().contains(&q_low))
+        })
+        .cloned()
+        .collect();
+
+    rsx! {
+        div { class: "repo-main",
+            RepoStatsBar { repo: repo.clone(), active: "branches".to_owned(), transport: transport.clone(), store }
+
+            div { class: "gbox",
+                div { class: "gbox-head", span { "Default Branch" } }
+                div { class: "gbox-row",
+                    div { class: "inline-actions", style: "gap:6px",
+                        {
+                            let b = default_b.clone();
+                            let c = transport.clone();
+                            rsx! {
+                                a {
+                                    class: "branch-name-link",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        let client = c.clone();
+                                        let br = b.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.active_tab = RepoTab::Code;
+                                            st.switch_ref(&client, br).await;
+                                            store.set(st);
+                                        });
+                                    },
+                                    "{default_b}"
+                                }
+                            }
+                        }
+                        Badge { label: "default".to_owned(), tone: StatusTone::Ok }
+                    }
+                    a { class: "blob-icon-btn", href: "{archive_href(&repo.full_name, &default_b, \"tar.gz\")}", title: "Download archive",
+                        Icon { name: "download".to_owned(), size: 14 }
+                    }
+                }
+            }
+
+            div { class: "gbox",
+                div { class: "gbox-head",
+                    span { "Branches" }
+                    if signed_in {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| show_create.set(!show_create()),
+                            Icon { name: "plus".to_owned(), size: 14 }
+                            span { "Create branch" }
+                        }
+                    }
+                }
+                if signed_in && show_create() {
+                    div { class: "gbox-body", style: "border-bottom:1px solid var(--line)",
+                        div { class: "stack",
+                            div { class: "fields",
+                                label { "branch name" }
+                                input { placeholder: "feat/my-change", value: "{new_name}", oninput: move |e| new_name.set(e.value()) }
+                                label { "create from" }
+                                select {
+                                    value: "{new_from}",
+                                    onchange: move |e| new_from.set(e.value()),
+                                    for b in &repo.branches {
+                                        option { value: "{b}", "{b}" }
+                                    }
+                                }
+                            }
+                            div { class: "actions",
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let req = CreateBranchReq {
+                                                    name: new_name().trim().to_owned(),
+                                                    target: new_from(),
+                                                };
+                                                if req.name.is_empty() {
+                                                    return;
+                                                }
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.create_branch(&client, &rname, req).await {
+                                                        Ok(r) => {
+                                                            new_name.set(String::new());
+                                                            show_create.set(false);
+                                                            on_flash.call(Flash::success(r.message));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Create branch"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "gbox-body", style: "padding:10px 14px;border-bottom:1px solid var(--line)",
+                    div { class: "toolbar", style: "margin:0",
+                        div { class: "joined",
+                            input { r#type: "search", placeholder: "Search branches...", value: "{query}", oninput: move |e| query.set(e.value()) }
+                            button { r#type: "button", class: "ghost", Icon { name: "search".to_owned(), size: 14 } }
+                        }
+                    }
+                }
+                if others.is_empty() {
+                    div { class: "gbox-body empty", "No other branches." }
+                } else {
+                    for b in others {
+                        {
+                            let b_open = b.clone();
+                            let b_del = b.clone();
+                            let rn = repo.full_name.clone();
+                            let c1 = transport.clone();
+                            let c2 = transport.clone();
+                            rsx! {
+                                div { class: "gbox-row",
+                                    a {
+                                        class: "branch-name-link",
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            let client = c1.clone();
+                                            let br = b_open.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                st.active_tab = RepoTab::Code;
+                                                st.switch_ref(&client, br).await;
+                                                store.set(st);
+                                            });
+                                        },
+                                        "{b}"
+                                    }
+                                    div { class: "inline-actions", style: "gap:6px",
+                                        a { class: "blob-icon-btn", href: "{archive_href(&repo.full_name, &b, \"tar.gz\")}", title: "Download archive",
+                                            Icon { name: "download".to_owned(), size: 14 }
+                                        }
+                                        if signed_in {
+                                            ConfirmButton {
+                                                label: "Delete".to_owned(),
+                                                on_confirm: move |_| {
+                                                    let client = c2.clone();
+                                                    let rname = rn.clone();
+                                                    let br = b_del.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.delete_branch(&client, &rname, &br).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // keep cur_ref referenced
+            span { style: "display:none", "{cur_ref}" }
+        }
+    }
+}
+
+#[component]
+fn TagsView(
+    repo: GitRepoSummary,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let q_low = query().trim().to_ascii_lowercase();
+    let tags: Vec<String> = repo
+        .tags
+        .iter()
+        .filter(|t| q_low.is_empty() || t.to_ascii_lowercase().contains(&q_low))
+        .cloned()
+        .collect();
+    let c_rel = transport.clone();
+
+    rsx! {
+        div { class: "repo-main",
+            div { class: "release-switch-bar",
+                div { class: "seg",
+                    button {
+                        r#type: "button",
+                        onclick: move |_| {
+                            let client = c_rel.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                st.active_tab = RepoTab::Releases;
+                                st.load_active_tab(&client).await;
+                                store.set(st);
+                            });
+                        },
+                        "{repo.releases_count} Releases"
+                    }
+                    button { r#type: "button", class: "on", "{repo.tags.len()} Tags" }
+                }
+            }
+            div { class: "gbox",
+                div { class: "gbox-head", span { "{tags.len()} Tags" } }
+                div { class: "gbox-body", style: "padding:10px 14px;border-bottom:1px solid var(--line)",
+                    div { class: "toolbar", style: "margin:0",
+                        div { class: "joined",
+                            input { r#type: "search", placeholder: "Search tags...", value: "{query}", oninput: move |e| query.set(e.value()) }
+                            button { r#type: "button", class: "ghost", Icon { name: "search".to_owned(), size: 14 } }
+                        }
+                    }
+                }
+                if tags.is_empty() {
+                    div { class: "gbox-body empty", "No tags found." }
+                } else {
+                    for t in tags {
+                        {
+                            let t_open = t.clone();
+                            let c = transport.clone();
+                            rsx! {
+                                div { class: "gbox-row",
+                                    div { style: "display:grid;gap:5px",
+                                        a {
+                                            class: "branch-name-link",
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                let client = c.clone();
+                                                let tag = t_open.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    st.active_tab = RepoTab::Code;
+                                                    st.switch_ref(&client, tag).await;
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "{t}"
+                                        }
+                                        div { class: "tag-meta-links",
+                                            a { href: "{archive_href(&repo.full_name, &t, \"zip\")}", Icon { name: "download".to_owned(), size: 13 } " ZIP" }
+                                            a { href: "{archive_href(&repo.full_name, &t, \"tar.gz\")}", Icon { name: "download".to_owned(), size: 13 } " TAR.GZ" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CompareView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut base_ref = use_signal(|| repo.default_branch.clone());
+    let mut head_ref = use_signal(|| {
+        repo.branches
+            .iter()
+            .find(|b| *b != &repo.default_branch)
+            .cloned()
+            .unwrap_or_else(|| cur_ref.clone())
+    });
+    let mut title = use_signal(String::new);
+    let mut body = use_signal(String::new);
+
+    rsx! {
+        div { class: "gbox", style: "margin-bottom:var(--s4)",
+            div { class: "gbox-head",
+                span { class: "inline-actions", style: "gap:6px",
+                    Icon { name: "compare".to_owned(), size: 15 }
+                    span { "Compare changes" }
+                }
+            }
+            div { class: "gbox-body",
+                div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                    RefPicker {
+                        repo: repo.clone(),
+                        cur_ref: base_ref(),
+                        prefix: "base:".to_owned(),
+                        on_select: EventHandler::new(move |r| base_ref.set(r)),
+                        transport: transport.clone(),
+                        store,
+                    }
+                    span { class: "mute", "←" }
+                    RefPicker {
+                        repo: repo.clone(),
+                        cur_ref: head_ref(),
+                        prefix: "head:".to_owned(),
+                        on_select: EventHandler::new(move |r| head_ref.set(r)),
+                        transport: transport.clone(),
+                        store,
+                    }
+                }
+            }
+        }
+
+        if base_ref() == head_ref() {
+            div { class: "gbox",
+                div { class: "gbox-body empty",
+                    "Base and head both point to {base_ref}. Select a different head branch to compare and open a patch."
+                }
+            }
+        } else if signed_in {
+            div { class: "gbox",
+                div { class: "gbox-head",
+                    span { class: "inline-actions", style: "gap:6px",
+                        Icon { name: "pr".to_owned(), size: 15 }
+                        span { "Create Patch from {head_ref} → {base_ref}" }
+                    }
+                }
+                div { class: "gbox-body",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "title" }
+                            input {
+                                placeholder: "Merge {head_ref} into {base_ref}",
+                                value: "{title}",
+                                oninput: move |e| title.set(e.value()),
+                            }
+                        }
+                        textarea {
+                            placeholder: "Describe these changes in Markdown…",
+                            value: "{body}",
+                            oninput: move |e| body.set(e.value()),
+                        }
+                        div { class: "actions",
+                            {
+                                let rn = repo.full_name.clone();
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let req = CreatePatchReq {
+                                                title: if title().trim().is_empty() {
+                                                    format!("Merge {} into {}", head_ref(), base_ref())
+                                                } else {
+                                                    title().trim().to_owned()
+                                                },
+                                                body: body(),
+                                                head_branch: head_ref(),
+                                                base_branch: base_ref(),
+                                            };
+                                            let client = c.clone();
+                                            let rname = rn.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.create_patch(&client, rname, req).await {
+                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Create patch"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RepoSearchView(
+    repo: GitRepoSummary,
+    cur_ref: String,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let current = store.read().clone();
+    let hits: Vec<_> = current
+        .search_hits
+        .data()
+        .map(|all| {
+            all.iter()
+                .filter(|h| h.repo == repo.full_name)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let run = {
+        let c = transport.clone();
+        let rn = repo.full_name.clone();
+        move || {
+            let q = query().trim().to_owned();
+            if q.is_empty() {
+                return;
+            }
+            let client = c.clone();
+            let repo_name = rn.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                if let Err(e) = st.search(&client, &format!("{repo_name} {q}")).await {
+                    on_flash.call(Flash::error(e.message));
+                }
+                store.set(st);
+            });
+        }
+    };
+
+    rsx! {
+        div { class: "toolbar",
+            div { class: "joined",
+                input {
+                    r#type: "search",
+                    placeholder: "Search file paths and code in {repo.name}…",
+                    value: "{query}",
+                    oninput: move |e| query.set(e.value()),
+                    onkeydown: {
+                        let r = run.clone();
+                        move |e| {
+                            if e.key() == Key::Enter {
+                                r();
+                            }
+                        }
+                    },
+                }
+                button { r#type: "button", onclick: move |_| run(), Icon { name: "search".to_owned(), size: 14 } span { "Search" } }
+            }
+            {
+                let c = transport.clone();
+                rsx! {
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm",
+                        onclick: move |_| {
+                            let client = c.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                st.active_tab = RepoTab::Code;
+                                st.load_active_tab(&client).await;
+                                store.set(st);
+                            });
+                        },
+                        Icon { name: "code".to_owned(), size: 14 }
+                        span { "Back to code" }
+                    }
+                }
+            }
+        }
+        if hits.is_empty() {
+            div { class: "gbox", div { class: "gbox-body empty", "Enter a query above to search code in {repo.name}." } }
+        } else {
+            div { class: "gbox",
+                div { class: "gbox-head", span { "{hits.len()} matching lines" } }
+                for h in hits {
+                    {
+                        let p = h.path.clone();
+                        let rn = repo.full_name.clone();
+                        let rf = cur_ref.clone();
+                        let c = transport.clone();
+                        rsx! {
+                            div { class: "gbox-row",
+                                a {
+                                    class: "row-link",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        let client = c.clone();
+                                        let rname = rn.clone();
+                                        let rref = rf.clone();
+                                        let path = p.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.active_tab = RepoTab::Code;
+                                            if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
+                                                st.blob = Some(b);
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "{h.path}:{h.line_no}"
+                                }
+                                code { class: "mute", "{h.snippet}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RepoActivityView(repo: GitRepoSummary, store: Signal<VecoStore>) -> Element {
+    let mut sub = use_signal(|| "pulse".to_owned());
+    let current = store.read().clone();
+    let commits = current.commits.data().cloned().unwrap_or_default();
+    let issues = current.issues.data().cloned().unwrap_or_default();
+    let patches = current.patches.data().cloned().unwrap_or_default();
+    let releases = current.releases.data().cloned().unwrap_or_default();
+
+    let mut authors: BTreeMap<String, usize> = BTreeMap::new();
+    for c in &commits {
+        *authors.entry(c.author.clone()).or_default() += 1;
+    }
+    let mut author_list: Vec<(String, usize)> = authors.into_iter().collect();
+    author_list.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let max_author = author_list.first().map(|(_, n)| *n).unwrap_or(1).max(1);
+
+    let open_p = patches.iter().filter(|p| p.state == "open").count();
+    let merged_p = patches.iter().filter(|p| p.state == "merged").count();
+    let open_i = issues.iter().filter(|i| i.state == "open").count();
+    let closed_i = issues.iter().filter(|i| i.state != "open").count();
+
+    rsx! {
+        div { class: "settings-layout",
+            nav { class: "settings-menu", aria_label: "Activity",
+                div { class: "sm-head", "Activity" }
+                for (id, label) in [
+                    ("pulse", "Pulse"),
+                    ("contributors", "Contributors"),
+                    ("commits", "Recent Commits"),
+                ] {
+                    button {
+                        r#type: "button",
+                        class: if sub() == id { "sm-item active" } else { "sm-item" },
+                        onclick: move |_| sub.set(id.to_owned()),
+                        span { "{label}" }
+                    }
+                }
+            }
+            div { class: "settings-content",
+                if sub() == "contributors" {
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "Contributors ({author_list.len()})" } }
+                        if author_list.is_empty() {
+                            div { class: "gbox-body empty", "No contributor data yet." }
+                        } else {
+                            for (author, cnt) in &author_list {
+                                {
+                                    let pct = ((*cnt as f64 / max_author as f64) * 100.0).round() as u32;
+                                    rsx! {
+                                        div { class: "gbox-row",
+                                            span { class: "inline-actions", style: "gap:8px",
+                                                {mini_avatar(author)}
+                                                b { "{author}" }
+                                            }
+                                            div { class: "pulse-author-chart", style: "min-width:180px",
+                                                div { class: "pulse-bar-track",
+                                                    div { class: "pulse-bar-fill", style: "width:{pct}%" }
+                                                }
+                                                span { class: "mute", "{cnt} commits" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if sub() == "commits" {
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "Recent Commits ({commits.len()})" } }
+                        if commits.is_empty() {
+                            div { class: "gbox-body empty", "No recent commits." }
+                        } else {
+                            for c in commits.iter().take(25) {
+                                div { class: "gbox-row",
+                                    div {
+                                        div { "{c.message}" }
+                                        div { class: "mute", style: "font-size:var(--site-font-tiny)", "{c.author} · {rel_time(&c.date)}" }
+                                    }
+                                    span { class: "commit-sha", "{c.sha.chars().take(7).collect::<String>()}" }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "gbox", style: "margin-bottom:var(--s4)",
+                        div { class: "gbox-head", span { "Overview — {repo.full_name}" } }
+                        div { class: "gbox-body",
+                            div { class: "pulse-stats-4",
+                                div { class: "kpi", span { class: "k", "Merged Patches" } b { "{merged_p}" } }
+                                div { class: "kpi", span { class: "k", "Open Patches" } b { "{open_p}" } }
+                                div { class: "kpi", span { class: "k", "Closed Issues" } b { "{closed_i}" } }
+                                div { class: "kpi", span { class: "k", "Open Issues" } b { "{open_i}" } }
+                            }
+                        }
+                    }
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "Published Releases ({releases.len()})" } }
+                        if releases.is_empty() {
+                            div { class: "gbox-body empty", "No published releases yet." }
+                        } else {
+                            for r in releases.iter().take(10) {
+                                div { class: "gbox-row",
+                                    span { class: "inline-actions", style: "gap:8px",
+                                        b { "{r.title}" }
+                                        Badge { label: r.tag_name.clone(), tone: StatusTone::Ok }
+                                    }
+                                    span { class: "mute", "{rel_time(&r.published_at)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

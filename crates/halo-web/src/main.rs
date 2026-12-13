@@ -106,6 +106,10 @@ fn App() -> Element {
     };
 
     let is_admin = cur_session.as_ref().is_some_and(|s| s.is_admin);
+    let create_tabs: Vec<(String, String, String)> = registry
+        .get(&app_id)
+        .map(|p| p.create_tabs())
+        .unwrap_or_default();
     let account_tabs: Vec<(String, String)> = registry
         .get(&app_id)
         .map(|p| p.account_tabs(is_admin))
@@ -116,6 +120,7 @@ fn App() -> Element {
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
     let mut active_tab = use_signal(move || default_tab);
+    let mut nav_seq = use_signal(|| 0u64);
     let mut user_picked_tab = use_signal(|| false);
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
@@ -209,6 +214,7 @@ fn App() -> Element {
         transport: transport.clone(),
         session: session(),
         active_tab: active_tab(),
+        nav_seq: nav_seq(),
         manifest: host_manifest,
     };
 
@@ -218,11 +224,13 @@ fn App() -> Element {
             icon: header_icon,
             session: session(),
             nav_tabs: nav_tabs,
+            create_tabs: create_tabs,
             account_tabs: account_tabs,
             active_tab: active_tab(),
             on_tab: move |t: String| {
                 user_picked_tab.set(true);
                 active_tab.set(t);
+                nav_seq.set(nav_seq() + 1);
             },
             on_open_palette: move |_| palette.write().open_palette(),
             prefs: prefs,
@@ -237,6 +245,7 @@ fn App() -> Element {
             on_navigate_tab: move |t: String| {
                 user_picked_tab.set(true);
                 active_tab.set(t);
+                nav_seq.set(nav_seq() + 1);
             },
         }
         main {

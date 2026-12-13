@@ -271,6 +271,7 @@ pub fn Header(
     #[allow(unused_variables)] icon: String,
     session: Option<SessionInfo>,
     nav_tabs: Vec<(String, String)>,
+    #[props(default)] create_tabs: Vec<(String, String, String)>,
     #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
     on_tab: EventHandler<String>,
@@ -338,6 +339,29 @@ pub fn Header(
             }
             div { class: "who",
                 if !user_label.is_empty() {
+                    if !create_tabs.is_empty() {
+                        details { class: "site-account nav-create",
+                            summary { aria_label: "Create new", title: "Create…",
+                                Icon { name: "plus".to_owned(), size: 16 }
+                            }
+                            div {
+                                for (ckey, clabel, cicon) in create_tabs {
+                                    {
+                                        let k = ckey.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "item",
+                                                onclick: move |_| on_tab.call(k.clone()),
+                                                Icon { name: cicon.clone(), size: 14 }
+                                                span { "{clabel}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     details { class: "site-account",
                         summary { aria_label: "{user_label} account",
                             Icon { name: "user".to_owned(), size: 18 }
