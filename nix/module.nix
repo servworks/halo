@@ -48,6 +48,10 @@ let
       { name = "services.halo.warpServiceSecretFile"; value = cfg.warpServiceSecretFile; }
       { name = "services.halo.kanidmTokenFile"; value = cfg.kanidmTokenFile; }
     ]
+    ++ map (f: {
+      name = "services.halo.environmentFiles";
+      value = lib.removePrefix "-" f;
+    }) cfg.environmentFiles
     ++ lib.mapAttrsToList (id: p: {
       name = "services.halo.plugins.${id}.tokenFile";
       value = p.tokenFile;
@@ -169,6 +173,30 @@ in {
       description = "Additional read-write paths exposed inside ProtectSystem=strict.";
     };
 
+    user = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Static system user to run halo as (when null, uses systemd DynamicUser).";
+    };
+
+    group = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Static system group to run halo as (optional when user is set).";
+    };
+
+    supplementaryGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional supplementary groups granted to the halo service.";
+    };
+
+    environmentFiles = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional runtime EnvironmentFile paths (prefix with '-' for optional files).";
+    };
+
     environment = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -203,8 +231,8 @@ in {
       } // cfg.environment;
 
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/halo serve --app ${cfg.app} --listen ${cfg.listen}";
-        DynamicUser = true;
+        ExecStart = "${cfg.package}/bin/halo serve --app ${lib.escapeShellArg cfg.app} --listen ${lib.escapeShellArg cfg.listen}";
+        DynamicUser = cfg.user == null;
         StateDirectory = "halo";
         Restart = "on-failure";
         RestartSec = "2s";
@@ -235,6 +263,14 @@ in {
         SystemCallArchitectures = "native";
         SystemCallFilter = [ "@system-service" "~@privileged" "~@resources" ];
         UMask = "0077";
+      } // lib.optionalAttrs (cfg.user != null) {
+        User = cfg.user;
+      } // lib.optionalAttrs (cfg.group != null) {
+        Group = cfg.group;
+      } // lib.optionalAttrs (cfg.supplementaryGroups != [ ]) {
+        SupplementaryGroups = cfg.supplementaryGroups;
+      } // lib.optionalAttrs (cfg.environmentFiles != [ ]) {
+        EnvironmentFile = cfg.environmentFiles;
       };
     };
   };
