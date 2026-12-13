@@ -7,8 +7,10 @@ use crate::protocol::{
 };
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path as AxumPath, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use halo_core::format::{
@@ -24,11 +26,11 @@ use halo_protocol::{
 };
 use reqwest::Method;
 use rusqlite::{Connection, OpenFlags, params};
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 
 #[derive(Debug, Clone)]
@@ -41,6 +43,8 @@ pub struct BankPluginConfig {
     pub server_config: Option<PathBuf>,
     pub pins_db: Option<PathBuf>,
     pub legacy_pins_json: Option<PathBuf>,
+    pub pin_token: Option<String>,
+    pub pin_token_file: Option<PathBuf>,
 }
 
 impl Default for BankPluginConfig {
@@ -54,6 +58,8 @@ impl Default for BankPluginConfig {
             server_config: None,
             pins_db: None,
             legacy_pins_json: None,
+            pin_token: None,
+            pin_token_file: None,
         }
     }
 }
@@ -81,7 +87,15 @@ impl BankPluginConfig {
         }
         cfg.server_config = env_path("BANK_CONFIG");
         cfg.pins_db = env_path("BANK_PINS_DB");
-        cfg.legacy_pins_json = env_path("BANK_LEGACY_PINS_JSON");
+        cfg.legacy_pins_json = env_path("BANK_PINS_JSON")
+            .or_else(|| env_path("CACHE_PINS_FILE"))
+            .or_else(|| env_path("BANK_LEGACY_PINS_JSON"))
+            .or_else(|| {
+                let atticd = PathBuf::from("/var/lib/atticd/pins.json");
+                if atticd.is_file() { Some(atticd) } else { None }
+            });
+        cfg.pin_token = env_str("CACHE_PIN_TOKEN").or_else(|| env_str("BANK_PIN_TOKEN"));
+        cfg.pin_token_file = env_cred_or_path("BANK_PIN_TOKEN_FILE", "pin-token");
         cfg
     }
 }
@@ -127,6 +141,8 @@ impl BankPlugin {
             self.config.server_config.clone(),
             self.config.pins_db.clone(),
             self.config.legacy_pins_json.clone(),
+            self.config.pin_token.clone(),
+            TokenFileLoader::new(self.config.pin_token_file.clone()),
             cache,
         )
     }
@@ -157,6 +173,8 @@ impl HaloBffPlugin for BankPlugin {
         let backend = Arc::new(self.backend(host.http.clone(), host.cache.clone()));
         let state = Arc::new(BankRouteState { host, backend });
         Ok(Router::new()
+            .route("/-/pins", get(bank_export_cachix_pins))
+            .route("/-/pins/{name}", put(bank_put_cachix_pin))
             .route("/bff/v1/bank/overview", get(bank_overview))
             .route("/bff/v1/bank/caches", post(bank_create_cache))
             .route("/bff/v1/bank/caches/{cache}", delete(bank_delete_cache))
@@ -327,6 +345,104 @@ async fn bank_trigger_gc(
     Ok(Json(state.backend.trigger_gc().await?))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CachixPinRevision {
+    #[serde(rename = "storePath")]
+    pub store_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CachixPin {
+    pub name: String,
+    #[serde(rename = "lastRevision")]
+    pub last_revision: CachixPinRevision,
+    pub caches: Vec<String>,
+}
+
+async fn bank_export_cachix_pins(State(state): State<Arc<BankRouteState>>) -> Response {
+    match state.backend.export_cachix_pins() {
+        Ok(pins) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(pins),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response(),
+    }
+}
+
+async fn bank_put_cachix_pin(
+    State(state): State<Arc<BankRouteState>>,
+    AxumPath(name): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !validate_pin_name(&name) {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    }
+    let expected = state.backend.pin_token();
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    if expected.is_empty()
+        || given.is_empty()
+        || !constant_time_eq(given.as_bytes(), expected.as_bytes())
+    {
+        return (StatusCode::UNAUTHORIZED, "bad pin token\n").into_response();
+    }
+    if body.len() > 4096 {
+        return (StatusCode::BAD_REQUEST, "body must be one store path\n").into_response();
+    }
+    let raw = String::from_utf8_lossy(&body);
+    let trimmed = raw.trim();
+    let store_path = if trimmed.starts_with('{') {
+        serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|v| {
+                v.get("storePath")
+                    .or_else(|| v.get("store_path"))
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    } else {
+        trimmed.chars().take(512).collect()
+    };
+    if !validate_store_path(&store_path) {
+        return (StatusCode::BAD_REQUEST, "body must be one store path\n").into_response();
+    }
+    match state.backend.has_store_path(&store_path) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::CONFLICT,
+                "path is not in the cache; push it first\n",
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response();
+        }
+    }
+    if let Err(e) = state
+        .backend
+        .write_pin_record(&name, &store_path, "ci-token")
+        .await
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}\n")).into_response();
+    }
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("{name} -> {store_path}\n"),
+    )
+        .into_response()
+}
+
 pub struct BankBackend {
     http: reqwest::Client,
     base_url: String,
@@ -336,6 +452,10 @@ pub struct BankBackend {
     admin_bin: String,
     server_config: Option<PathBuf>,
     pins_db: Option<Mutex<Connection>>,
+    pins_json: Option<PathBuf>,
+    pins_lock: Mutex<()>,
+    pin_token_env: Option<String>,
+    pin_token_file: TokenFileLoader,
     cache: BffCache,
 }
 
@@ -351,6 +471,8 @@ impl BankBackend {
         server_config: Option<PathBuf>,
         pins_db_path: Option<PathBuf>,
         legacy_pins_json: Option<PathBuf>,
+        pin_token_env: Option<String>,
+        pin_token_file: TokenFileLoader,
         cache: BffCache,
     ) -> Self {
         let pins_db = pins_db_path
@@ -365,8 +487,112 @@ impl BankBackend {
             admin_bin,
             server_config,
             pins_db,
+            pins_json: legacy_pins_json,
+            pins_lock: Mutex::new(()),
+            pin_token_env,
+            pin_token_file,
             cache,
         }
+    }
+
+    pub fn pin_token(&self) -> String {
+        if let Some(tok) = self.pin_token_file.get() {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        self.pin_token_env
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    pub fn has_store_path(&self, store_path: &str) -> anyhow::Result<bool> {
+        let Some(db_path) = &self.server_db else {
+            return Ok(false);
+        };
+        if !db_path.is_file() {
+            return Ok(false);
+        }
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let _ = conn.busy_timeout(Duration::from_secs(15));
+        let mut stmt = conn.prepare(
+            "SELECT 1 FROM object o JOIN cache c ON c.id = o.cache_id
+             WHERE c.deleted_at IS NULL AND o.store_path = ?1 LIMIT 1",
+        )?;
+        Ok(stmt.exists(params![store_path])?)
+    }
+
+    pub fn export_cachix_pins(&self) -> anyhow::Result<Vec<CachixPin>> {
+        let pins = read_pins_json(self.pins_json.as_deref());
+        let held = read_public_caches_by_path(self.server_db.as_deref())?;
+        let mut out = Vec::new();
+        for (name, rec) in pins {
+            if rec.store_path.is_empty() {
+                continue;
+            }
+            let caches: Vec<String> = held
+                .get(&rec.store_path)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default();
+            if caches.is_empty() {
+                continue;
+            }
+            out.push(CachixPin {
+                name,
+                last_revision: CachixPinRevision {
+                    store_path: rec.store_path,
+                },
+                caches,
+            });
+        }
+        Ok(out)
+    }
+
+    pub async fn write_pin_record(
+        &self,
+        name: &str,
+        store_path: &str,
+        actor: &str,
+    ) -> anyhow::Result<()> {
+        let now = utc_now_rfc3339();
+        if let Some(pins_path) = &self.pins_json {
+            let _guard = self.pins_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pins = read_pins_json(Some(pins_path));
+            pins.insert(
+                name.to_owned(),
+                RawPinRecord {
+                    store_path: store_path.to_owned(),
+                    updated: now.clone(),
+                    source: "api".to_owned(),
+                },
+            );
+            write_pins_json_atomic(pins_path, &pins)?;
+        }
+        if let Some(db) = &self.pins_db
+            && let Ok(conn) = db.lock()
+        {
+            let cache_name = read_public_caches_by_path(self.server_db.as_deref())
+                .ok()
+                .and_then(|m| m.get(store_path).and_then(|s| s.iter().next().cloned()))
+                .unwrap_or_else(|| "packages".to_owned());
+            let _ = conn.execute(
+                "INSERT INTO pins(cache, name, store_path, source, updated_at, updated_by)
+                 VALUES (?1, ?2, ?3, 'api', ?4, ?5)
+                 ON CONFLICT(cache, name) DO UPDATE SET
+                   store_path = excluded.store_path,
+                   updated_at = excluded.updated_at,
+                   updated_by = excluded.updated_by",
+                params![cache_name, name, store_path, now, actor],
+            );
+        }
+        self.cache.invalidate("bank:overview").await;
+        Ok(())
     }
 
     fn extra_headers(&self) -> Vec<(&str, &str)> {
@@ -539,6 +765,31 @@ impl BankBackend {
                 }
             }
         }
+        if out.is_empty() {
+            let pins_map = read_pins_json(self.pins_json.as_deref());
+            if !pins_map.is_empty() {
+                let held =
+                    read_public_caches_by_path(self.server_db.as_deref()).unwrap_or_default();
+                for (name, rec) in pins_map {
+                    if rec.store_path.is_empty() {
+                        continue;
+                    }
+                    let cache_name = held
+                        .get(&rec.store_path)
+                        .and_then(|s| s.iter().next().cloned())
+                        .unwrap_or_else(|| "packages".to_owned());
+                    out.push(PinEntry {
+                        name,
+                        store_path: rec.store_path,
+                        cache: cache_name,
+                        source: rec.source,
+                        updated_at: rec.updated,
+                        updated_by: None,
+                        closure_count: 0,
+                    });
+                }
+            }
+        }
         if out.is_empty()
             && let Some(db) = &self.pins_db
             && let Ok(conn) = db.lock()
@@ -704,6 +955,19 @@ impl BankBackend {
             &hdrs,
         )
         .await?;
+        if let Some(pins_path) = &self.pins_json {
+            let _guard = self.pins_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pins = read_pins_json(Some(pins_path));
+            pins.insert(
+                req.name.clone(),
+                RawPinRecord {
+                    store_path: req.store_path.clone(),
+                    updated: utc_now_rfc3339(),
+                    source: "api".to_owned(),
+                },
+            );
+            let _ = write_pins_json_atomic(pins_path, &pins);
+        }
         if let Some(db) = &self.pins_db
             && let Ok(conn) = db.lock()
         {
@@ -738,6 +1002,13 @@ impl BankBackend {
         );
         let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
             .await?;
+        if let Some(pins_path) = &self.pins_json {
+            let _guard = self.pins_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pins = read_pins_json(Some(pins_path));
+            if pins.remove(name).is_some() {
+                let _ = write_pins_json_atomic(pins_path, &pins);
+            }
+        }
         if let Some(db) = &self.pins_db
             && let Ok(conn) = db.lock()
         {
@@ -1111,4 +1382,186 @@ pub fn read_bank_tokens(db_path: &Path) -> anyhow::Result<Vec<IssuedToken>> {
         out.push(r);
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RawPinRecord {
+    #[serde(rename = "storePath", alias = "store_path", default)]
+    store_path: String,
+    #[serde(default)]
+    updated: String,
+    #[serde(default = "default_pin_source")]
+    source: String,
+}
+
+fn default_pin_source() -> String {
+    "api".to_owned()
+}
+
+fn read_pins_json(path: Option<&Path>) -> BTreeMap<String, RawPinRecord> {
+    let Some(p) = path else {
+        return BTreeMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, RawPinRecord>>(&raw).unwrap_or_default()
+}
+
+fn write_pins_json_atomic(
+    path: &Path,
+    pins: &BTreeMap<String, RawPinRecord>,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut bytes = serde_json::to_vec_pretty(pins)?;
+    bytes.push(b'\n');
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn read_public_caches_by_path(
+    db_path: Option<&Path>,
+) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut held: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let Some(p) = db_path else {
+        return Ok(held);
+    };
+    if !p.is_file() {
+        return Ok(held);
+    }
+    let conn = Connection::open_with_flags(
+        p,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let _ = conn.busy_timeout(Duration::from_secs(15));
+    let mut stmt = conn.prepare(
+        "SELECT c.name, o.store_path
+         FROM object o
+         JOIN cache c ON c.id = o.cache_id
+         WHERE c.deleted_at IS NULL AND c.is_public = 1",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows.flatten() {
+        held.entry(row.1).or_default().insert(row.0);
+    }
+    Ok(held)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn utc_now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cachix_pins_export_and_write_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("halo-bank-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("server.db");
+        let pins_path = dir.join("pins.json");
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cache (id INTEGER PRIMARY KEY, name TEXT NOT NULL, is_public INTEGER NOT NULL, deleted_at TEXT);
+             CREATE TABLE object (id INTEGER PRIMARY KEY, cache_id INTEGER NOT NULL, store_path TEXT NOT NULL);
+             INSERT INTO cache (id, name, is_public, deleted_at) VALUES (1, 'bresilla', 1, NULL), (2, 'private', 0, NULL);
+             INSERT INTO object (id, cache_id, store_path) VALUES (1, 1, '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-halo-0.1.1');
+             INSERT INTO object (id, cache_id, store_path) VALUES (2, 2, '/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-secret-1.0');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let backend = BankBackend::new(
+            reqwest::Client::new(),
+            "http://127.0.0.1:8081".to_owned(),
+            None,
+            TokenFileLoader::new(None),
+            Some(db_path),
+            "bank".to_owned(),
+            None,
+            None,
+            Some(pins_path.clone()),
+            Some("secret-pin-tok".to_owned()),
+            TokenFileLoader::new(None),
+            BffCache::new(Duration::from_secs(5), 16),
+        );
+
+        assert!(
+            backend
+                .has_store_path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-halo-0.1.1")
+                .unwrap()
+        );
+        assert!(
+            !backend
+                .has_store_path("/nix/store/cccccccccccccccccccccccccccccccc-missing-1.0")
+                .unwrap()
+        );
+
+        backend
+            .write_pin_record(
+                "halo-x86_64-linux",
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-halo-0.1.1",
+                "ci-token",
+            )
+            .await
+            .unwrap();
+        backend
+            .write_pin_record(
+                "priv-pin",
+                "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-secret-1.0",
+                "ci-token",
+            )
+            .await
+            .unwrap();
+
+        let exported = backend.export_cachix_pins().unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].name, "halo-x86_64-linux");
+        assert_eq!(
+            exported[0].last_revision.store_path,
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-halo-0.1.1"
+        );
+        assert_eq!(exported[0].caches, vec!["bresilla".to_owned()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
