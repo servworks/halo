@@ -15,11 +15,9 @@ pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("cast", "cast", "CI builds & builders", "builds")
         .with_url("https://cast.bresilla.com/")
         .with_nav(vec![
-            nav_item("runs", "Runs"),
-            nav_item("repos", "Repos"),
+            nav_item("repos", "Repositories"),
+            nav_item("queues", "Queues"),
             nav_item("builders", "Builders"),
-            nav_item("secrets", "Secrets"),
-            nav_item("ssh", "SSH Keys"),
         ])
 }
 

@@ -33,6 +33,10 @@ impl HaloWebPlugin for WarpWebPlugin {
             .collect()
     }
 
+    fn account_tabs(&self, _is_admin: bool) -> Vec<(String, String)> {
+        vec![("sshkeys".to_owned(), "SSH Keys".to_owned())]
+    }
+
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
         rsx! {
             WarpView {

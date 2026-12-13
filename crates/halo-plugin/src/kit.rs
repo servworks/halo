@@ -227,6 +227,7 @@ pub fn Header(
     #[allow(unused_variables)] icon: String,
     session: Option<SessionInfo>,
     nav_tabs: Vec<(String, String)>,
+    #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
     on_tab: EventHandler<String>,
     on_open_palette: EventHandler<()>,
@@ -299,6 +300,19 @@ pub fn Header(
                         }
                         div {
                             span { class: "mute", "{user_label}" }
+                            for (akey, alabel) in account_tabs {
+                                {
+                                    let k = akey.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "item",
+                                            onclick: move |_| on_tab.call(k.clone()),
+                                            "{alabel}"
+                                        }
+                                    }
+                                }
+                            }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }
                     }

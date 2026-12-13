@@ -29,11 +29,25 @@ impl HaloWebPlugin for BankWebPlugin {
             .collect()
     }
 
+    fn account_tabs(&self, is_admin: bool) -> Vec<(String, String)> {
+        if is_admin {
+            vec![
+                ("tokens".to_owned(), "Tokens".to_owned()),
+                ("artifacts".to_owned(), "Admin & Maintenance".to_owned()),
+                ("ssh".to_owned(), "SSH Keys".to_owned()),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
+        let is_admin = host.session.as_ref().is_some_and(|s| s.is_admin);
         rsx! {
             BankView {
                 transport: host.transport,
                 active_tab: host.active_tab,
+                is_admin,
                 on_flash,
             }
         }
@@ -62,10 +76,12 @@ fn state_badge(state: Option<PathRetentionState>) -> (&'static str, StatusTone) 
 pub fn BankView(
     transport: BrowserTransport,
     active_tab: String,
+    is_admin: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut store = use_signal(BankStore::default);
     let mut loaded = use_signal(|| false);
+    let mut tokens_loaded = use_signal(|| false);
     let mut filter_q = use_signal(String::new);
     let mut vis_filter = use_signal(|| "all".to_owned());
     let mut selected_cache = use_signal(|| Option::<String>::None);
@@ -88,6 +104,18 @@ pub fn BankView(
             spawn(async move {
                 let mut st = store.read().clone();
                 st.load_overview(&c).await;
+                store.set(st);
+            });
+        }
+    });
+
+    let t_tok = transport.clone();
+    use_effect(move || {
+        if is_admin && !tokens_loaded() {
+            tokens_loaded.set(true);
+            let c = t_tok.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
                 st.load_tokens(&c).await;
                 store.set(st);
             });
@@ -123,45 +151,47 @@ pub fn BankView(
                 code { "{public_url}/-/pins" }
                 "."
             }
-            div { class: "toolbar",
-                details { class: "reveal",
-                    summary {
-                        Icon { name: "pin".to_owned(), size: 15 }
-                        "Set a pin"
-                    }
-                    div { class: "panel",
-                        div { class: "stack",
-                            div { class: "fields",
-                                label { "cache" }
-                                input { value: "{pin_cache}", oninput: move |e| pin_cache.set(e.value()) }
-                                label { "pin name" }
-                                input { placeholder: "e.g. halo-x86_64-linux", value: "{pin_name}", oninput: move |e| pin_name.set(e.value()) }
-                                label { "store path" }
-                                input { placeholder: "/nix/store/...", value: "{pin_path}", oninput: move |e| pin_path.set(e.value()) }
-                            }
-                            div { class: "actions",
-                                {
-                                    let c = transport.clone();
-                                    rsx! {
-                                        button {
-                                            r#type: "button",
-                                            onclick: move |_| {
-                                                let client = c.clone();
-                                                let req = PutPinReq { cache: pin_cache(), name: pin_name(), store_path: pin_path() };
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    match st.put_pin(&client, req).await {
-                                                        Ok(res) => {
-                                                            pin_name.set(String::new());
-                                                            pin_path.set(String::new());
-                                                            on_flash.call(Flash::success(res.message));
+            if is_admin {
+                div { class: "toolbar",
+                    details { class: "reveal",
+                        summary {
+                            Icon { name: "pin".to_owned(), size: 15 }
+                            "Set a pin"
+                        }
+                        div { class: "panel",
+                            div { class: "stack",
+                                div { class: "fields",
+                                    label { "cache" }
+                                    input { value: "{pin_cache}", oninput: move |e| pin_cache.set(e.value()) }
+                                    label { "pin name" }
+                                    input { placeholder: "e.g. halo-x86_64-linux", value: "{pin_name}", oninput: move |e| pin_name.set(e.value()) }
+                                    label { "store path" }
+                                    input { placeholder: "/nix/store/...", value: "{pin_path}", oninput: move |e| pin_path.set(e.value()) }
+                                }
+                                div { class: "actions",
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    let req = PutPinReq { cache: pin_cache(), name: pin_name(), store_path: pin_path() };
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.put_pin(&client, req).await {
+                                                            Ok(res) => {
+                                                                pin_name.set(String::new());
+                                                                pin_path.set(String::new());
+                                                                on_flash.call(Flash::success(res.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
-                                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                                    }
-                                                    store.set(st);
-                                                });
-                                            },
-                                            "Set pin"
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Set pin"
+                                            }
                                         }
                                     }
                                 }
@@ -178,7 +208,17 @@ pub fn BankView(
                             div { class: "empty", "No pins yet." }
                         } else {
                             table {
-                                thead { tr { th { "Pin" } th { "Target" } th { "Cache" } th { "Source" } th { class: "num", "Closure" } th { "Updated" } th { "" } } }
+                                thead {
+                                    tr {
+                                        th { "Pin" }
+                                        th { "Target" }
+                                        th { "Caches" }
+                                        th { "Source" }
+                                        th { class: "num", "Closure" }
+                                        th { "Updated" }
+                                        if is_admin { th { "" } }
+                                    }
+                                }
                                 tbody {
                                     for p in &ov.pins {
                                         {
@@ -209,21 +249,23 @@ pub fn BankView(
                                                     td { Badge { label: if p.source.is_empty() { "CI".to_owned() } else { p.source.clone() }, tone: if p.source == "github" { StatusTone::None } else { StatusTone::Ok } } }
                                                     td { class: "num", "{p.closure_count} paths" }
                                                     td { class: "mute", "{fmt_when(Some(&p.updated_at))}" }
-                                                    td { class: "num",
-                                                        ConfirmButton {
-                                                            label: "Unpin".to_owned(),
-                                                            on_confirm: move |_| {
-                                                                let client = c.clone();
-                                                                let cache = pc.clone();
-                                                                let name = pn.clone();
-                                                                spawn(async move {
-                                                                    let mut st = store.read().clone();
-                                                                    match st.delete_pin(&client, cache, name).await {
-                                                                        Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                    }
-                                                                    store.set(st);
-                                                                });
+                                                    if is_admin {
+                                                        td { class: "num",
+                                                            ConfirmButton {
+                                                                label: "Unpin".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c.clone();
+                                                                    let cache = pc.clone();
+                                                                    let name = pn.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.delete_pin(&client, cache, name).await {
+                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -370,36 +412,45 @@ pub fn BankView(
     if active_tab == "artifacts" {
         return rsx! {
             PageBand {
-                title: "Artifacts & OCI".to_owned(),
-                icon: "database".to_owned(),
-                summary: rsx! { span { "Generic artifacts, OCI containers, and Git LFS objects" } },
+                title: "Maintenance".to_owned(),
+                icon: "settings".to_owned(),
+                summary: rsx! { span { "Garbage collection, generic artifacts, OCI, and LFS" } },
             }
             if let Some(ov) = current.overview.data() {
                 div { class: "kpis",
                     div { class: "kpi",
-                        span { class: "label", "Artifacts" }
-                        span { class: "val", "{ov.artifacts.len()}" }
-                        span { class: "sub", "generic files" }
+                        span { class: "label", "Valid chunks" }
+                        span { class: "val", "{ov.storage.valid_chunks}" }
+                        span { class: "sub", "{format_bytes(ov.storage.stored_bytes)} stored" }
                     }
                     div { class: "kpi",
-                        span { class: "label", "OCI Repos" }
-                        span { class: "val", "{ov.oci_repos.len()}" }
-                        span { class: "sub", "container registries" }
+                        span { class: "label", "Pending deletion" }
+                        span { class: "val", "{ov.storage.deleted_chunks}" }
+                        span { class: "sub", "{ov.storage.gc_last}" }
                     }
                     div { class: "kpi",
-                        span { class: "label", "LFS Objects" }
-                        span { class: "val", "{ov.lfs.object_count}" }
-                        span { class: "sub", "{format_bytes(ov.lfs.total_bytes)}" }
+                        span { class: "label", "Artifacts & OCI" }
+                        span { class: "val", "{ov.artifacts.len()} / {ov.oci_repos.len()}" }
+                        span { class: "sub", "LFS {ov.lfs.object_count} ({format_bytes(ov.lfs.total_bytes)})" }
                     }
                     div { class: "kpi",
-                        span { class: "label", "Maintenance" }
-                        span { class: "val",
+                        span { class: "label", "Disk free" }
+                        span { class: "val", "{format_bytes(ov.storage.free_disk_bytes)}" }
+                        span { class: "sub", "{ov.readyz.status}" }
+                    }
+                }
+                section { class: "set",
+                    h3 { "Garbage collection" }
+                    div {
+                        p { class: "mute",
+                            "Nightly cleanup deletes unpinned builds older than 24h from pruned caches while keeping every pinned closure intact."
+                        }
+                        div { class: "toolbar",
                             {
                                 let t_gc = transport.clone();
                                 rsx! {
                                     button {
                                         r#type: "button",
-                                        class: "ghost small",
                                         onclick: move |_| {
                                             let c = t_gc.clone();
                                             spawn(async move {
@@ -411,20 +462,17 @@ pub fn BankView(
                                                 store.set(st);
                                             });
                                         },
-                                        "Run GC"
+                                        "Prune unpinned & run GC"
                                     }
                                 }
                             }
                         }
-                        span { class: "sub", "{ov.storage.gc_last}" }
                     }
                 }
-                section { class: "set",
-                    h3 { "Generic Artifacts" }
-                    div {
-                        if ov.artifacts.is_empty() {
-                            div { class: "empty", "No generic artifacts stored yet." }
-                        } else {
+                if !ov.artifacts.is_empty() {
+                    section { class: "set",
+                        h3 { "Generic Artifacts" }
+                        div {
                             table {
                                 thead { tr { th { "Cache" } th { "Path" } th { class: "num", "Size" } th { "SHA-256" } } }
                                 tbody {
@@ -445,7 +493,7 @@ pub fn BankView(
         };
     }
 
-    // Default tab: Caches (or single-cache workspace if selected_cache is Some)
+    // Single-cache workspace when a cache card is clicked
     if let Some(sel) = selected_cache()
         && let Some(ov) = current.overview.data()
         && let Some(cache) = ov.caches.iter().find(|c| c.name == sel)
@@ -472,7 +520,7 @@ pub fn BankView(
         return rsx! {
             PageBand {
                 title: cache.name.clone(),
-                icon: if cache.is_public { "globe".to_owned() } else { "lock".to_owned() },
+                icon: if cache.is_public { "public".to_owned() } else { "private".to_owned() },
                 crumbs: vec![("caches".to_owned(), "Caches".to_owned())],
                 on_crumb: move |_| selected_cache.set(None),
                 summary: rsx! {
@@ -483,7 +531,7 @@ pub fn BankView(
                     BandTab {
                         id: "paths".to_owned(),
                         label: "Paths".to_owned(),
-                        icon: "list".to_owned(),
+                        icon: "paths".to_owned(),
                         count: Some(cache.path_count.to_string()),
                         tone: StatusTone::None,
                         active: subtab == "paths",
@@ -491,7 +539,7 @@ pub fn BankView(
                     BandTab {
                         id: "connect".to_owned(),
                         label: "Connect".to_owned(),
-                        icon: "key".to_owned(),
+                        icon: "push".to_owned(),
                         count: None,
                         tone: StatusTone::None,
                         active: subtab == "connect",
@@ -504,7 +552,7 @@ pub fn BankView(
                     span { class: "mute", "Public signing key" }
                     code { "{cache.public_key}" }
                 }
-                div { class: "connect-grid",
+                div { class: "connect-grid", style: "margin-top: 16px;",
                     div { class: "cmd-card",
                         div { class: "ch", b { "NixOS module" } span { class: "mute", "configuration.nix" } }
                         div { class: "cb", div { class: "cmd", pre { "{nixos_snippet}" } } }
@@ -529,7 +577,7 @@ pub fn BankView(
                 section { class: "set",
                     h3 {
                         "Store paths"
-                        span { class: "note", "{list.total} total · page {list.page} of {list.total_pages}" }
+                        span { class: "note", "{list.total} found · page {list.page} of {list.total_pages}" }
                     }
                     div {
                         if list.items.is_empty() {
@@ -582,6 +630,7 @@ pub fn BankView(
         };
     }
 
+    // Default Home (/): KPI summary strip, search/visibility filters, rich cache cards
     rsx! {
         match &current.overview {
             LoadState::Idle | LoadState::Loading => rsx! {
@@ -613,31 +662,12 @@ pub fn BankView(
                             }
                     })
                     .collect();
-                let t_gc = transport.clone();
 
                 rsx! {
                     PageBand {
                         title: "Binary Caches".to_owned(),
                         icon: "database".to_owned(),
-                        summary: rsx! {
-                            span { "{ov.caches.len()} caches · {format_bytes(total_bytes)}" }
-                            button {
-                                r#type: "button",
-                                class: "ghost small",
-                                onclick: move |_| {
-                                    let c = t_gc.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.trigger_gc(&c).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                "Run GC"
-                            }
-                        },
+                        summary: rsx! { span { "{ov.caches.len()} caches · {format_bytes(total_bytes)}" } },
                     }
                     div { class: "kpis",
                         div { class: "kpi",
@@ -676,61 +706,63 @@ pub fn BankView(
                             }
                             button { r#type: "button", class: "ghost", Icon { name: "search".to_owned(), size: 15 } }
                         }
-                        details { class: "reveal",
-                            summary {
-                                Icon { name: "plus".to_owned(), size: 15 }
-                                "New cache"
-                            }
-                            div { class: "panel",
-                                div { class: "stack",
-                                    div { class: "fields",
-                                        label { "name" }
-                                        input { placeholder: "my-cache", value: "{cache_name}", oninput: move |e| cache_name.set(e.value()) }
-                                    }
-                                    div { class: "options",
-                                        label { class: "choice",
-                                            input {
-                                                r#type: "radio",
-                                                name: "vis",
-                                                checked: cache_public(),
-                                                onchange: move |_| cache_public.set(true),
-                                            }
-                                            b { "Public" }
-                                            span { "anyone can pull; pushing requires a token" }
+                        if is_admin {
+                            details { class: "reveal",
+                                summary {
+                                    Icon { name: "plus".to_owned(), size: 15 }
+                                    "New cache"
+                                }
+                                div { class: "panel",
+                                    div { class: "stack",
+                                        div { class: "fields",
+                                            label { "name" }
+                                            input { placeholder: "my-cache", value: "{cache_name}", oninput: move |e| cache_name.set(e.value()) }
                                         }
-                                        label { class: "choice",
-                                            input {
-                                                r#type: "radio",
-                                                name: "vis",
-                                                checked: !cache_public(),
-                                                onchange: move |_| cache_public.set(false),
+                                        div { class: "options",
+                                            label { class: "choice",
+                                                input {
+                                                    r#type: "radio",
+                                                    name: "vis",
+                                                    checked: cache_public(),
+                                                    onchange: move |_| cache_public.set(true),
+                                                }
+                                                b { "Public" }
+                                                span { "anyone can pull; pushing requires a token" }
                                             }
-                                            b { "Private" }
-                                            span { "pulling requires a token; hidden when signed out" }
+                                            label { class: "choice",
+                                                input {
+                                                    r#type: "radio",
+                                                    name: "vis",
+                                                    checked: !cache_public(),
+                                                    onchange: move |_| cache_public.set(false),
+                                                }
+                                                b { "Private" }
+                                                span { "pulling requires a token; hidden when signed out" }
+                                            }
                                         }
-                                    }
-                                    div { class: "actions",
-                                        {
-                                            let c = transport.clone();
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    onclick: move |_| {
-                                                        let client = c.clone();
-                                                        let req = CreateCacheReq { name: cache_name(), is_public: cache_public() };
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            match st.create_cache(&client, req).await {
-                                                                Ok(res) => {
-                                                                    cache_name.set(String::new());
-                                                                    on_flash.call(Flash::success(res.message));
+                                        div { class: "actions",
+                                            {
+                                                let c = transport.clone();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        onclick: move |_| {
+                                                            let client = c.clone();
+                                                            let req = CreateCacheReq { name: cache_name(), is_public: cache_public() };
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.create_cache(&client, req).await {
+                                                                    Ok(res) => {
+                                                                        cache_name.set(String::new());
+                                                                        on_flash.call(Flash::success(res.message));
+                                                                    }
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
                                                                 }
-                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                            }
-                                                            store.set(st);
-                                                        });
-                                                    },
-                                                    "Create cache"
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                        "Create cache"
+                                                    }
                                                 }
                                             }
                                         }
@@ -815,10 +847,11 @@ pub fn BankView(
                                             div { class: "card-actions",
                                                 span { "Last push {fmt_when(c_item.newest_push.as_deref())}" }
                                                 div {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "small",
-                                                        onclick: move |_| {
+                                                    a {
+                                                        class: "btn small",
+                                                        href: "#",
+                                                        onclick: move |e| {
+                                                            e.prevent_default();
                                                             let cn = cname_paths.clone();
                                                             let client = c2.clone();
                                                             selected_cache.set(Some(cn.clone()));
@@ -829,16 +862,18 @@ pub fn BankView(
                                                                 store.set(st);
                                                             });
                                                         },
+                                                        Icon { name: "paths".to_owned(), size: 14 }
                                                         "Paths"
                                                     }
-                                                    " "
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "ghost small",
-                                                        onclick: move |_| {
+                                                    a {
+                                                        class: "btn ghost small",
+                                                        href: "#",
+                                                        onclick: move |e| {
+                                                            e.prevent_default();
                                                             selected_cache.set(Some(cname_conn.clone()));
                                                             cache_subtab.set("connect".to_owned());
                                                         },
+                                                        Icon { name: "push".to_owned(), size: 14 }
                                                         "Connect"
                                                     }
                                                 }

@@ -36,6 +36,8 @@ a.cachecard b { font-size: 17px; color: var(--accent-ink); font-weight: normal; 
 section.set { border: 1px solid var(--line); border-radius: var(--site-radius-large); margin: 0 0 var(--s5); background: var(--raised); overflow: hidden; }
 section.set > h3 { margin: 0; padding: var(--s3) var(--s5); font-size: var(--site-font-size); letter-spacing: 0.02em;
   border-bottom: 1px solid var(--line); background: var(--panel); }
+section.set > h3 .note { font-weight: normal; color: var(--mute); margin-left: 6px; }
+section.set > h3 .note::before { content: "· "; }
 section.set > div { padding: var(--s4) var(--s5); }
 section.set > div:has(> table:only-child) { padding: 0; overflow-x: auto; }
 section.set.danger { border-color: color-mix(in srgb, var(--bad) 60%, transparent); }

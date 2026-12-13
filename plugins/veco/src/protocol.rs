@@ -108,6 +108,14 @@ pub struct GitRepoSummary {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    pub stars: u64,
+    #[serde(default)]
+    pub mirrors_count: u32,
+    #[serde(default)]
+    pub radicle_published: bool,
+    #[serde(default)]
+    pub radicle_rid: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 

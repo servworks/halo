@@ -214,8 +214,27 @@ async fn cast_overview(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
 ) -> BffResult<Json<CastOverview>> {
-    let _ = state.host.require_signed_in(&headers)?;
-    Ok(Json(state.backend.overview().await?))
+    let is_admin = state.host.identity(&headers).is_admin_for("cast");
+    let mut ov = state.backend.overview().await?;
+    if !is_admin {
+        let private_ids: std::collections::BTreeSet<String> = ov
+            .repos
+            .iter()
+            .filter(|r| r.private)
+            .map(|r| r.id.clone())
+            .collect();
+        let private_names: std::collections::BTreeSet<String> = ov
+            .repos
+            .iter()
+            .filter(|r| r.private)
+            .map(|r| r.full_name.clone())
+            .collect();
+        ov.repos.retain(|r| !r.private);
+        ov.runs.retain(|run| {
+            !private_ids.contains(&run.repo_id) && !private_names.contains(&run.repo)
+        });
+    }
+    Ok(Json(ov))
 }
 
 async fn cast_run_detail(
@@ -223,8 +242,23 @@ async fn cast_run_detail(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> BffResult<Json<RunDetail>> {
-    let _ = state.host.require_signed_in(&headers)?;
-    Ok(Json(state.backend.run_detail(&id).await?))
+    let is_admin = state.host.identity(&headers).is_admin_for("cast");
+    let mut detail = state.backend.run_detail(&id).await?;
+    let ov = state.backend.overview().await.ok();
+    if let Some(ov) = ov
+        && let Some(repo) = ov
+            .repos
+            .iter()
+            .find(|r| r.id == detail.run.repo_id || r.full_name == detail.run.repo)
+    {
+        if detail.run.repo.is_empty() || detail.run.repo == detail.run.repo_id {
+            detail.run.repo = repo.full_name.clone();
+        }
+        if repo.private && !is_admin {
+            let _ = state.host.require_admin(&headers, "cast")?;
+        }
+    }
+    Ok(Json(detail))
 }
 
 async fn cast_trigger_run(
@@ -274,19 +308,17 @@ async fn cast_retry_publication(
 
 async fn cast_job_log(
     State(state): State<Arc<CastRouteState>>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Path(id): Path<String>,
 ) -> BffResult<String> {
-    let _ = state.host.require_signed_in(&headers)?;
     state.backend.job_log(&id).await
 }
 
 async fn cast_job_log_stream(
     State(state): State<Arc<CastRouteState>>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Path(id): Path<String>,
 ) -> BffResult<Response> {
-    let _ = state.host.require_signed_in(&headers)?;
     Ok(state
         .backend
         .stream_log_sse("job", &id)
@@ -296,10 +328,9 @@ async fn cast_job_log_stream(
 
 async fn cast_run_log_stream(
     State(state): State<Arc<CastRouteState>>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Path(id): Path<String>,
 ) -> BffResult<Response> {
-    let _ = state.host.require_signed_in(&headers)?;
     Ok(state
         .backend
         .stream_log_sse("run", &id)
@@ -513,7 +544,7 @@ impl CastBackend {
             self.fetch_readyz(),
         );
 
-        let repos = repos_val
+        let repos: Vec<RepoSummary> = repos_val
             .ok()
             .and_then(|v| {
                 v.as_array()
@@ -525,6 +556,12 @@ impl CastBackend {
             .map(parse_repo_summary)
             .collect();
 
+        let repo_names: BTreeMap<String, String> = repos
+            .iter()
+            .filter(|r| !r.id.is_empty() && !r.full_name.is_empty())
+            .map(|r| (r.id.clone(), r.full_name.clone()))
+            .collect();
+
         let runs = runs_val
             .ok()
             .and_then(|v| {
@@ -534,7 +571,15 @@ impl CastBackend {
             })
             .unwrap_or_default()
             .into_iter()
-            .map(parse_run_summary)
+            .map(|raw| {
+                let mut run = parse_run_summary(raw);
+                if (run.repo.is_empty() || run.repo == run.repo_id)
+                    && let Some(full) = repo_names.get(&run.repo_id)
+                {
+                    run.repo = full.clone();
+                }
+                run
+            })
             .collect();
 
         let ov = CastOverview {

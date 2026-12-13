@@ -15,13 +15,12 @@ pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("gate", "gate", "Identity & passkeys", "user")
         .with_url("https://gate.bresilla.com/ui/apps")
         .with_nav(vec![
-            nav_item("overview", "Overview"),
-            nav_item("persons", "Persons"),
+            nav_item("overview", "Apps"),
+            nav_item("persons", "People"),
             nav_item("groups", "Groups"),
             nav_item("oauth2", "OAuth2"),
             nav_item("tokens", "PQ Tokens"),
             nav_item("policies", "Policies"),
-            nav_item("ssh", "SSH Keys"),
         ])
 }
 

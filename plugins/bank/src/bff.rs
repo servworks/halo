@@ -237,8 +237,16 @@ async fn bank_overview(
     State(state): State<Arc<BankRouteState>>,
     headers: HeaderMap,
 ) -> BffResult<Json<BankOverview>> {
-    let _ = state.host.require_signed_in(&headers)?;
-    Ok(Json(state.backend.overview().await?))
+    let is_admin = state.host.identity(&headers).is_admin_for("bank");
+    let mut ov = state.backend.overview().await?;
+    if !is_admin {
+        ov.caches.retain(|c| c.is_public);
+        let public_names: BTreeSet<&str> = ov.caches.iter().map(|c| c.name.as_str()).collect();
+        ov.pins.retain(|p| public_names.contains(p.cache.as_str()));
+        ov.artifacts
+            .retain(|a| public_names.contains(a.cache.as_str()));
+    }
+    Ok(Json(ov))
 }
 
 #[derive(Deserialize)]
@@ -261,7 +269,18 @@ async fn bank_paths(
     AxumPath(cache): AxumPath<String>,
     Query(q): Query<BankPathsQuery>,
 ) -> BffResult<Json<PathListResult>> {
-    let _ = state.host.require_signed_in(&headers)?;
+    let is_admin = state.host.identity(&headers).is_admin_for("bank");
+    if !is_admin {
+        let ov = state.backend.overview().await?;
+        let is_public = ov
+            .caches
+            .iter()
+            .find(|c| c.name == cache)
+            .is_some_and(|c| c.is_public);
+        if !is_public {
+            let _ = state.host.require_admin(&headers, "bank")?;
+        }
+    }
     Ok(Json(
         state
             .backend

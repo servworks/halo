@@ -104,6 +104,12 @@ fn App() -> Element {
         Vec::new()
     };
 
+    let is_admin = session().as_ref().is_some_and(|s| s.is_admin);
+    let account_tabs: Vec<(String, String)> = registry
+        .get(&app_id)
+        .map(|p| p.account_tabs(is_admin))
+        .unwrap_or_default();
+
     let default_tab = nav_tabs
         .first()
         .map(|(k, _)| k.clone())
@@ -199,6 +205,7 @@ fn App() -> Element {
             icon: header_icon,
             session: session(),
             nav_tabs: nav_tabs,
+            account_tabs: account_tabs,
             active_tab: active_tab(),
             on_tab: move |t: String| active_tab.set(t),
             on_open_palette: move |_| palette.write().open_palette(),

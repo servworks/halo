@@ -269,6 +269,15 @@ pub const ICONS: &[(&str, &str)] = &[
         "refresh",
         r#"<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>"#,
     ),
+    (
+        "shield",
+        r#"<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>"#,
+    ),
+    (
+        "lock",
+        r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
+    ),
+    ("list", r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[

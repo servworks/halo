@@ -12,13 +12,7 @@ pub mod web;
 use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem};
 
 pub fn manifest() -> PluginManifest {
-    let tabs = [
-        ("caches", "Caches"),
-        ("pins", "Pins"),
-        ("tokens", "Tokens"),
-        ("artifacts", "Artifacts & OCI"),
-        ("ssh", "SSH Keys"),
-    ];
+    let tabs = [("caches", "Caches"), ("pins", "Pins")];
     let nav = tabs
         .iter()
         .map(|(id, label)| PluginNavItem {
@@ -29,16 +23,22 @@ pub fn manifest() -> PluginManifest {
             view: ExternalViewKind::Dashboard,
         })
         .collect();
-    let commands = tabs
-        .iter()
-        .map(|(id, label)| PluginCommand {
-            id: format!("tab:{id}"),
-            label: (*label).to_owned(),
-            description: "bank section".to_owned(),
-            icon: "database".to_owned(),
-            target: format!("tab:{id}"),
-        })
-        .collect();
+    let commands = [
+        ("caches", "Caches"),
+        ("pins", "Pins"),
+        ("tokens", "Tokens"),
+        ("artifacts", "Admin & Maintenance"),
+        ("ssh", "SSH Keys"),
+    ]
+    .iter()
+    .map(|(id, label)| PluginCommand {
+        id: format!("tab:{id}"),
+        label: (*label).to_owned(),
+        description: "bank section".to_owned(),
+        icon: "database".to_owned(),
+        target: format!("tab:{id}"),
+    })
+    .collect();
 
     PluginManifest::compiled("bank", "bank", "Nix binary caches", "database")
         .with_url("https://bank.bresilla.com/")

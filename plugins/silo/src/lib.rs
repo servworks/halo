@@ -12,12 +12,7 @@ pub mod web;
 use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem};
 
 pub fn manifest() -> PluginManifest {
-    let tabs = [
-        ("buckets", "Buckets"),
-        ("keys", "Access Keys"),
-        ("cluster", "Cluster"),
-        ("ssh", "SSH Keys"),
-    ];
+    let tabs = [("buckets", "Buckets"), ("cluster", "Cluster")];
     let nav = tabs
         .iter()
         .map(|(id, label)| PluginNavItem {

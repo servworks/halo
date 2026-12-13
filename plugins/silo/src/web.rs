@@ -29,6 +29,17 @@ impl HaloWebPlugin for SiloWebPlugin {
             .collect()
     }
 
+    fn account_tabs(&self, is_admin: bool) -> Vec<(String, String)> {
+        if is_admin {
+            vec![
+                ("keys".to_owned(), "Access Keys".to_owned()),
+                ("ssh".to_owned(), "SSH Keys".to_owned()),
+            ]
+        } else {
+            vec![("ssh".to_owned(), "SSH Keys".to_owned())]
+        }
+    }
+
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
         rsx! {
             SiloView {

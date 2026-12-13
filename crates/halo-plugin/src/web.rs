@@ -187,5 +187,8 @@ pub trait HaloWebPlugin: 'static {
     fn id(&self) -> &'static str;
     fn manifest(&self) -> PluginManifest;
     fn nav_tabs(&self) -> Vec<(String, String)>;
+    fn account_tabs(&self, _is_admin: bool) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element;
 }

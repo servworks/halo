@@ -792,24 +792,56 @@ impl VecoBackend {
             .collect();
         let orgs = arr_from(orgs_res.ok(), "orgs")
             .into_iter()
-            .map(|o| GitOrgSummary {
-                name: s(&o, "name"),
-                full_name: s(&o, "full_name"),
-                description: s(&o, "description"),
-                visibility: s(&o, "visibility"),
-                members: s_arr(o.get("members")),
-                teams: Vec::new(),
+            .map(|o| {
+                let members = o
+                    .get("members")
+                    .and_then(|a| a.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| {
+                                x.as_str().map(str::to_owned).or_else(|| {
+                                    x.get("username")
+                                        .and_then(|u| u.as_str())
+                                        .map(str::to_owned)
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                GitOrgSummary {
+                    name: s(&o, "name"),
+                    full_name: {
+                        let dn = s(&o, "display_name");
+                        if dn.is_empty() {
+                            s(&o, "full_name")
+                        } else {
+                            dn
+                        }
+                    },
+                    description: s(&o, "description"),
+                    visibility: s(&o, "visibility"),
+                    members,
+                    teams: Vec::new(),
+                }
             })
             .collect();
         let users = arr_from(users_res.ok(), "users")
             .into_iter()
             .map(|u| GitUserSummary {
                 username: s(&u, "username"),
-                full_name: s(&u, "full_name"),
+                full_name: {
+                    let dn = s(&u, "display_name");
+                    if dn.is_empty() {
+                        s(&u, "full_name")
+                    } else {
+                        dn
+                    }
+                },
                 email: s(&u, "email"),
                 is_admin: u.get("is_admin").and_then(|b| b.as_bool()).unwrap_or(false),
                 radicle_did: u
                     .get("radicle_did")
+                    .or_else(|| u.get("did"))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
                 created_at: s(&u, "created_at"),
@@ -1052,7 +1084,14 @@ impl VecoBackend {
         Ok(arr_from(Some(val), "issues")
             .into_iter()
             .map(|i| {
-                let body = s(&i, "body");
+                let body = {
+                    let b = s(&i, "body");
+                    if b.is_empty() {
+                        s(&i, "description")
+                    } else {
+                        b
+                    }
+                };
                 GitIssue {
                     number: i.get("number").and_then(|n| n.as_u64()).unwrap_or(0),
                     title: s(&i, "title"),
@@ -1093,7 +1132,14 @@ impl VecoBackend {
             .map(|p| GitPatch {
                 number: p.get("number").and_then(|n| n.as_u64()).unwrap_or(0),
                 title: s(&p, "title"),
-                body: s(&p, "body"),
+                body: {
+                    let b = s(&p, "body");
+                    if b.is_empty() {
+                        s(&p, "description")
+                    } else {
+                        b
+                    }
+                },
                 state: s(&p, "state"),
                 author: s(&p, "author"),
                 head_branch: s(&p, "head_branch"),
@@ -1106,9 +1152,15 @@ impl VecoBackend {
                         arr.iter()
                             .map(|r| PatchReview {
                                 id: s(r, "id"),
-                                author: s(r, "author"),
+                                author: {
+                                    let a = s(r, "author");
+                                    if a.is_empty() { s(r, "reviewer") } else { a }
+                                },
                                 verdict: s(r, "verdict"),
-                                body: s(r, "body"),
+                                body: {
+                                    let b = s(r, "body");
+                                    if b.is_empty() { s(r, "summary") } else { b }
+                                },
                                 created_at: s(r, "created_at"),
                             })
                             .collect()
@@ -1162,7 +1214,10 @@ impl VecoBackend {
             .into_iter()
             .map(|r| {
                 let body = s(&r, "body");
-                let tag = s(&r, "tag_name");
+                let tag = {
+                    let t = s(&r, "tag_name");
+                    if t.is_empty() { s(&r, "tag") } else { t }
+                };
                 GitRelease {
                     id: s(&r, "id"),
                     tag_name: tag.clone(),
@@ -1175,9 +1230,13 @@ impl VecoBackend {
                         .and_then(|b| b.as_bool())
                         .unwrap_or(false),
                     author: s(&r, "author"),
-                    published_at: s(&r, "published_at"),
+                    published_at: {
+                        let p = s(&r, "published_at");
+                        if p.is_empty() { s(&r, "created_at") } else { p }
+                    },
                     assets: r
                         .get("assets")
+                        .or_else(|| r.get("links"))
                         .and_then(|a| a.as_array())
                         .map(|arr| {
                             arr.iter()
@@ -1297,12 +1356,42 @@ impl VecoBackend {
         Ok(arr_from(Some(val), "mirrors")
             .into_iter()
             .map(|m| MirrorLink {
-                url: s(&m, "url"),
-                mode: s(&m, "mode"),
-                status: s(&m, "status"),
-                message: s(&m, "message"),
+                url: {
+                    let u = s(&m, "url");
+                    if u.is_empty() { s(&m, "remote_url") } else { u }
+                },
+                mode: {
+                    let md = s(&m, "mode");
+                    if md.is_empty() {
+                        s(&m, "direction").replace('_', "-")
+                    } else {
+                        md
+                    }
+                },
+                status: {
+                    let st = s(&m, "status");
+                    if st.is_empty() {
+                        let raw = s(&m, "state");
+                        if raw == "synced" {
+                            "ok".to_owned()
+                        } else {
+                            raw
+                        }
+                    } else {
+                        st
+                    }
+                },
+                message: {
+                    let msg = s(&m, "message");
+                    if msg.is_empty() {
+                        s(&m, "last_error")
+                    } else {
+                        msg
+                    }
+                },
                 last_sync: m
                     .get("last_sync")
+                    .or_else(|| m.get("last_sync_at"))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
             })
@@ -1559,52 +1648,140 @@ fn arr_from(val: Option<serde_json::Value>, key: &str) -> Vec<serde_json::Value>
 }
 
 fn parse_repo_summary(v: serde_json::Value) -> GitRepoSummary {
-    let owner = s(&v, "owner");
-    let name = s(&v, "name");
-    let full_name = v
-        .get("full_name")
+    let rec = v.get("repo").unwrap_or(&v);
+    let raw_path = rec
+        .get("path")
+        .or_else(|| rec.get("full_name"))
+        .and_then(|x| x.as_str())
+        .map(|x| x.trim_matches('/'))
+        .filter(|x| !x.is_empty());
+
+    let (owner, name, full_name) = if let Some(p) = raw_path {
+        if let Some((o, n)) = p.rsplit_once('/') {
+            (o.to_owned(), n.to_owned(), p.to_owned())
+        } else {
+            (String::new(), p.to_owned(), p.to_owned())
+        }
+    } else {
+        let o = s(rec, "owner");
+        let n = s(rec, "name");
+        let f = if o.is_empty() {
+            n.clone()
+        } else {
+            format!("{o}/{n}")
+        };
+        (o, n, f)
+    };
+
+    let mut lang_map: BTreeMap<String, u64> = BTreeMap::new();
+    let lang_src = v.get("languages").or_else(|| rec.get("languages"));
+    if let Some(obj) = lang_src.and_then(|l| l.as_object()) {
+        for (k, val) in obj {
+            if let Some(n) = val.as_u64() {
+                lang_map.insert(k.clone(), n);
+            }
+        }
+    } else if let Some(arr) = lang_src.and_then(|l| l.as_array()) {
+        for item in arr {
+            if let (Some(lang), Some(bytes)) = (
+                item.get("language")
+                    .or_else(|| item.get("name"))
+                    .and_then(|x| x.as_str()),
+                item.get("bytes").and_then(|x| x.as_u64()),
+            ) {
+                lang_map.insert(lang.to_owned(), bytes);
+            }
+        }
+    }
+
+    let stars = rec
+        .get("stars")
+        .map(|st| {
+            st.as_u64()
+                .or_else(|| st.as_array().map(|a| a.len() as u64))
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let mirrors_count = rec
+        .get("mirrors")
+        .or_else(|| rec.get("mirror_links"))
+        .and_then(|a| a.as_array())
+        .map(|a| a.len() as u32)
+        .unwrap_or(0);
+    let rad = rec.get("radicle");
+    let radicle_published = rad
+        .and_then(|r| r.get("published"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let radicle_rid = rad
+        .and_then(|r| r.get("rid"))
+        .or_else(|| rec.get("rid"))
         .and_then(|x| x.as_str())
         .filter(|x| !x.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{owner}/{name}"));
-    let lang_map: BTreeMap<String, u64> = v
-        .get("languages")
-        .and_then(|l| l.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, val)| val.as_u64().map(|n| (k.clone(), n)))
-                .collect()
-        })
-        .unwrap_or_default();
+        .map(str::to_owned);
+
     GitRepoSummary {
         owner,
         name,
         full_name,
-        description: s(&v, "description"),
-        default_branch: v
+        description: s(rec, "description"),
+        default_branch: rec
             .get("default_branch")
             .and_then(|x| x.as_str())
             .filter(|x| !x.is_empty())
             .unwrap_or("main")
             .to_owned(),
-        private: v.get("private").and_then(|b| b.as_bool()).unwrap_or(false),
-        archived: v.get("archived").and_then(|b| b.as_bool()).unwrap_or(false),
-        topics: s_arr(v.get("topics")),
+        private: rec
+            .get("private")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        archived: rec
+            .get("archived")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        topics: s_arr(rec.get("topics")),
         languages: compute_language_shares(&lang_map),
-        branches: s_arr(v.get("branches")),
-        tags: s_arr(v.get("tags")),
-        updated_at: s(&v, "updated_at"),
+        branches: s_arr(rec.get("branches")),
+        tags: s_arr(rec.get("tags")),
+        stars,
+        mirrors_count,
+        radicle_published,
+        radicle_rid,
+        updated_at: s(rec, "updated_at"),
     }
 }
 
 fn parse_commit(v: serde_json::Value) -> GitCommitItem {
-    let sha = s(&v, "sha");
+    let sha = {
+        let a = s(&v, "sha");
+        if a.is_empty() { s(&v, "oid") } else { a }
+    };
+    let message = {
+        let m = s(&v, "subject");
+        if m.is_empty() { s(&v, "message") } else { m }
+    };
+    let author = {
+        let a = s(&v, "author");
+        if a.is_empty() {
+            s(&v, "author_name")
+        } else {
+            a
+        }
+    };
+    let date = {
+        let d = s(&v, "date");
+        if d.is_empty() {
+            s(&v, "authored_at")
+        } else {
+            d
+        }
+    };
     GitCommitItem {
         short_sha: sha.chars().take(8).collect(),
         sha,
-        message: s(&v, "message"),
-        author: s(&v, "author"),
-        date: s(&v, "date"),
+        message,
+        author,
+        date,
         verified: v.get("verified").and_then(|b| b.as_bool()).unwrap_or(false),
         files_changed: v.get("files_changed").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         additions: v.get("additions").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
