@@ -21,8 +21,8 @@ pub struct StaticAssets {
 }
 
 impl StaticAssets {
-    pub fn load(dist_dir: Option<PathBuf>) -> Self {
-        let css_body = tokens::generate_full_css();
+    pub fn load(dist_dir: Option<PathBuf>, app_id: &str) -> Self {
+        let css_body = tokens::generate_css_for_app(app_id);
         let css_etag = format!(
             "\"{}\"",
             &hex::encode(Sha256::digest(css_body.as_bytes()))[..16]
@@ -36,7 +36,7 @@ impl StaticAssets {
         }
     }
 
-    /// Minimal SPA bootstrap shell mounting `halo-web` (or future `halo-morf`) for the active app.
+    /// Minimal SPA bootstrap shell mounting `halo-web` with pre-paint accent/theme initialization.
     pub fn spa_shell(&self, app_id: &str, title: &str) -> String {
         let script_tag = if self.js_entry.is_some() {
             r#"<script type="module" src="/assets/boot.js"></script>"#
@@ -50,7 +50,9 @@ impl StaticAssets {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="halo-app" content="{app}">
-<title>{title} · servworks</title>
+<title>{title}</title>
+<link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
+<script src="/assets/init.js"></script>
 <link rel="stylesheet" href="/assets/halo.css">
 </head>
 <body>
@@ -119,6 +121,23 @@ pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMa
     (StatusCode::OK, headers, state.assets.css_body.clone()).into_response()
 }
 
+const INIT_JS: &str = r#"(function(){
+  var COOKIE="bresilla_hue", KEY="accent-hue";
+  var host=location.hostname||"";
+  var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
+  function valid(v){if(!v)return null;var n=Number(v);return Number.isInteger(n)&&n>=0&&n<360?String(n):null;}
+  function readCookie(){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===COOKIE)return valid(decodeURIComponent(p[i].slice(idx+1)));}}catch(_){}return null;}
+  function readStorage(){try{return valid(localStorage.getItem(KEY));}catch(_){return null;}}
+  function save(h){try{localStorage.setItem(KEY,h);}catch(_){}try{var a=COOKIE+"="+encodeURIComponent(h)+"; Path=/; SameSite=Lax";if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
+  var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
+  var reload=nav&&nav.type==="reload";
+  var hue=reload?null:(shared?(readCookie()||readStorage()):(readStorage()||readCookie()));
+  if(hue===null)hue=String(Math.floor(Math.random()*360));
+  document.documentElement.style.setProperty("--accent","hsl("+hue+" 65% 50%)");
+  save(hue);
+})();
+"#;
+
 pub async fn serve_asset(
     State(state): State<Arc<AppState>>,
     req_headers: HeaderMap,
@@ -126,6 +145,32 @@ pub async fn serve_asset(
 ) -> Response {
     if rel == "halo.css" {
         return serve_css(State(state), req_headers).await;
+    }
+    if rel == "init.js" {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/javascript; charset=utf-8"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=3600"),
+        );
+        apply_security_headers(&mut headers);
+        return (StatusCode::OK, headers, INIT_JS).into_response();
+    }
+    if rel == "logo.svg" {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400"),
+        );
+        apply_security_headers(&mut headers);
+        return (StatusCode::OK, headers, tokens::BRESILLA_LOGO_SVG).into_response();
     }
     if rel == "boot.js" {
         let Some(js) = &state.assets.js_entry else {

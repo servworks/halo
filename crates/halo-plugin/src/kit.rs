@@ -4,7 +4,8 @@ use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{HaloTransportExt, PaletteState, UiPrefs, format::bar_state};
 use halo_protocol::{
-    CreateSshKeyReq, Flash, FlashKind, SessionInfo, SshKeyItem, StatusTone, tokens::icon_path,
+    CreateSshKeyReq, Flash, FlashKind, SessionInfo, SshKeyItem, StatusTone,
+    tokens::{BRESILLA_LOGO_SVG, icon_path},
 };
 
 #[component]
@@ -17,10 +18,103 @@ pub fn Icon(name: String, #[props(default = 16)] size: u16) -> Element {
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.8",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             dangerous_inner_html: "{inner}"
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BandTab {
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    pub count: Option<String>,
+    pub tone: StatusTone,
+    pub active: bool,
+}
+
+#[component]
+pub fn PageBand(
+    title: String,
+    icon: String,
+    #[props(default)] crumbs: Vec<(String, String)>,
+    #[props(default)] small: Option<String>,
+    #[props(default)] summary: Option<Element>,
+    #[props(default)] tabs: Vec<BandTab>,
+    #[props(default)] on_crumb: Option<EventHandler<String>>,
+    #[props(default)] on_tab: Option<EventHandler<String>>,
+) -> Element {
+    rsx! {
+        div { class: "band",
+            div { class: "head",
+                div { class: "title",
+                    if !icon.is_empty() {
+                        Icon { name: icon, size: 20 }
+                    }
+                    for (target, label) in crumbs {
+                        {
+                            let tgt = target.clone();
+                            rsx! {
+                                if let Some(handler) = on_crumb {
+                                    a {
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            handler.call(tgt.clone());
+                                        },
+                                        "{label}"
+                                    }
+                                } else {
+                                    a { href: "{target}", "{label}" }
+                                }
+                                span { class: "sep", aria_hidden: "true", "/" }
+                            }
+                        }
+                    }
+                    strong { "{title}" }
+                    if let Some(sm) = small {
+                        small { "{sm}" }
+                    }
+                }
+                div { class: "summary",
+                    if let Some(s) = summary {
+                        {s}
+                    }
+                }
+            }
+            if !tabs.is_empty() {
+                nav { class: "tabs", aria_label: "Page tabs",
+                    for t in tabs {
+                        {
+                            let tid = t.id.clone();
+                            let cls = if t.active { "on" } else { "" };
+                            let count_cls = format!("count {}", t.tone.css_class());
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "{cls}",
+                                    aria_current: if t.active { "page" } else { "" },
+                                    onclick: move |_| {
+                                        if let Some(handler) = on_tab {
+                                            handler.call(tid.clone());
+                                        }
+                                    },
+                                    if !t.icon.is_empty() {
+                                        Icon { name: t.icon, size: 16 }
+                                    }
+                                    span { class: "label", "{t.label}" }
+                                    if let Some(cnt) = t.count {
+                                        span { class: "{count_cls}", "{cnt}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -130,16 +224,16 @@ pub fn ConfirmButton(
 #[component]
 pub fn Header(
     title: String,
-    icon: String,
+    #[allow(unused_variables)] icon: String,
     session: Option<SessionInfo>,
     nav_tabs: Vec<(String, String)>,
     active_tab: String,
     on_tab: EventHandler<String>,
     on_open_palette: EventHandler<()>,
-    prefs: Signal<UiPrefs>,
-    on_prefs_change: EventHandler<UiPrefs>,
+    #[allow(unused_variables)] prefs: Signal<UiPrefs>,
+    #[allow(unused_variables)] on_prefs_change: EventHandler<UiPrefs>,
 ) -> Element {
-    let mut show_theme = use_signal(|| false);
+    let mut mobile_open = use_signal(|| false);
     let user_label = session
         .as_ref()
         .and_then(|s| s.identity.user.clone())
@@ -147,30 +241,50 @@ pub fn Header(
     let sign_out_url = session
         .as_ref()
         .map(|s| s.sign_out_url.clone())
-        .unwrap_or_else(|| "/oauth2/sign_out".to_owned());
+        .unwrap_or_else(|| {
+            "/oauth2/sign_out?rd=https%3A%2F%2Fgate.bresilla.com%2Fui%2Flogout".to_owned()
+        });
     let login_url = session
         .as_ref()
         .map(|s| s.login_url.clone())
         .unwrap_or_else(|| "/oauth2/start?rd=/".to_owned());
+    let first_tab = nav_tabs
+        .first()
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| "overview".to_owned());
 
     rsx! {
-        header { class: "halo-header",
+        header {
             button {
-                class: "ghost small",
+                r#type: "button",
+                class: "site-logo site-switch-btn",
+                aria_label: "Switch service",
                 title: "Switch service (Ctrl+K)",
                 onclick: move |_| on_open_palette.call(()),
-                Icon { name: icon, size: 18 }
+                dangerous_inner_html: "{BRESILLA_LOGO_SVG}"
             }
-            a { class: "brand", href: "/", "{title}" }
-            nav {
+            a {
+                href: "/",
+                onclick: move |e| {
+                    e.prevent_default();
+                    on_tab.call(first_tab.clone());
+                },
+                "{title}"
+            }
+            nav { id: "site-sections", aria_label: "Main navigation",
                 for (key, label) in nav_tabs {
                     {
                         let k = key.clone();
-                        let cls = if active_tab == key { "nav-link on" } else { "nav-link" };
+                        let cls = if active_tab == key { "on" } else { "" };
                         rsx! {
                             button {
+                                r#type: "button",
                                 class: "{cls}",
-                                onclick: move |_| on_tab.call(k.clone()),
+                                aria_current: if active_tab == key { "location" } else { "" },
+                                onclick: move |_| {
+                                    mobile_open.set(false);
+                                    on_tab.call(k.clone());
+                                },
                                 "{label}"
                             }
                         }
@@ -178,76 +292,28 @@ pub fn Header(
                 }
             }
             div { class: "who",
-                button {
-                    class: "item",
-                    onclick: move |_| on_open_palette.call(()),
-                    Icon { name: "search".to_owned(), size: 14 }
-                    "Ctrl+K"
-                }
-                button {
-                    class: "item",
-                    onclick: move |_| show_theme.set(!show_theme()),
-                    "Theme"
-                }
                 if !user_label.is_empty() {
-                    span { class: "mute", "{user_label}" }
-                    a { class: "item", href: "{sign_out_url}", "Sign out" }
+                    details { class: "site-account",
+                        summary { aria_label: "{user_label} account",
+                            Icon { name: "user".to_owned(), size: 18 }
+                        }
+                        div {
+                            span { class: "mute", "{user_label}" }
+                            a { class: "item", href: "{sign_out_url}", "Sign out" }
+                        }
+                    }
                 } else {
                     a { class: "item", href: "{login_url}", "Sign in" }
                 }
             }
-        }
-        if show_theme() {
-            div { class: "card", style: "max-width: 520px; margin: 12px auto;",
-                div { class: "tb",
-                    b { "Appearance" }
-                    div { class: "spacer" }
-                    button { class: "ghost small", onclick: move |_| show_theme.set(false), "Close" }
-                }
-                div { class: "row",
-                    button {
-                        class: "ghost small",
-                        onclick: move |_| {
-                            let mut next = prefs();
-                            next.theme = next.theme.cycle();
-                            on_prefs_change.call(next);
-                        },
-                        "Mode: {prefs().theme.as_str()}"
-                    }
-                    label { class: "mute", "Hue ({prefs().accent_hue}°)" }
-                    input {
-                        r#type: "range",
-                        min: "0",
-                        max: "359",
-                        value: "{prefs().accent_hue}",
-                        oninput: move |e| {
-                            if let Ok(h) = e.value().parse::<u16>() {
-                                let mut next = prefs();
-                                next.set_hue(h);
-                                on_prefs_change.call(next);
-                            }
-                        }
-                    }
-                    button {
-                        class: "ghost small",
-                        onclick: move |_| {
-                            let mut next = prefs();
-                            next.zoom_out();
-                            on_prefs_change.call(next);
-                        },
-                        "-"
-                    }
-                    span { class: "mute", "{prefs().zoom_pct}%" }
-                    button {
-                        class: "ghost small",
-                        onclick: move |_| {
-                            let mut next = prefs();
-                            next.zoom_in();
-                            on_prefs_change.call(next);
-                        },
-                        "+"
-                    }
-                }
+            button {
+                r#type: "button",
+                class: "site-nav-toggle",
+                aria_label: "Main navigation",
+                aria_controls: "site-sections",
+                aria_expanded: if mobile_open() { "true" } else { "false" },
+                onclick: move |_| mobile_open.set(!mobile_open()),
+                "☰"
             }
         }
     }
@@ -268,6 +334,7 @@ pub fn CommandPalette(
     rsx! {
         div {
             class: "site-palette-backdrop",
+            "open": "true",
             onclick: move |_| on_close.call(()),
             div {
                 class: "site-palette",
@@ -276,7 +343,8 @@ pub fn CommandPalette(
                     Icon { name: "search".to_owned(), size: 16 }
                     input {
                         class: "site-palette-input",
-                        placeholder: "Jump to service, plugin, or tab...",
+                        r#type: "search",
+                        placeholder: "Search…",
                         autofocus: true,
                         value: "{state.query}",
                         oninput: move |e| {
@@ -301,12 +369,13 @@ pub fn CommandPalette(
                             }
                         }
                     }
-                    button { class: "ghost small", onclick: move |_| on_close.call(()), "Esc" }
+                    span { class: "site-palette-kbd", "Esc" }
                 }
-                div { class: "site-palette-list",
+                div { class: "site-palette-list", role: "listbox", aria_label: "Services",
                     if filtered.is_empty() {
-                        div { class: "empty", "No matching services or routes" }
+                        div { class: "site-palette-empty", "No matching services" }
                     } else {
+                        div { class: "site-palette-group", "Overlay · NetBird" }
                         for (idx, item) in filtered.into_iter().enumerate() {
                             {
                                 let cls = if idx == selected { "site-palette-item active" } else { "site-palette-item" };
@@ -315,26 +384,38 @@ pub fn CommandPalette(
                                     let tab_name = target.trim_start_matches("tab:").to_owned();
                                     rsx! {
                                         button {
+                                            r#type: "button",
                                             class: "{cls}",
                                             onclick: move |_| {
                                                 on_navigate_tab.call(tab_name.clone());
                                                 on_close.call(());
                                             },
                                             Icon { name: item.icon.clone(), size: 16 }
-                                            span { "{item.label}" }
-                                            span { class: "mute", "{item.description}" }
+                                            span { class: "site-palette-name", "{item.label}" }
+                                            span { class: "site-palette-desc", "{item.description}" }
                                         }
                                     }
                                 } else {
+                                    let host = target
+                                        .trim_start_matches("https://")
+                                        .trim_start_matches("http://")
+                                        .split('/')
+                                        .next()
+                                        .unwrap_or("");
                                     rsx! {
                                         a {
                                             class: "{cls}",
                                             href: "{target}",
+                                            aria_current: if item.is_current { "page" } else { "" },
                                             Icon { name: item.icon.clone(), size: 16 }
-                                            span { "{item.label}" }
-                                            span { class: "mute", "{item.description}" }
-                                            if item.is_current {
-                                                span { class: "site-palette-meta", "here" }
+                                            span { class: "site-palette-name", "{item.label}" }
+                                            span { class: "site-palette-desc", "{item.description}" }
+                                            span { class: "site-palette-meta",
+                                                if item.is_current {
+                                                    span { class: "site-palette-here", "here" }
+                                                } else {
+                                                    "{host}"
+                                                }
                                             }
                                         }
                                     }

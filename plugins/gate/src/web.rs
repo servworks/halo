@@ -6,7 +6,7 @@ use crate::protocol::{
 use crate::state::{GateStore, LoadState};
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, SshKeysPanel, StatGrid},
+    kit::{Badge, ConfirmButton, Icon, SshKeysPanel, StatusDot},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone};
@@ -42,6 +42,24 @@ impl HaloWebPlugin for GateWebPlugin {
     }
 }
 
+fn cred_badge(cred: &str) -> (&'static str, StatusTone) {
+    match cred {
+        "attested_passkey" => ("Attested Passkey", StatusTone::Ok),
+        "passkey" => ("Passkey", StatusTone::Ok),
+        "mfa" => ("MFA", StatusTone::Warn),
+        "password" => ("Password", StatusTone::Warn),
+        _ => ("Unenrolled", StatusTone::Fail),
+    }
+}
+
+fn host_of(url: &str) -> &str {
+    url.trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or(url)
+}
+
 #[component]
 pub fn GateView(
     transport: BrowserTransport,
@@ -50,6 +68,14 @@ pub fn GateView(
 ) -> Element {
     let mut store = use_signal(GateStore::default);
     let mut loaded = use_signal(|| false);
+    let mut person_q = use_signal(String::new);
+    let mut group_cat = use_signal(|| "all".to_owned());
+    let mut group_q = use_signal(String::new);
+    let mut show_person_drawer = use_signal(|| false);
+    let mut show_group_drawer = use_signal(|| false);
+    let mut show_token_drawer = use_signal(|| false);
+    let mut show_policy_drawer = use_signal(|| false);
+    let mut show_redir_drawer = use_signal(|| false);
     let mut p_name = use_signal(String::new);
     let mut p_display = use_signal(String::new);
     let mut p_mail = use_signal(String::new);
@@ -78,42 +104,162 @@ pub fn GateView(
 
     let current = store.read().clone();
 
-    rsx! {
-        div { class: "pagehead",
-            div {
-                h1 { "gate" }
-                div { class: "summary", "Identity authority · PQ ML-DSA-65 JWKS · Tokens, revocations & group claim policies" }
+    if active_tab == "ssh" {
+        return rsx! {
+            div { class: "id-head",
+                div { class: "id-title",
+                    Icon { name: "key".to_owned(), size: 20 }
+                    span { "SSH Keys" }
+                }
             }
-        }
-
-        if active_tab == "ssh" {
             SshKeysPanel { transport: transport.clone(), on_flash }
-        } else {
-            match &current.snapshot {
-                LoadState::Idle | LoadState::Loading => rsx! { div { class: "card", "Loading gate directory & PQ authority..." } },
-                LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
-                LoadState::Ready(snap) => rsx! {
-                    StatGrid {
-                        items: vec![
-                            ("Readyz".into(), snap.readyz.status.clone()),
-                            ("JWKS KIDs".into(), snap.jwks_keys.len().to_string()),
-                            ("Persons".into(), snap.persons.len().to_string()),
-                            ("Tokens".into(), snap.tokens.len().to_string()),
-                            ("Revocations".into(), snap.revocations.len().to_string()),
-                            ("Policies".into(), snap.policies.len().to_string()),
-                        ]
-                    }
+        };
+    }
 
+    rsx! {
+        match &current.snapshot {
+            LoadState::Idle | LoadState::Loading => rsx! {
+                div { class: "id-box", div { class: "id-empty", "Loading gate directory & PQ authority…" } }
+            },
+            LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
+            LoadState::Ready(snap) => {
+                let passkey_people = snap
+                    .persons
+                    .iter()
+                    .filter(|p| p.credential_type == "passkey" || p.credential_type == "attested_passkey")
+                    .count();
+                let policy_groups = snap.groups.iter().filter(|g| g.account_policy_enabled).count();
+
+                rsx! {
                     if active_tab == "overview" {
-                        section { class: "set",
-                            h3 { "Active ML-DSA-65 PQ JWKS Keys" }
-                            div { class: "body scroll",
-                                table {
+                        if let Some(me) = snap.persons.first() {
+                            {
+                                let initial = me
+                                    .display_name
+                                    .chars()
+                                    .next()
+                                    .or_else(|| me.name.chars().next())
+                                    .unwrap_or('U')
+                                    .to_uppercase()
+                                    .to_string();
+                                let (clabel, ctone) = cred_badge(&me.credential_type);
+                                rsx! {
+                                    div { class: "id-self-card",
+                                        div { class: "id-self-main",
+                                            span { class: "id-avatar", "{initial}" }
+                                            div { class: "id-self-meta",
+                                                div { class: "id-self-name",
+                                                    span { "{me.display_name}" }
+                                                    Badge { label: clabel, tone: ctone }
+                                                    Badge { label: "gate_admin", tone: StatusTone::None }
+                                                }
+                                                div { class: "id-self-sub",
+                                                    span { class: "id-mono", "{me.spn}" }
+                                                    if let Some(m) = me.mail.first() {
+                                                        span { "· {m}" }
+                                                    }
+                                                    span { "· {me.passkey_count} passkeys" }
+                                                    span { "· {me.sessions.len()} active sessions" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "id-actions",
+                                            if !snap.domain.public_origin.is_empty() {
+                                                a {
+                                                    class: "id-btn",
+                                                    href: "{snap.domain.public_origin.trim_end_matches('/')}/ui/profile",
+                                                    target: "_blank",
+                                                    rel: "noreferrer noopener",
+                                                    Icon { name: "key".to_owned(), size: 14 }
+                                                    span { "Manage passkeys" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "id-kpis",
+                            div { class: "id-kpi",
+                                span { class: "id-kpi-label", "People" }
+                                span { class: "id-kpi-val", "{snap.persons.len()}" }
+                                span { class: "id-kpi-sub", "{passkey_people} with passkeys" }
+                            }
+                            div { class: "id-kpi",
+                                span { class: "id-kpi-label", "Groups" }
+                                span { class: "id-kpi-val", "{snap.groups.len()}" }
+                                span { class: "id-kpi-sub", "{policy_groups} policy groups" }
+                            }
+                            div { class: "id-kpi",
+                                span { class: "id-kpi-label", "OAuth2 Apps" }
+                                span { class: "id-kpi-val", "{snap.oauth2_clients.len()}" }
+                                span { class: "id-kpi-sub", "{snap.domain.domain}" }
+                            }
+                            div { class: "id-kpi",
+                                span { class: "id-kpi-label", "PQ Keys & Tokens" }
+                                span { class: "id-kpi-val", "{snap.jwks_keys.len()} / {snap.tokens.len()}" }
+                                span { class: "id-kpi-sub", "{snap.revocations.len()} revocations · {snap.policies.len()} policies" }
+                            }
+                        }
+
+                        div { class: "id-head",
+                            div { class: "id-title",
+                                Icon { name: "overview".to_owned(), size: 20 }
+                                span { "Applications" }
+                            }
+                        }
+
+                        if snap.oauth2_clients.is_empty() {
+                            div { class: "id-box", div { class: "id-empty", "No OAuth2 applications registered yet." } }
+                        } else {
+                            div { class: "id-app-grid",
+                                for cl in &snap.oauth2_clients {
+                                    {
+                                        let abbr: String = cl.display_name.chars().take(2).collect();
+                                        let landing = if cl.origin_landing.is_empty() { &cl.origin_url } else { &cl.origin_landing };
+                                        rsx! {
+                                            a {
+                                                class: "id-app-card",
+                                                href: "{landing}",
+                                                target: "_blank",
+                                                rel: "noreferrer noopener",
+                                                div { class: "id-app-top",
+                                                    span { class: "id-app-name",
+                                                        span { class: "id-app-ico", "{abbr}" }
+                                                        span { "{cl.display_name}" }
+                                                    }
+                                                    Badge { label: "client", tone: StatusTone::Ok }
+                                                }
+                                                div { class: "id-app-host", "{host_of(landing)}" }
+                                                div { class: "id-app-foot",
+                                                    span { if cl.pkce_enabled { "PKCE" } else { "OIDC" } }
+                                                    Icon { name: "globe".to_owned(), size: 14 }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "id-box",
+                            div { class: "id-box-head",
+                                span {
+                                    Icon { name: "shield".to_owned(), size: 15 }
+                                    "Active ML-DSA-65 PQ JWKS Keys ({snap.jwks_keys.len()})"
+                                }
+                                span { class: "id-mono mute", "{snap.readyz.status}" }
+                            }
+                            if snap.jwks_keys.is_empty() {
+                                div { class: "id-empty", "No JWKS keys published." }
+                            } else {
+                                table { class: "id-table",
                                     thead { tr { th { "KID" } th { "Alg" } th { "Status" } } }
                                     tbody {
                                         for k in &snap.jwks_keys {
                                             tr {
-                                                td { code { "{k.kid}" } }
+                                                td { class: "id-mono", "{k.kid}" }
                                                 td { "{k.alg}" }
                                                 td { Badge { label: if k.active { "signing" } else { "verify-only" }, tone: StatusTone::Ok } }
                                             }
@@ -125,48 +271,134 @@ pub fn GateView(
                     }
 
                     if active_tab == "persons" {
-                        section { class: "set",
-                            h3 { "Create Person" }
-                            div { class: "body",
-                                div { class: "tb",
-                                    input { placeholder: "username", value: "{p_name}", oninput: move |e| p_name.set(e.value()) }
-                                    input { placeholder: "Display Name", value: "{p_display}", oninput: move |e| p_display.set(e.value()) }
-                                    input { placeholder: "mail@example.com", value: "{p_mail}", oninput: move |e| p_mail.set(e.value()) }
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let mail = Some(p_mail()).filter(|s| !s.trim().is_empty());
-                                                    let req = CreatePersonReq { name: p_name(), display_name: p_display(), mail };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.create_person(&client, req).await {
-                                                            Ok(res) => {
-                                                                p_name.set(String::new());
-                                                                p_display.set(String::new());
-                                                                on_flash.call(Flash::success(res.message));
-                                                            }
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                        {
+                            let q = person_q().trim().to_lowercase();
+                            let shown: Vec<_> = snap
+                                .persons
+                                .iter()
+                                .filter(|p| {
+                                    q.is_empty()
+                                        || format!("{} {} {} {}", p.name, p.display_name, p.mail.join(" "), p.groups.join(" "))
+                                            .to_lowercase()
+                                            .contains(&q)
+                                })
+                                .collect();
+                            rsx! {
+                                div { class: "id-head",
+                                    div { class: "id-title",
+                                        Icon { name: "user".to_owned(), size: 20 }
+                                        span { "People ({snap.persons.len()})" }
+                                    }
+                                    div { class: "id-actions",
+                                        button {
+                                            r#type: "button",
+                                            class: "id-btn primary",
+                                            onclick: move |_| show_person_drawer.set(!show_person_drawer()),
+                                            Icon { name: "plus".to_owned(), size: 14 }
+                                            span { "New person" }
+                                        }
+                                    }
+                                }
+                                if show_person_drawer() {
+                                    div { class: "id-drawer",
+                                        div { class: "id-drawer-head",
+                                            span { "Create person account" }
+                                            button { r#type: "button", class: "id-btn ghost", onclick: move |_| show_person_drawer.set(false), "×" }
+                                        }
+                                        div { class: "id-form",
+                                            div { class: "id-form-grid",
+                                                div { class: "id-field",
+                                                    label { "Account ID (username)" }
+                                                    input { placeholder: "alice", value: "{p_name}", oninput: move |e| p_name.set(e.value()) }
+                                                }
+                                                div { class: "id-field",
+                                                    label { "Display name" }
+                                                    input { placeholder: "Alice Example", value: "{p_display}", oninput: move |e| p_display.set(e.value()) }
+                                                }
+                                                div { class: "id-field span2",
+                                                    label { "Email (optional)" }
+                                                    input { placeholder: "alice@bresilla.com", value: "{p_mail}", oninput: move |e| p_mail.set(e.value()) }
+                                                }
+                                            }
+                                            div { class: "id-actions",
+                                                {
+                                                    let c = transport.clone();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "id-btn primary",
+                                                            onclick: move |_| {
+                                                                let client = c.clone();
+                                                                let mail = Some(p_mail()).filter(|s| !s.trim().is_empty());
+                                                                let req = CreatePersonReq { name: p_name(), display_name: p_display(), mail };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.create_person(&client, req).await {
+                                                                        Ok(res) => {
+                                                                            p_name.set(String::new());
+                                                                            p_display.set(String::new());
+                                                                            p_mail.set(String::new());
+                                                                            show_person_drawer.set(false);
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            },
+                                                            "Create person"
                                                         }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Create Person"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                table {
-                                    thead { tr { th { "Name" } th { "Display Name" } th { "Mail" } th { "Groups" } } }
-                                    tbody {
-                                        for person in &snap.persons {
-                                            tr {
-                                                td { b { "{person.name}" } }
-                                                td { "{person.display_name}" }
-                                                td { "{person.mail.join(\", \")}" }
-                                                td { class: "mute", "{person.groups.len()}" }
+                                div { class: "id-search",
+                                    input {
+                                        placeholder: "Filter people by username, email, or group…",
+                                        value: "{person_q}",
+                                        oninput: move |e| person_q.set(e.value()),
+                                    }
+                                    button { r#type: "button", aria_label: "Search", Icon { name: "search".to_owned(), size: 15 } }
+                                }
+                                div { class: "id-box",
+                                    if shown.is_empty() {
+                                        div { class: "id-empty", "No matching people." }
+                                    } else {
+                                        for person in shown {
+                                            {
+                                                let init = person
+                                                    .display_name
+                                                    .chars()
+                                                    .next()
+                                                    .or_else(|| person.name.chars().next())
+                                                    .unwrap_or('?')
+                                                    .to_uppercase()
+                                                    .to_string();
+                                                let (clabel, ctone) = cred_badge(&person.credential_type);
+                                                let sub_mail = person.mail.first().map(|s| s.as_str()).unwrap_or(&person.spn);
+                                                rsx! {
+                                                    div { class: "id-row",
+                                                        div { class: "id-row-main",
+                                                            span { class: "id-avatar sm", "{init}" }
+                                                            div { class: "id-row-info",
+                                                                div { class: "id-row-title",
+                                                                    b { "{person.display_name}" }
+                                                                    span { class: "id-mono mute", "@{person.name}" }
+                                                                    Badge { label: clabel, tone: ctone }
+                                                                    if person.locked { Badge { label: "Locked", tone: StatusTone::Fail } }
+                                                                }
+                                                                div { class: "id-row-sub",
+                                                                    span { "{sub_mail}" }
+                                                                    span { "· {person.groups.len()} groups" }
+                                                                    span { "· {person.ssh_keys.len()} SSH keys" }
+                                                                    span { "· {person.sessions.len()} sessions" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -176,44 +408,141 @@ pub fn GateView(
                     }
 
                     if active_tab == "groups" {
-                        section { class: "set",
-                            h3 { "Groups ({snap.groups.len()})" }
-                            div { class: "body",
-                                div { class: "tb",
-                                    input { placeholder: "group_name", value: "{g_name}", oninput: move |e| g_name.set(e.value()) }
-                                    input { placeholder: "Description", value: "{g_desc}", oninput: move |e| g_desc.set(e.value()) }
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let req = CreateGroupReq { name: g_name(), description: g_desc() };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.create_group(&client, req).await {
-                                                            Ok(res) => {
-                                                                g_name.set(String::new());
-                                                                on_flash.call(Flash::success(res.message));
-                                                            }
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Create Group"
+                        {
+                            let cat = group_cat();
+                            let q = group_q().trim().to_lowercase();
+                            let c_all = snap.groups.len();
+                            let c_site = snap.groups.iter().filter(|g| GateStore::group_category(&g.name) == "site").count();
+                            let c_sys = snap.groups.iter().filter(|g| GateStore::group_category(&g.name) == "system").count();
+                            let c_cust = snap.groups.iter().filter(|g| GateStore::group_category(&g.name) == "custom").count();
+                            let shown: Vec<_> = snap
+                                .groups
+                                .iter()
+                                .filter(|g| {
+                                    (cat == "all" || GateStore::group_category(&g.name) == cat)
+                                        && (q.is_empty()
+                                            || format!("{} {} {}", g.name, g.description, g.members.join(" "))
+                                                .to_lowercase()
+                                                .contains(&q))
+                                })
+                                .collect();
+                            rsx! {
+                                div { class: "id-grid",
+                                    aside { class: "id-side-nav", aria_label: "Group categories",
+                                        div { class: "id-side-head", "Categories" }
+                                        for (key, label, cnt) in [("all", "All groups", c_all), ("site", "Site access", c_site), ("system", "System policies", c_sys), ("custom", "Custom", c_cust)] {
+                                            {
+                                                let k = key.to_owned();
+                                                let cls = if cat == key { "id-side-link on" } else { "id-side-link" };
+                                                rsx! {
+                                                    a {
+                                                        class: "{cls}",
+                                                        href: "#",
+                                                        onclick: move |e| {
+                                                            e.prevent_default();
+                                                            group_cat.set(k.clone());
+                                                        },
+                                                        span { "{label}" }
+                                                        span { class: "id-cnt", "{cnt}" }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                table {
-                                    thead { tr { th { "Name" } th { "Category" } th { "Members" } } }
-                                    tbody {
-                                        for g in current.filtered_groups() {
-                                            tr {
-                                                td { b { "{g.name}" } }
-                                                td { Badge { label: GateStore::group_category(&g.name), tone: StatusTone::None } }
-                                                td { class: "num", "{g.members.len()}" }
+                                    div {
+                                        div { class: "id-head",
+                                            div { class: "id-title",
+                                                Icon { name: "user".to_owned(), size: 20 }
+                                                span { "Groups & Policies" }
+                                            }
+                                            div { class: "id-actions",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "id-btn primary",
+                                                    onclick: move |_| show_group_drawer.set(!show_group_drawer()),
+                                                    Icon { name: "plus".to_owned(), size: 14 }
+                                                    span { "New group" }
+                                                }
+                                            }
+                                        }
+                                        if show_group_drawer() {
+                                            div { class: "id-drawer",
+                                                div { class: "id-drawer-head",
+                                                    span { "Create group" }
+                                                    button { r#type: "button", class: "id-btn ghost", onclick: move |_| show_group_drawer.set(false), "×" }
+                                                }
+                                                div { class: "id-form",
+                                                    div { class: "id-form-grid",
+                                                        div { class: "id-field",
+                                                            label { "Group slug" }
+                                                            input { placeholder: "labs_users", value: "{g_name}", oninput: move |e| g_name.set(e.value()) }
+                                                        }
+                                                        div { class: "id-field",
+                                                            label { "Description" }
+                                                            input { placeholder: "Access to experimental services", value: "{g_desc}", oninput: move |e| g_desc.set(e.value()) }
+                                                        }
+                                                    }
+                                                    div { class: "id-actions",
+                                                        {
+                                                            let c = transport.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "id-btn primary",
+                                                                    onclick: move |_| {
+                                                                        let client = c.clone();
+                                                                        let req = CreateGroupReq { name: g_name(), description: g_desc() };
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.create_group(&client, req).await {
+                                                                                Ok(res) => {
+                                                                                    g_name.set(String::new());
+                                                                                    g_desc.set(String::new());
+                                                                                    show_group_drawer.set(false);
+                                                                                    on_flash.call(Flash::success(res.message));
+                                                                                }
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Create group"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "id-search",
+                                            input {
+                                                placeholder: "Filter groups or members…",
+                                                value: "{group_q}",
+                                                oninput: move |e| group_q.set(e.value()),
+                                            }
+                                            button { r#type: "button", aria_label: "Search", Icon { name: "search".to_owned(), size: 15 } }
+                                        }
+                                        div { class: "id-box",
+                                            if shown.is_empty() {
+                                                div { class: "id-empty", "No matching groups." }
+                                            } else {
+                                                for g in shown {
+                                                    div { class: "id-row",
+                                                        div { class: "id-row-info",
+                                                            div { class: "id-row-title",
+                                                                b { "{g.name}" }
+                                                                Badge { label: GateStore::group_category(&g.name), tone: StatusTone::None }
+                                                                if let Some(min_c) = &g.credential_type_minimum {
+                                                                    Badge { label: format!("min: {min_c}"), tone: StatusTone::Ok }
+                                                                }
+                                                            }
+                                                            div { class: "id-row-sub",
+                                                                span { if g.description.is_empty() { "{g.spn}" } else { "{g.description}" } }
+                                                                span { "· {g.members.len()} members" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -223,45 +552,90 @@ pub fn GateView(
                     }
 
                     if active_tab == "oauth2" {
-                        section { class: "set",
-                            h3 { "OAuth2 Clients & Supplemental Redirect URLs" }
-                            div { class: "body",
-                                div { class: "tb",
-                                    input { placeholder: "client name", value: "{redir_client}", oninput: move |e| redir_client.set(e.value()) }
-                                    input { placeholder: "https://app.example/oauth2/callback", value: "{redir_url}", oninput: move |e| redir_url.set(e.value()) }
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let name = redir_client();
-                                                    let req = AddRedirectUrlReq { url: redir_url() };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.add_redirect_url(&client, name, req).await {
-                                                            Ok(res) => {
-                                                                redir_url.set(String::new());
-                                                                on_flash.call(Flash::success(res.message));
+                        div { class: "id-head",
+                            div { class: "id-title",
+                                Icon { name: "shield".to_owned(), size: 20 }
+                                span { "OAuth2 / OIDC Clients ({snap.oauth2_clients.len()})" }
+                            }
+                            div { class: "id-actions",
+                                button {
+                                    r#type: "button",
+                                    class: "id-btn primary",
+                                    onclick: move |_| show_redir_drawer.set(!show_redir_drawer()),
+                                    Icon { name: "plus".to_owned(), size: 14 }
+                                    span { "Add redirect URL" }
+                                }
+                            }
+                        }
+                        if show_redir_drawer() {
+                            div { class: "id-drawer",
+                                div { class: "id-drawer-head",
+                                    span { "Add supplemental OAuth2 redirect URL" }
+                                    button { r#type: "button", class: "id-btn ghost", onclick: move |_| show_redir_drawer.set(false), "×" }
+                                }
+                                div { class: "id-form",
+                                    div { class: "id-form-grid",
+                                        div { class: "id-field",
+                                            label { "Client name" }
+                                            input { placeholder: "bank", value: "{redir_client}", oninput: move |e| redir_client.set(e.value()) }
+                                        }
+                                        div { class: "id-field",
+                                            label { "Redirect URL" }
+                                            input { placeholder: "https://app.bresilla.com/oauth2/callback", value: "{redir_url}", oninput: move |e| redir_url.set(e.value()) }
+                                        }
+                                    }
+                                    div { class: "id-actions",
+                                        {
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "id-btn primary",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let name = redir_client();
+                                                        let req = AddRedirectUrlReq { url: redir_url() };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.add_redirect_url(&client, name, req).await {
+                                                                Ok(res) => {
+                                                                    redir_url.set(String::new());
+                                                                    show_redir_drawer.set(false);
+                                                                    on_flash.call(Flash::success(res.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Add Redirect URL"
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Add redirect URL"
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                table {
-                                    thead { tr { th { "Client" } th { "Origin" } th { "Redirect URLs" } } }
-                                    tbody {
-                                        for cl in &snap.oauth2_clients {
-                                            tr {
-                                                td { b { "{cl.name}" } }
-                                                td { code { "{cl.origin_url}" } }
-                                                td { "{cl.redirect_urls.join(\", \")}" }
+                            }
+                        }
+                        div { class: "id-box",
+                            if snap.oauth2_clients.is_empty() {
+                                div { class: "id-empty", "No OAuth2 clients registered." }
+                            } else {
+                                for cl in &snap.oauth2_clients {
+                                    div { class: "id-row",
+                                        div { class: "id-row-info",
+                                            div { class: "id-row-title",
+                                                b { "{cl.display_name}" }
+                                                span { class: "id-mono mute", "{cl.name}" }
+                                                Badge { label: if cl.pkce_enabled { "PKCE" } else { "No PKCE" }, tone: if cl.pkce_enabled { StatusTone::Ok } else { StatusTone::Warn } }
+                                                Badge { label: if cl.legacy_crypto { "RS256" } else { "ES256" }, tone: if cl.legacy_crypto { StatusTone::Warn } else { StatusTone::None } }
+                                            }
+                                            div { class: "id-row-sub",
+                                                span { class: "id-mono", "{cl.origin_landing}" }
+                                                span { "· {cl.scope_maps.len()} scope maps" }
+                                                span { "· {cl.claim_maps.len()} claim maps" }
+                                                if !cl.redirect_urls.is_empty() {
+                                                    span { "· {cl.redirect_urls.len()} redirects" }
+                                                }
                                             }
                                         }
                                     }
@@ -271,9 +645,19 @@ pub fn GateView(
                     }
 
                     if active_tab == "tokens" {
-                        section { class: "set",
-                            h3 {
-                                span { "Mint PQ JWS Token" }
+                        div { class: "id-head",
+                            div { class: "id-title",
+                                Icon { name: "key".to_owned(), size: 20 }
+                                span { "PQ JWS Tokens ({snap.tokens.len()})" }
+                            }
+                            div { class: "id-actions",
+                                button {
+                                    r#type: "button",
+                                    class: "id-btn primary",
+                                    onclick: move |_| show_token_drawer.set(!show_token_drawer()),
+                                    Icon { name: "plus".to_owned(), size: 14 }
+                                    span { "Mint ML-DSA-65 token" }
+                                }
                                 {
                                     let c = transport.clone();
                                     rsx! {
@@ -296,42 +680,77 @@ pub fn GateView(
                                     }
                                 }
                             }
-                            div { class: "body",
-                                div { class: "tb",
-                                    input { placeholder: "subject (e.g. alice)", value: "{tok_sub}", oninput: move |e| tok_sub.set(e.value()) }
-                                    input { placeholder: "label", value: "{tok_name}", oninput: move |e| tok_name.set(e.value()) }
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let req = CreateGateTokenReq {
-                                                        sub: tok_sub(),
-                                                        name: Some(tok_name()).filter(|s| !s.is_empty()),
-                                                        ttl_seconds: Some(86400),
-                                                        alg: Some("ML-DSA-65".to_owned()),
-                                                        audiences: Vec::new(),
-                                                        claims: serde_json::json!({}),
-                                                    };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.create_token(&client, req).await {
-                                                            Ok(_) => on_flash.call(Flash::success("PQ JWS token minted")),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Mint ML-DSA-65 Token"
+                        }
+                        if let Some(created) = &current.last_created_token {
+                            div { class: "id-secret-banner",
+                                div {
+                                    StatusDot { tone: StatusTone::Ok }
+                                    " "
+                                    b { "Issued ML-DSA-65 token for {created.sub}" }
+                                    " (shown once):"
+                                }
+                                div { class: "id-secret-line", code { "{created.token}" } }
+                            }
+                        }
+                        if show_token_drawer() {
+                            div { class: "id-drawer",
+                                div { class: "id-drawer-head",
+                                    span { "Mint PQ JWS token" }
+                                    button { r#type: "button", class: "id-btn ghost", onclick: move |_| show_token_drawer.set(false), "×" }
+                                }
+                                div { class: "id-form",
+                                    div { class: "id-form-grid",
+                                        div { class: "id-field",
+                                            label { "Subject" }
+                                            input { placeholder: "alice", value: "{tok_sub}", oninput: move |e| tok_sub.set(e.value()) }
+                                        }
+                                        div { class: "id-field",
+                                            label { "Label" }
+                                            input { placeholder: "cli-session", value: "{tok_name}", oninput: move |e| tok_name.set(e.value()) }
+                                        }
+                                    }
+                                    div { class: "id-actions",
+                                        {
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "id-btn primary",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let req = CreateGateTokenReq {
+                                                            sub: tok_sub(),
+                                                            name: Some(tok_name()).filter(|s| !s.is_empty()),
+                                                            ttl_seconds: Some(86400),
+                                                            alg: Some("ML-DSA-65".to_owned()),
+                                                            audiences: Vec::new(),
+                                                            claims: serde_json::json!({}),
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.create_token(&client, req).await {
+                                                                Ok(_) => {
+                                                                    show_token_drawer.set(false);
+                                                                    on_flash.call(Flash::success("PQ JWS token minted"));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Mint token"
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                if let Some(created) = &current.last_created_token {
-                                    div { class: "flash ok", code { "{created.token}" } }
-                                }
-                                table {
+                            }
+                        }
+                        div { class: "id-box",
+                            if snap.tokens.is_empty() {
+                                div { class: "id-empty", "No issued PQ tokens." }
+                            } else {
+                                table { class: "id-table",
                                     thead { tr { th { "JTI" } th { "Subject" } th { "Alg" } th { "Status" } th { "" } } }
                                     tbody {
                                         for t in &snap.tokens {
@@ -341,11 +760,11 @@ pub fn GateView(
                                                 let revoked = t.revoked_at.is_some();
                                                 rsx! {
                                                     tr {
-                                                        td { code { "{t.jti}" } }
-                                                        td { "{t.sub}" }
+                                                        td { class: "id-mono", "{t.jti}" }
+                                                        td { b { "{t.sub}" } }
                                                         td { "{t.alg}" }
                                                         td { Badge { label: if revoked { "revoked" } else { "active" }, tone: if revoked { StatusTone::Fail } else { StatusTone::Ok } } }
-                                                        td { class: "num",
+                                                        td { style: "text-align:right",
                                                             if !revoked {
                                                                 ConfirmButton {
                                                                     label: "Revoke".to_owned(),
@@ -377,45 +796,84 @@ pub fn GateView(
                     }
 
                     if active_tab == "policies" {
-                        section { class: "set",
-                            h3 { "Group → Servworks Claims Policies" }
-                            div { class: "body",
-                                div { class: "tb",
-                                    input { placeholder: "group", value: "{pol_group}", oninput: move |e| pol_group.set(e.value()) }
-                                    input { placeholder: "description", value: "{pol_desc}", oninput: move |e| pol_desc.set(e.value()) }
-                                    label { class: "row",
-                                        input { r#type: "checkbox", checked: pol_admin(), onchange: move |_| pol_admin.set(!pol_admin()) }
-                                        "admin"
+                        div { class: "id-head",
+                            div { class: "id-title",
+                                Icon { name: "shield".to_owned(), size: 20 }
+                                span { "Group Claim Policies ({snap.policies.len()})" }
+                            }
+                            div { class: "id-actions",
+                                button {
+                                    r#type: "button",
+                                    class: "id-btn primary",
+                                    onclick: move |_| show_policy_drawer.set(!show_policy_drawer()),
+                                    Icon { name: "plus".to_owned(), size: 14 }
+                                    span { "Add policy" }
+                                }
+                            }
+                        }
+                        if show_policy_drawer() {
+                            div { class: "id-drawer",
+                                div { class: "id-drawer-head",
+                                    span { "Upsert group → Servworks claims policy" }
+                                    button { r#type: "button", class: "id-btn ghost", onclick: move |_| show_policy_drawer.set(false), "×" }
+                                }
+                                div { class: "id-form",
+                                    div { class: "id-form-grid",
+                                        div { class: "id-field",
+                                            label { "Group" }
+                                            input { placeholder: "bank_admins", value: "{pol_group}", oninput: move |e| pol_group.set(e.value()) }
+                                        }
+                                        div { class: "id-field",
+                                            label { "Description" }
+                                            input { placeholder: "Admin access for binary caches", value: "{pol_desc}", oninput: move |e| pol_desc.set(e.value()) }
+                                        }
                                     }
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let req = UpsertPolicyReq {
-                                                        group: pol_group(),
-                                                        description: pol_desc(),
-                                                        admin: pol_admin(),
-                                                        audiences: Vec::new(),
-                                                        claims: serde_json::json!({}),
-                                                    };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.upsert_policy(&client, req).await {
-                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Save Policy"
+                                    label { style: "display:inline-flex;align-items:center;gap:6px;font-size:var(--site-font-small)",
+                                        input { r#type: "checkbox", checked: pol_admin(), onchange: move |_| pol_admin.set(!pol_admin()) }
+                                        "Grant admin claim"
+                                    }
+                                    div { class: "id-actions",
+                                        {
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "id-btn primary",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let req = UpsertPolicyReq {
+                                                            group: pol_group(),
+                                                            description: pol_desc(),
+                                                            admin: pol_admin(),
+                                                            audiences: Vec::new(),
+                                                            claims: serde_json::json!({}),
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.upsert_policy(&client, req).await {
+                                                                Ok(res) => {
+                                                                    show_policy_drawer.set(false);
+                                                                    on_flash.call(Flash::success(res.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Save policy"
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                table {
-                                    thead { tr { th { "Group" } th { "Description" } th { "Admin" } th { "" } } }
+                            }
+                        }
+                        div { class: "id-box",
+                            if snap.policies.is_empty() {
+                                div { class: "id-empty", "No group policies configured." }
+                            } else {
+                                table { class: "id-table",
+                                    thead { tr { th { "Group" } th { "Description" } th { "Role" } th { "" } } }
                                     tbody {
                                         for pol in &snap.policies {
                                             {
@@ -426,7 +884,7 @@ pub fn GateView(
                                                         td { b { "{pol.group}" } }
                                                         td { "{pol.description}" }
                                                         td { Badge { label: if pol.admin { "admin" } else { "scoped" }, tone: if pol.admin { StatusTone::Warn } else { StatusTone::Ok } } }
-                                                        td { class: "num",
+                                                        td { style: "text-align:right",
                                                             ConfirmButton {
                                                                 label: "Delete".to_owned(),
                                                                 on_confirm: move |_| {

@@ -69,7 +69,8 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             }
             if let Ok(html_el) = root.dyn_into::<web_sys::HtmlElement>() {
                 let style = html_el.style();
-                let _ = style.set_property("--accent-hue", &prefs.accent_hue.to_string());
+                let _ =
+                    style.set_property("--accent", &format!("hsl({} 65% 50%)", prefs.accent_hue));
                 let _ = style.set_property("font-size", &format!("{}%", prefs.zoom_pct));
             }
         }
@@ -110,10 +111,6 @@ fn App() -> Element {
     let mut active_tab = use_signal(move || default_tab);
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
-
-    use_effect(move || {
-        apply_and_save_prefs(&prefs());
-    });
 
     // Global Ctrl+K / Cmd+K & Escape shortcut handler
     use_effect(move || {
@@ -216,11 +213,7 @@ fn App() -> Element {
             on_close: move |_| palette.write().close(),
             on_navigate_tab: move |t: String| active_tab.set(t),
         }
-        main { class: "page",
-            FlashBanner {
-                flash: flash(),
-                on_dismiss: move |_| flash.set(None),
-            }
+        main {
             if let Some(plugin) = registry.get(&app_id) {
                 {plugin.render(web_host, on_flash)}
             } else if active_manifest.is_some() {
@@ -230,6 +223,10 @@ fn App() -> Element {
                     h2 { "Plugin \"{app_id}\" is not loaded" }
                     p { class: "mute", "Enable its Cargo plugin feature or attach it as an external plugin (--plugin / HALO_PLUGINS_DIR)." }
                 }
+            }
+            FlashBanner {
+                flash: flash(),
+                on_dismiss: move |_| flash.set(None),
             }
         }
     }

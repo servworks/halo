@@ -4,7 +4,7 @@ use crate::protocol::{LogStreamEvent, PutSecretReq, TriggerRunReq};
 use crate::state::{CastStore, LoadState};
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, SshKeysPanel},
+    kit::{Badge, ConfirmButton, Icon, PageBand, SshKeysPanel, StatusDot},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, StatusTone, routes::encode_segment};
@@ -46,10 +46,30 @@ impl HaloWebPlugin for CastWebPlugin {
 
 fn status_tone(status: &str) -> StatusTone {
     match status {
-        "succeeded" | "cached" | "ready" | "ok" => StatusTone::Ok,
+        "succeeded" | "cached" | "ready" | "ok" | "published" => StatusTone::Ok,
         "failed" | "error" => StatusTone::Fail,
         "queued" | "evaluating" | "building" | "running" | "publishing" => StatusTone::Warn,
         _ => StatusTone::None,
+    }
+}
+
+fn run_label(number: Option<i64>, id: &str) -> String {
+    if let Some(n) = number {
+        format!("#{n}")
+    } else if id.len() > 10 {
+        format!("#{}", &id[..8])
+    } else {
+        format!("#{id}")
+    }
+}
+
+fn fmt_when(stamp: &str) -> String {
+    if stamp.len() >= 16 {
+        stamp[..16].replace('T', " ")
+    } else if !stamp.is_empty() {
+        stamp.to_owned()
+    } else {
+        "—".to_owned()
     }
 }
 
@@ -129,67 +149,99 @@ pub fn CastView(
 
     let current = store.read().clone();
 
-    rsx! {
-        div { class: "pagehead",
-            div {
-                h1 { "cast" }
-                div { class: "summary", "CI builds, live base64-decoded SSE logs, builders & job secrets" }
+    if active_tab == "ssh" {
+        return rsx! {
+            PageBand {
+                title: "SSH Keys".to_owned(),
+                icon: "key".to_owned(),
+                summary: rsx! { span { "SSH public keys authorized for cast CLI" } },
             }
-        }
-
-        if active_tab == "ssh" {
             SshKeysPanel { transport: transport.clone(), on_flash }
-        } else if active_tab == "builders" {
+        };
+    }
+
+    if active_tab == "builders" {
+        let b_count = current
+            .builders
+            .data()
+            .map(|b| b.builders.len())
+            .unwrap_or(0);
+        return rsx! {
+            PageBand {
+                title: "Builders".to_owned(),
+                icon: "server".to_owned(),
+                summary: rsx! { span { "{b_count} configured builders" } },
+            }
             if let Some(bstate) = current.builders.data() {
-                section { class: "set",
-                    h3 { "Remote Builders ({bstate.builders.len()})" }
-                    div { class: "body scroll",
-                        table {
-                            thead { tr { th { "Name" } th { "Address" } th { "Systems" } th { "Jobs" } th { "Actions" } } }
-                            tbody {
-                                for b in &bstate.builders {
-                                    {
-                                        let bn_check = b.name.clone();
-                                        let bn_key = b.name.clone();
-                                        let c1 = transport.clone();
-                                        let c2 = transport.clone();
-                                        rsx! {
-                                            tr {
-                                                td { b { "{b.name}" } }
-                                                td { code { "{b.user}@{b.address}" } }
-                                                td { "{b.systems.join(\", \")}" }
-                                                td { class: "num", "{b.jobs}" }
-                                                td { class: "row",
-                                                    button {
-                                                        class: "ghost small",
-                                                        onclick: move |_| {
-                                                            let c = c1.clone();
-                                                            let name = bn_check.clone();
-                                                            spawn(async move {
-                                                                let st = store.read().clone();
-                                                                match st.check_builder(&c, &name).await {
-                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
-                                                        },
-                                                        "Check"
-                                                    }
-                                                    button {
-                                                        class: "ghost small",
-                                                        onclick: move |_| {
-                                                            let c = c2.clone();
-                                                            let name = bn_key.clone();
-                                                            spawn(async move {
-                                                                let st = store.read().clone();
-                                                                match st.refresh_hostkey(&c, &name).await {
-                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
-                                                        },
-                                                        "Refresh Hostkey"
-                                                    }
+                if bstate.builders.is_empty() {
+                    div { class: "card empty", "No remote builders configured." }
+                } else {
+                    div { class: "grid",
+                        for b in &bstate.builders {
+                            {
+                                let bn_check = b.name.clone();
+                                let bn_key = b.name.clone();
+                                let c1 = transport.clone();
+                                let c2 = transport.clone();
+                                let tone = if !b.enabled {
+                                    StatusTone::None
+                                } else if b.last_error.is_some() {
+                                    StatusTone::Fail
+                                } else {
+                                    StatusTone::Ok
+                                };
+                                let cls = format!("tile {}", tone.css_class());
+                                rsx! {
+                                    div { class: "{cls}",
+                                        h3 {
+                                            span { StatusDot { tone } "{b.name}" }
+                                            Badge { label: if b.enabled { "enabled" } else { "off" }, tone }
+                                        }
+                                        dl {
+                                            dt { "ssh" }
+                                            dd { code { "{b.user}@{b.address}" } }
+                                            dt { "systems" }
+                                            dd { "{b.systems.join(\", \")}" }
+                                            dt { "capacity" }
+                                            dd { "{b.jobs} jobs · speed {b.speed}" }
+                                            if let Some(err) = &b.last_error {
+                                                dt { "error" }
+                                                dd { class: "bad", "{err}" }
+                                            }
+                                        }
+                                        div { class: "foot",
+                                            div { class: "actions",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "ghost small",
+                                                    onclick: move |_| {
+                                                        let c = c1.clone();
+                                                        let name = bn_check.clone();
+                                                        spawn(async move {
+                                                            let st = store.read().clone();
+                                                            match st.check_builder(&c, &name).await {
+                                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Check"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "ghost small",
+                                                    onclick: move |_| {
+                                                        let c = c2.clone();
+                                                        let name = bn_key.clone();
+                                                        spawn(async move {
+                                                            let st = store.read().clone();
+                                                            match st.refresh_hostkey(&c, &name).await {
+                                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Refresh hostkey"
                                                 }
                                             }
                                         }
@@ -199,74 +251,118 @@ pub fn CastView(
                         }
                     }
                 }
-            }
-        } else if active_tab == "secrets" {
-            section { class: "set",
-                h3 { "Put Job Secret" }
-                div { class: "body",
-                    div { class: "fields",
-                        label { "Name" }
-                        input { placeholder: "SIGNING_KEY", value: "{sec_name}", oninput: move |e| sec_name.set(e.value()) }
-                        label { "Repo (blank = global)" }
-                        input { placeholder: "org/team/repo", value: "{sec_repo}", oninput: move |e| sec_repo.set(e.value()) }
-                        label { "Value" }
-                        input { r#type: "password", value: "{sec_val}", oninput: move |e| sec_val.set(e.value()) }
-                    }
-                    div { class: "tb", style: "margin-top: 10px;",
-                        {
-                            let c = transport.clone();
-                            rsx! {
-                                button {
-                                    onclick: move |_| {
-                                        let client = c.clone();
-                                        let repo = Some(sec_repo()).filter(|s| !s.trim().is_empty());
-                                        let req = PutSecretReq { name: sec_name(), value: sec_val(), repo };
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.put_secret(&client, req).await {
-                                                Ok(res) => {
-                                                    sec_name.set(String::new());
-                                                    sec_val.set(String::new());
-                                                    on_flash.call(Flash::success(res.message));
-                                                }
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                            }
-                                            store.set(st);
-                                        });
-                                    },
-                                    "Save Secret"
+                if !bstate.systems.is_empty() {
+                    section { class: "set",
+                        h3 { "System assignments" }
+                        div {
+                            table {
+                                thead { tr { th { "system" } th { "builder" } } }
+                                tbody {
+                                    for sa in &bstate.systems {
+                                        tr {
+                                            td { code { "{sa.system}" } }
+                                            td { b { "{sa.builder_name}" } }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    if let Some(secs) = current.secrets.data() {
-                        table {
-                            thead { tr { th { "Name" } th { "Scope" } th { "" } } }
-                            tbody {
-                                for s in secs {
-                                    {
-                                        let sname = s.name.clone();
-                                        let c = transport.clone();
-                                        rsx! {
-                                            tr {
-                                                td { code { "{s.name}" } }
-                                                td { "{s.scope}" }
-                                                td { class: "num",
-                                                    ConfirmButton {
-                                                        label: "Delete".to_owned(),
-                                                        on_confirm: move |_| {
-                                                            let client = c.clone();
-                                                            let name = sname.clone();
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                match st.delete_secret(&client, &name, None).await {
-                                                                    Ok(res) => {
-                                                                        store.set(st);
-                                                                        on_flash.call(Flash::success(res.message));
+                }
+            }
+        };
+    }
+
+    if active_tab == "secrets" {
+        let s_count = current.secrets.data().map(|s| s.len()).unwrap_or(0);
+        return rsx! {
+            PageBand {
+                title: "Settings & Secrets".to_owned(),
+                icon: "key".to_owned(),
+                summary: rsx! { span { "{s_count} saved job secrets" } },
+            }
+            details { class: "reveal",
+                summary {
+                    Icon { name: "plus".to_owned(), size: 15 }
+                    "Add job secret"
+                }
+                div { class: "panel",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "name" }
+                            input { placeholder: "SIGNING_KEY", value: "{sec_name}", oninput: move |e| sec_name.set(e.value()) }
+                            label { "repo (optional)" }
+                            input { placeholder: "org/team/repo", value: "{sec_repo}", oninput: move |e| sec_repo.set(e.value()) }
+                            label { "value" }
+                            input { r#type: "password", value: "{sec_val}", oninput: move |e| sec_val.set(e.value()) }
+                        }
+                        div { class: "actions",
+                            {
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let client = c.clone();
+                                            let repo = Some(sec_repo()).filter(|s| !s.trim().is_empty());
+                                            let req = PutSecretReq { name: sec_name(), value: sec_val(), repo };
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.put_secret(&client, req).await {
+                                                    Ok(res) => {
+                                                        sec_name.set(String::new());
+                                                        sec_val.set(String::new());
+                                                        on_flash.call(Flash::success(res.message));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Save secret"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(secs) = current.secrets.data() {
+                section { class: "set",
+                    h3 { "Secrets" span { class: "note", "{secs.len()} stored" } }
+                    div {
+                        if secs.is_empty() {
+                            div { class: "empty", "No job secrets stored yet." }
+                        } else {
+                            table {
+                                thead { tr { th { "name" } th { "scope" } th { "updated" } th { "" } } }
+                                tbody {
+                                    for s in secs {
+                                        {
+                                            let sname = s.name.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { code { "{s.name}" } }
+                                                    td { "{s.scope}" }
+                                                    td { class: "mute", "{s.updated_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
+                                                    td { class: "num",
+                                                        ConfirmButton {
+                                                            label: "Delete".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c.clone();
+                                                                let name = sname.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.delete_secret(&client, &name, None).await {
+                                                                        Ok(res) => {
+                                                                            store.set(st);
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
                                                                     }
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
+                                                                });
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -279,19 +375,55 @@ pub fn CastView(
                     }
                 }
             }
-        } else if active_tab == "repos" {
-            if let Some(ov) = current.overview.data() {
-                section { class: "set",
-                    h3 { "Repositories ({ov.repos.len()})" }
-                    div { class: "body scroll",
-                        table {
-                            thead { tr { th { "Repository" } th { "Default Branch" } th { "Enabled" } } }
-                            tbody {
-                                for r in &ov.repos {
-                                    tr {
-                                        td { b { "{r.full_name}" } }
-                                        td { code { "{r.default_branch}" } }
-                                        td { Badge { label: if r.enabled { "enabled" } else { "paused" }, tone: if r.enabled { StatusTone::Ok } else { StatusTone::None } } }
+        };
+    }
+
+    if active_tab == "repos" {
+        let ov_opt = current.overview.data();
+        let repo_count = ov_opt.map(|o| o.repos.len()).unwrap_or(0);
+        return rsx! {
+            PageBand {
+                title: "Repositories".to_owned(),
+                icon: "repo".to_owned(),
+                summary: rsx! { Badge { label: format!("{repo_count} repositories"), tone: StatusTone::None } },
+            }
+            if let Some(ov) = ov_opt {
+                if ov.repos.is_empty() {
+                    div { class: "card empty", "No repositories registered yet." }
+                } else {
+                    div { class: "grid",
+                        for r in &ov.repos {
+                            {
+                                let latest = ov.runs.iter().find(|run| run.repo == r.full_name || run.repo_id == r.id);
+                                let tone = match latest {
+                                    Some(b) if r.enabled => status_tone(&b.status),
+                                    _ => StatusTone::None,
+                                };
+                                let cls = format!("tile {}", tone.css_class());
+                                rsx! {
+                                    div { class: "{cls}",
+                                        h3 {
+                                            span { StatusDot { tone } "{r.full_name}" }
+                                            Badge { label: if r.enabled { "enabled" } else { "off" }, tone }
+                                        }
+                                        dl {
+                                            dt { "latest" }
+                                            dd {
+                                                if let Some(b) = latest {
+                                                    Badge { label: b.status.clone(), tone: status_tone(&b.status) }
+                                                    " "
+                                                    span { class: "mute", "{run_label(b.number, &b.id)}" }
+                                                } else {
+                                                    span { class: "mute", "no builds yet" }
+                                                }
+                                            }
+                                            dt { "branch" }
+                                            dd { code { "{r.default_branch}" } }
+                                            if let Some(b) = latest {
+                                                dt { "started" }
+                                                dd { "{fmt_when(&b.created_at)}" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -299,87 +431,149 @@ pub fn CastView(
                     }
                 }
             }
-        } else {
-            section { class: "set",
-                h3 { "Trigger Build Run" }
-                div { class: "body",
-                    div { class: "tb",
-                        input { placeholder: "org/team/repo", value: "{trig_repo}", oninput: move |e| trig_repo.set(e.value()) }
-                        input { placeholder: "branch (optional)", value: "{trig_branch}", oninput: move |e| trig_branch.set(e.value()) }
-                        {
-                            let c = transport.clone();
-                            rsx! {
-                                button {
-                                    onclick: move |_| {
-                                        let client = c.clone();
-                                        let branch = Some(trig_branch()).filter(|s| !s.trim().is_empty());
-                                        let req = TriggerRunReq { repo: trig_repo(), branch, commit: None };
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.trigger_run(&client, req).await {
-                                                Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                            }
-                                            store.set(st);
-                                        });
-                                    },
-                                    "Trigger Run"
+        };
+    }
+
+    // Default tab: Runs (recent builds + detail inspector + live SSE logs)
+    let ov_opt = current.overview.data();
+    let total_runs = ov_opt.map(|o| o.runs.len()).unwrap_or(0);
+    let failed_runs = ov_opt
+        .map(|o| {
+            o.runs
+                .iter()
+                .filter(|r| status_tone(&r.status) == StatusTone::Fail)
+                .count()
+        })
+        .unwrap_or(0);
+    let active_runs = ov_opt
+        .map(|o| {
+            o.runs
+                .iter()
+                .filter(|r| status_tone(&r.status) == StatusTone::Warn)
+                .count()
+        })
+        .unwrap_or(0);
+    let ok_runs = ov_opt
+        .map(|o| {
+            o.runs
+                .iter()
+                .filter(|r| status_tone(&r.status) == StatusTone::Ok)
+                .count()
+        })
+        .unwrap_or(0);
+
+    rsx! {
+        PageBand {
+            title: "Builds".to_owned(),
+            icon: "builds".to_owned(),
+            summary: rsx! {
+                Badge { label: format!("{total_runs} runs"), tone: StatusTone::None }
+                if failed_runs > 0 { Badge { label: format!("{failed_runs} failed"), tone: StatusTone::Fail } }
+                if active_runs > 0 { Badge { label: format!("{active_runs} building"), tone: StatusTone::Warn } }
+                if ok_runs > 0 { Badge { label: format!("{ok_runs} ok"), tone: StatusTone::Ok } }
+            },
+        }
+        div { class: "tb",
+            div { class: "joined",
+                input {
+                    placeholder: "Filter repo…",
+                    value: "{current.repo_filter}",
+                    oninput: move |e| store.write().repo_filter = e.value(),
+                }
+                select {
+                    value: "{current.status_filter}",
+                    onchange: move |e| store.write().status_filter = e.value(),
+                    option { value: "all", "all statuses" }
+                    option { value: "running", "running" }
+                    option { value: "succeeded", "succeeded" }
+                    option { value: "failed", "failed" }
+                }
+            }
+            details { class: "reveal",
+                summary {
+                    Icon { name: "plus".to_owned(), size: 15 }
+                    "Trigger build"
+                }
+                div { class: "panel",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "repository" }
+                            input { placeholder: "org/team/repo", value: "{trig_repo}", oninput: move |e| trig_repo.set(e.value()) }
+                            label { "branch" }
+                            input { placeholder: "main (optional)", value: "{trig_branch}", oninput: move |e| trig_branch.set(e.value()) }
+                        }
+                        div { class: "actions",
+                            {
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let client = c.clone();
+                                            let branch = Some(trig_branch()).filter(|s| !s.trim().is_empty());
+                                            let req = TriggerRunReq { repo: trig_repo(), branch, commit: None };
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.trigger_run(&client, req).await {
+                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Build now"
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            section { class: "set",
-                h3 { "Recent Runs" }
-                div { class: "body scroll",
-                    div { class: "tb",
-                        input {
-                            placeholder: "Filter repo...",
-                            value: "{current.repo_filter}",
-                            oninput: move |e| store.write().repo_filter = e.value(),
-                        }
-                        select {
-                            value: "{current.status_filter}",
-                            onchange: move |e| store.write().status_filter = e.value(),
-                            option { value: "all", "all statuses" }
-                            option { value: "running", "running" }
-                            option { value: "succeeded", "succeeded" }
-                            option { value: "failed", "failed" }
-                        }
-                    }
-                    table {
-                        thead { tr { th { "Run" } th { "Repo" } th { "Branch" } th { "Status" } th { "Actions" } } }
-                        tbody {
-                            for run in current.filtered_runs() {
-                                {
-                                    let rid = run.id.clone();
-                                    let rid_restart = run.id.clone();
-                                    let c1 = transport.clone();
-                                    let c2 = transport.clone();
-                                    rsx! {
-                                        tr {
-                                            td {
-                                                button {
-                                                    class: "ghost small",
-                                                    onclick: move |_| {
-                                                        let client = c1.clone();
-                                                        let id = rid.clone();
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_run(&client, id).await;
-                                                            store.set(st);
-                                                        });
-                                                    },
-                                                    code { "{run.id}" }
-                                                }
+        section { class: "set",
+            h3 {
+                "Recent builds"
+                span { class: "note", "across every repository" }
+            }
+            div {
+                table {
+                    thead { tr { th { "repository" } th { "build" } th { "status" } th { "for" } th { "commit" } th { "started" } th { "" } } }
+                    tbody {
+                        for run in current.filtered_runs() {
+                            {
+                                let rid = run.id.clone();
+                                let rid_restart = run.id.clone();
+                                let c1 = transport.clone();
+                                let c2 = transport.clone();
+                                let short_commit = &run.commit[..run.commit.len().min(10)];
+                                rsx! {
+                                    tr {
+                                        td { b { "{run.repo}" } }
+                                        td {
+                                            a {
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    let client = c1.clone();
+                                                    let id = rid.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        st.load_run(&client, id).await;
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "{run_label(run.number, &run.id)}"
                                             }
-                                            td { "{run.repo}" }
-                                            td { code { "{run.branch}" } }
-                                            td { Badge { label: run.status.clone(), tone: status_tone(&run.status) } }
-                                            td {
+                                        }
+                                        td { Badge { label: run.status.clone(), tone: status_tone(&run.status) } }
+                                        td { "{run.branch}" }
+                                        td { code { "{short_commit}" } }
+                                        td { class: "mute", "{fmt_when(&run.created_at)}" }
+                                        td { class: "num",
+                                            span { class: "actions",
                                                 button {
+                                                    r#type: "button",
                                                     class: "ghost small",
                                                     onclick: move |_| {
                                                         let client = c2.clone();
@@ -406,59 +600,81 @@ pub fn CastView(
                     }
                 }
             }
+        }
 
-            if let LoadState::Ready(detail) = &current.active_run {
-                section { class: "set",
-                    h3 { "Run {detail.run.id} · Jobs ({detail.jobs.len()})" }
-                    div { class: "body scroll",
-                        table {
-                            thead { tr { th { "Attr" } th { "System" } th { "Status" } th { "Publications" } th { "Log" } } }
-                            tbody {
-                                for job in &detail.jobs {
-                                    {
-                                        let jid = job.id.clone();
-                                        let stream_slot = log_stream.clone();
-                                        rsx! {
-                                            tr {
-                                                td { code { "{job.attr}" } }
-                                                td { "{job.system}" }
-                                                td { Badge { label: job.status.clone(), tone: status_tone(&job.status) } }
-                                                td {
-                                                    for pub_item in &job.publications {
-                                                        {
-                                                            let pid = pub_item.id.clone();
-                                                            let c = transport.clone();
-                                                            rsx! {
-                                                                span { class: "row",
-                                                                    Badge { label: format!("{}: {}", pub_item.target_cache, pub_item.status), tone: status_tone(&pub_item.status) }
-                                                                    if pub_item.status == "failed" {
-                                                                        button {
-                                                                            class: "ghost small",
-                                                                            onclick: move |_| {
-                                                                                let client = c.clone();
-                                                                                let id = pid.clone();
-                                                                                spawn(async move {
-                                                                                    let mut st = store.read().clone();
-                                                                                    match st.retry_publication(&client, &id).await {
-                                                                                        Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                                    }
-                                                                                });
-                                                                            },
-                                                                            "Retry"
-                                                                        }
+        if let LoadState::Ready(detail) = &current.active_run {
+            if let Some(err) = &detail.run.error {
+                section { class: "set danger",
+                    h3 { StatusDot { tone: StatusTone::Fail } "error" }
+                    div { pre { "{err}" } }
+                }
+            }
+            section { class: "set",
+                h3 {
+                    "Attributes · {detail.run.repo} {run_label(detail.run.number, &detail.run.id)}"
+                    span { class: "note", "{detail.jobs.len()} attributes" }
+                }
+                div {
+                    table {
+                        thead { tr { th { "attribute" } th { "system" } th { "status" } th { "publications" } th { "" } } }
+                        tbody {
+                            for job in &detail.jobs {
+                                {
+                                    let jid = job.id.clone();
+                                    let stream_slot = log_stream.clone();
+                                    let jtone = status_tone(&job.status);
+                                    rsx! {
+                                        tr {
+                                            td {
+                                                StatusDot { tone: jtone }
+                                                code { "{job.attr}" }
+                                                if let Some(jerr) = &job.error {
+                                                    div { class: "mute attr-error", "{jerr}" }
+                                                }
+                                            }
+                                            td { class: "nowrap", "{job.system}" }
+                                            td {
+                                                Badge { label: job.status.clone(), tone: jtone }
+                                                if job.cached { span { class: "mute", " cached" } }
+                                                if let Some(pin) = &job.pin { span { class: "mute", " pin {pin}" } }
+                                            }
+                                            td {
+                                                for pub_item in &job.publications {
+                                                    {
+                                                        let pid = pub_item.id.clone();
+                                                        let c = transport.clone();
+                                                        rsx! {
+                                                            span { class: "actions",
+                                                                Badge { label: format!("{}: {}", pub_item.target_cache, pub_item.status), tone: status_tone(&pub_item.status) }
+                                                                if pub_item.status == "failed" {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "ghost small",
+                                                                        onclick: move |_| {
+                                                                            let client = c.clone();
+                                                                            let id = pid.clone();
+                                                                            spawn(async move {
+                                                                                let mut st = store.read().clone();
+                                                                                match st.retry_publication(&client, &id).await {
+                                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        "Retry"
                                                                     }
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                td {
-                                                    button {
-                                                        class: "ghost small",
-                                                        onclick: move |_| open_log_stream(store, &stream_slot, jid.clone()),
-                                                        "Stream Log"
-                                                    }
+                                            }
+                                            td { class: "num",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "ghost small",
+                                                    onclick: move |_| open_log_stream(store, &stream_slot, jid.clone()),
+                                                    "log"
                                                 }
                                             }
                                         }
@@ -466,17 +682,23 @@ pub fn CastView(
                                 }
                             }
                         }
-                        if current.active_log_job.is_some() {
-                            h2 {
-                                "Live Log "
-                                if current.log_streaming {
-                                    Badge { label: "streaming", tone: StatusTone::Warn }
-                                } else {
-                                    Badge { label: "complete", tone: StatusTone::Ok }
-                                }
+                    }
+                }
+            }
+            if current.active_log_job.is_some() {
+                section { class: "set",
+                    h3 {
+                        "Build log"
+                        span { class: "note",
+                            if current.log_streaming {
+                                Badge { label: "streaming", tone: StatusTone::Warn }
+                            } else {
+                                Badge { label: "complete", tone: StatusTone::Ok }
                             }
-                            pre { class: "logview", "{current.log_buffer}" }
                         }
+                    }
+                    div {
+                        pre { class: "log", "{current.log_buffer}" }
                     }
                 }
             }

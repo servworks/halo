@@ -68,7 +68,7 @@ impl AppState {
             config.oidc.as_ref().map(|o| o.cookie_secret.as_str()),
             secure_cookies,
         ));
-        let assets = StaticAssets::load(config.resolved_assets_dir());
+        let assets = StaticAssets::load(config.resolved_assets_dir(), &config.app);
         let cache = BffCache::new(Duration::from_secs(config.cache_ttl_secs.max(1)), 512);
 
         let host_auth = Arc::new(HaloHostAuth::new(
