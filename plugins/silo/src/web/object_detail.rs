@@ -102,6 +102,7 @@ pub fn ObjectDetailView(
         })
         .map(|_| raw_href.clone())
         .unwrap_or_default();
+    let t_hex = transport.clone();
     use_effect(use_reactive((&binary_target,), move |(url,)| {
         if url.is_empty() {
             hex_dump.set(None);
@@ -113,26 +114,13 @@ pub fn ObjectDetailView(
         }
         hex_loaded_for.set(url.clone());
         hex_dump.set(None);
+        let c_hex = t_hex.clone();
         spawn(async move {
-            let url_json = serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_owned());
-            let script = format!(
-                r#"
-                const r = await fetch({url_json}, {{ headers: {{ 'Range': 'bytes=0-4095' }} }});
-                if (!r.ok) return null;
-                const buf = new Uint8Array(await r.arrayBuffer());
-                return Array.from(buf.slice(0, 4096));
-                "#
-            );
-            if let Ok(val) = dioxus::document::eval(&script).await
-                && let Some(arr) = val.as_array()
+            if let Ok(bytes) = c_hex.get_bytes_range(&url, "bytes=0-4095").await
+                && !bytes.is_empty()
             {
-                let bytes: Vec<u8> = arr
-                    .iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as u8))
-                    .collect();
-                if !bytes.is_empty() {
-                    hex_dump.set(Some(format_hex_dump(&bytes)));
-                }
+                let head = &bytes[..bytes.len().min(4096)];
+                hex_dump.set(Some(format_hex_dump(head)));
             }
         });
     }));

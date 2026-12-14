@@ -2843,58 +2843,60 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
     let mut conn_state = use_signal(|| "connecting".to_owned());
     let mut reconnect_seq = use_signal(|| 0u64);
 
+    let sse_slot: std::rc::Rc<std::cell::RefCell<Option<halo_plugin::kit::SseHandle>>> =
+        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
+
+    let sse_eff = std::rc::Rc::clone(&sse_slot);
     use_effect(move || {
         let active = live_active();
         let _seq = reconnect_seq();
+        sse_eff.borrow_mut().take();
         if !active {
             conn_state.set("paused".to_owned());
-            let _ = document::eval(
-                "if (window.__vecoSse) { window.__vecoSse.close(); window.__vecoSse = null; }",
-            );
             return;
         }
         conn_state.set("connecting".to_owned());
-        spawn(async move {
-            let mut eval = document::eval(
-                r#"
-                if (window.__vecoSse) { window.__vecoSse.close(); window.__vecoSse = null; }
-                const es = new EventSource('/bff/v1/veco/events');
-                window.__vecoSse = es;
-                es.onopen = () => dioxus.send({ kind: 'status', status: 'live' });
-                es.onerror = () => dioxus.send({ kind: 'status', status: 'reconnecting' });
-                const forward = (evName) => (e) => {
-                    dioxus.send({ kind: 'event', event: evName || e.type || 'message', id: e.lastEventId || '', data: e.data || '' });
-                };
-                es.onmessage = forward('message');
-                for (const name of ['push', 'repo', 'repo.created', 'repo.deleted', 'repo.updated', 'issue', 'patch', 'cob', 'ci', 'ci.status', 'release', 'tag', 'mirror', 'radicle']) {
-                    es.addEventListener(name, forward(name));
-                }
-                "#,
-            );
-            while let Ok(msg) = eval.recv::<serde_json::Value>().await {
+        let handle = halo_plugin::kit::open_sse(
+            "/bff/v1/veco/events",
+            &[
+                "push",
+                "repo",
+                "repo.created",
+                "repo.deleted",
+                "repo.updated",
+                "issue",
+                "patch",
+                "cob",
+                "ci",
+                "ci.status",
+                "release",
+                "tag",
+                "mirror",
+                "radicle",
+            ],
+            move || conn_state.set("live".to_owned()),
+            move || conn_state.set("reconnecting".to_owned()),
+            move |ev_name, id, data| {
                 if !live_active() {
-                    break;
+                    return;
                 }
-                match msg.get("kind").and_then(|v| v.as_str()) {
-                    Some("status") => {
-                        if let Some(st) = msg.get("status").and_then(|v| v.as_str()) {
-                            conn_state.set(st.to_owned());
-                        }
+                conn_state.set("live".to_owned());
+                let msg = serde_json::json!({
+                    "kind": "event",
+                    "event": ev_name,
+                    "id": id,
+                    "data": data,
+                });
+                if let Some(ev) = parse_live_event_msg(&msg) {
+                    let mut list = events.write();
+                    list.insert(0, ev);
+                    if list.len() > 100 {
+                        list.truncate(100);
                     }
-                    Some("event") => {
-                        conn_state.set("live".to_owned());
-                        if let Some(ev) = parse_live_event_msg(&msg) {
-                            let mut list = events.write();
-                            list.insert(0, ev);
-                            if list.len() > 100 {
-                                list.truncate(100);
-                            }
-                        }
-                    }
-                    _ => {}
                 }
-            }
-        });
+            },
+        );
+        *sse_eff.borrow_mut() = handle;
     });
 
     let all_ev = events();

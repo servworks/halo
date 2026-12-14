@@ -28,16 +28,137 @@ pub struct PluginShortcutsCtx(pub Signal<Vec<ShortcutHint>>);
 
 /// Replaces the dynamic command palette items contributed by the active plugin.
 pub fn set_palette_items(items: Vec<PaletteItem>) {
-    if let Some(mut ctx) = try_use_context::<DynamicPaletteCtx>() {
+    if let Some(mut ctx) = try_use_context::<DynamicPaletteCtx>()
+        && *ctx.0.peek() != items
+    {
         ctx.0.set(items);
     }
 }
 
 /// Replaces the plugin-specific keyboard shortcuts shown in the `?` shortcuts modal.
 pub fn set_plugin_shortcuts(items: Vec<ShortcutHint>) {
-    if let Some(mut ctx) = try_use_context::<PluginShortcutsCtx>() {
+    if let Some(mut ctx) = try_use_context::<PluginShortcutsCtx>()
+        && *ctx.0.peek() != items
+    {
         ctx.0.set(items);
     }
+}
+
+/// Async sleep in milliseconds without `eval`, safe under strict CSP.
+pub async fn sleep_ms(ms: u32) {
+    gloo_timers::future::TimeoutFuture::new(ms).await;
+}
+
+/// Attaches a CSP-safe global `keydown` listener ignoring modifier chords and editable inputs.
+/// Returns `true` from the callback to call `preventDefault()`.
+pub fn bind_window_keydown<F: FnMut(&str) -> bool + 'static>(mut on_key: F) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let cb =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+                return;
+            }
+            if let Some(target) = ev.target()
+                && let Ok(el) = target.dyn_into::<web_sys::Element>()
+            {
+                if el
+                    .closest("input,textarea,select,[contenteditable='true']")
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    return;
+                }
+                if el
+                    .get_attribute("contenteditable")
+                    .is_some_and(|v| v.is_empty() || v == "true")
+                {
+                    return;
+                }
+            }
+            let key = ev.key();
+            if on_key(&key) {
+                ev.prevent_default();
+            }
+        });
+    let _ = win.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
+/// Owned `EventSource` wrapper that closes the stream cleanly on drop (CSP-safe, no `eval`).
+pub struct SseHandle {
+    es: web_sys::EventSource,
+    _msg_cbs: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::MessageEvent)>>,
+    _open_cb: wasm_bindgen::closure::Closure<dyn FnMut()>,
+    _err_cb: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+impl Drop for SseHandle {
+    fn drop(&mut self) {
+        self.es.close();
+    }
+}
+
+/// Opens a same-origin `EventSource` and forwards named SSE events into Rust callbacks.
+pub fn open_sse<FOpen, FErr, FMsg>(
+    url: &str,
+    event_names: &[&str],
+    on_open: FOpen,
+    on_error: FErr,
+    on_event: FMsg,
+) -> Option<SseHandle>
+where
+    FOpen: FnMut() + 'static,
+    FErr: FnMut() + 'static,
+    FMsg: FnMut(String, String, String) + 'static,
+{
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let es = web_sys::EventSource::new(url).ok()?;
+    let open_cb = Closure::<dyn FnMut()>::new(on_open);
+    es.set_onopen(Some(open_cb.as_ref().unchecked_ref()));
+    let err_cb = Closure::<dyn FnMut()>::new(on_error);
+    es.set_onerror(Some(err_cb.as_ref().unchecked_ref()));
+
+    let handler = Rc::new(RefCell::new(on_event));
+    let mut msg_cbs = Vec::with_capacity(event_names.len() + 1);
+
+    {
+        let h = Rc::clone(&handler);
+        let cb =
+            Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+                let data = ev.data().as_string().unwrap_or_default();
+                let id = ev.last_event_id();
+                (h.borrow_mut())("message".to_owned(), id, data);
+            });
+        es.set_onmessage(Some(cb.as_ref().unchecked_ref()));
+        msg_cbs.push(cb);
+    }
+
+    for &name in event_names {
+        let ev_name = name.to_owned();
+        let h = Rc::clone(&handler);
+        let cb =
+            Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+                let data = ev.data().as_string().unwrap_or_default();
+                let id = ev.last_event_id();
+                (h.borrow_mut())(ev_name.clone(), id, data);
+            });
+        let _ = es.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
+        msg_cbs.push(cb);
+    }
+
+    Some(SseHandle {
+        es,
+        _msg_cbs: msg_cbs,
+        _open_cb: open_cb,
+        _err_cb: err_cb,
+    })
 }
 
 /// Toast entry managed by `ToastStack`.

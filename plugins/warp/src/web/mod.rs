@@ -616,8 +616,7 @@ pub fn WarpView(
         spawn(async move {
             let ms = secs * 1000;
             loop {
-                let js = format!("await new Promise(r => setTimeout(r, {ms}));");
-                let _ = dioxus::document::eval(&js).await;
+                halo_plugin::kit::sleep_ms(ms as u32).await;
                 if poll_gen() != generation || refresh_secs() != secs {
                     break;
                 }

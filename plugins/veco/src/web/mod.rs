@@ -164,79 +164,42 @@ pub fn VecoView(
         ]);
     });
 
-    // Global keyboard shortcut listener (`g c/i/p/r/w/s`, `t`, `s`).
+    // Global keyboard shortcut listener (`g c/i/p/r/w/s`) using CSP-safe web-sys.
+    // (`t` and `s` focus shortcuts are already wired in `/assets/init.js`.)
     let t_keys = transport.clone();
+    let mut key_bound = use_signal(|| false);
+    let mut chord_g_at = use_signal(|| 0i64);
     use_effect(move || {
+        if key_bound() {
+            return;
+        }
+        key_bound.set(true);
         let client = t_keys.clone();
-        spawn(async move {
-            let mut eval = document::eval(
-                r#"
-                if (window.__vecoKeyHandler) {
-                    window.removeEventListener('keydown', window.__vecoKeyHandler);
+        halo_plugin::kit::bind_window_keydown(move |key| {
+            let now = halo_plugin::kit::page_now_secs();
+            let k = key.to_ascii_lowercase();
+            let prev_g = *chord_g_at.peek();
+            if prev_g > 0 && now - prev_g <= 1 {
+                chord_g_at.set(0);
+                if store.read().active_repo.is_none() {
+                    return false;
                 }
-                let chord = '';
-                let chordTimer = null;
-                window.__vecoKeyHandler = (e) => {
-                    if (e.ctrlKey || e.metaKey || e.altKey) return;
-                    const t = e.target;
-                    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-                    const k = e.key.toLowerCase();
-                    if (chord === 'g') {
-                        clearTimeout(chordTimer);
-                        chord = '';
-                        const map = { c: 'code', i: 'issues', p: 'patches', r: 'releases', w: 'wiki', s: 'settings' };
-                        if (map[k]) {
-                            e.preventDefault();
-                            dioxus.send('tab:' + map[k]);
+                let next = match k.as_str() {
+                    "c" => RepoTab::Code,
+                    "i" => RepoTab::Issues,
+                    "p" => RepoTab::Patches,
+                    "r" => RepoTab::Releases,
+                    "w" => RepoTab::Wiki,
+                    "s" => {
+                        if !signed_in {
+                            return false;
                         }
-                        return;
+                        RepoTab::Settings
                     }
-                    if (k === 'g') {
-                        chord = 'g';
-                        clearTimeout(chordTimer);
-                        chordTimer = setTimeout(() => { chord = ''; }, 900);
-                        return;
-                    }
-                    if (k === 't') {
-                        const el = document.querySelector('.goto-file-input');
-                        if (el) {
-                            e.preventDefault();
-                            el.focus();
-                            el.select();
-                        }
-                        return;
-                    }
-                    if (k === 's') {
-                        const el = document.querySelector('.side-search input');
-                        if (el) {
-                            e.preventDefault();
-                            el.focus();
-                        }
-                    }
+                    _ => return false,
                 };
-                window.addEventListener('keydown', window.__vecoKeyHandler);
-                "#,
-            );
-            while let Ok(msg) = eval.recv::<String>().await {
-                if let Some(target_tab) = msg.strip_prefix("tab:") {
-                    let has_repo = store.read().active_repo.is_some();
-                    if !has_repo {
-                        continue;
-                    }
-                    let next = match target_tab {
-                        "code" => RepoTab::Code,
-                        "issues" => RepoTab::Issues,
-                        "patches" => RepoTab::Patches,
-                        "releases" => RepoTab::Releases,
-                        "wiki" => RepoTab::Wiki,
-                        "settings" => {
-                            if !signed_in {
-                                continue;
-                            }
-                            RepoTab::Settings
-                        }
-                        _ => continue,
-                    };
+                let c = client.clone();
+                spawn(async move {
                     let mut st = store.read().clone();
                     st.active_tab = next;
                     st.blob = None;
@@ -244,10 +207,15 @@ pub fn VecoView(
                     st.active_commit = None;
                     st.active_issue_num = None;
                     st.active_patch_num = None;
-                    st.load_active_tab(&client).await;
+                    st.load_active_tab(&c).await;
                     store.set(st);
-                }
+                });
+                return true;
             }
+            if k == "g" {
+                chord_g_at.set(now);
+            }
+            false
         });
     });
 

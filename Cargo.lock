@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "halo-bff"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "halo-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "halo-protocol",
  "serde",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2094,6 +2094,7 @@ dependencies = [
  "dioxus",
  "futures-core",
  "gloo-net",
+ "gloo-timers",
  "halo-core",
  "halo-protocol",
  "js-sys",
@@ -2108,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-bank"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2126,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-cast"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2148,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-gate"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2165,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-info"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2183,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-silo"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2207,7 +2208,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-veco"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2230,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-warp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2252,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "halo-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2260,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "halo-web"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dioxus",
  "halo-core",

@@ -25,6 +25,21 @@ impl BrowserTransport {
     fn csrf_token(&self) -> String {
         self.csrf.borrow().clone()
     }
+
+    /// Fetches binary bytes from a same-origin path with an HTTP `Range` header (CSP-safe).
+    pub async fn get_bytes_range(&self, path: &str, range: &str) -> Result<Vec<u8>, UiError> {
+        let resp = Request::get(path)
+            .header("Range", range)
+            .send()
+            .await
+            .map_err(|e| UiError::upstream(format!("network error: {e}")))?;
+        if !resp.ok() {
+            return Err(decode_error(resp).await);
+        }
+        resp.binary()
+            .await
+            .map_err(|e| UiError::upstream(format!("binary read error: {e}")))
+    }
 }
 
 impl HaloTransport for BrowserTransport {

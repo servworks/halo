@@ -250,38 +250,24 @@ pub fn InfoView(
             });
 
             let key_client = t_init.clone();
-            spawn(async move {
-                let mut eval = document::eval(
-                    r#"
-                    if (!window.__haloInfoKeyBound) {
-                        window.__haloInfoKeyBound = true;
-                        window.addEventListener("keydown", (e) => {
-                            if (e.ctrlKey || e.metaKey || e.altKey) return;
-                            const t = e.target;
-                            if (t && t.closest && t.closest("input,textarea,select,[contenteditable='true']")) return;
-                            if (e.key === "r") {
-                                e.preventDefault();
-                                dioxus.send("refresh");
-                            }
-                        });
-                    }
-                    await new Promise(() => {});
-                    "#,
-                );
-                while let Ok(msg) = eval.recv::<String>().await {
-                    if msg == "refresh" && !refreshing() {
+            halo_plugin::kit::bind_window_keydown(move |key| {
+                if key == "r" && !refreshing() {
+                    let c = key_client.clone();
+                    spawn(async move {
                         refreshing.set(true);
                         countdown.set(POLL_INTERVAL_SECS);
                         let mut st = store.read().clone();
-                        st.refresh(&key_client).await;
-                        st.refresh_probes(&key_client).await;
+                        st.refresh(&c).await;
+                        st.refresh_probes(&c).await;
                         if let Some(snap) = st.snapshot.data() {
                             push_dynamic_palette(snap);
                         }
                         store.set(st);
                         refreshing.set(false);
-                    }
+                    });
+                    return true;
                 }
+                false
             });
         }
     });
