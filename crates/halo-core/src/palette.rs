@@ -23,9 +23,17 @@ pub struct PaletteItem {
     pub is_current: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PaletteMode {
+    #[default]
+    All,
+    Services,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PaletteState {
     pub open: bool,
+    pub mode: PaletteMode,
     pub query: String,
     pub selected: usize,
     items: Vec<PaletteItem>,
@@ -206,6 +214,7 @@ impl PaletteState {
 
         Self {
             open: false,
+            mode: PaletteMode::All,
             query: String::new(),
             selected: 0,
             items,
@@ -224,6 +233,14 @@ impl PaletteState {
 
     pub fn open_palette(&mut self) {
         self.open = true;
+        self.mode = PaletteMode::All;
+        self.query.clear();
+        self.selected = 0;
+    }
+
+    pub fn open_services(&mut self) {
+        self.open = true;
+        self.mode = PaletteMode::Services;
         self.query.clear();
         self.selected = 0;
     }
@@ -235,7 +252,7 @@ impl PaletteState {
     }
 
     pub fn toggle(&mut self) {
-        if self.open {
+        if self.open && self.mode == PaletteMode::All {
             self.close();
         } else {
             self.open_palette();
@@ -249,6 +266,18 @@ impl PaletteState {
 
     pub fn filtered(&self) -> Vec<&PaletteItem> {
         let q = self.query.trim().to_ascii_lowercase();
+        if self.mode == PaletteMode::Services {
+            let services = self.items.iter().filter(|i| i.kind == PaletteKind::Service);
+            if q.is_empty() {
+                return services.collect();
+            }
+            let mut scored: Vec<(u32, usize, &PaletteItem)> = services
+                .enumerate()
+                .filter_map(|(idx, item)| fuzzy_score(item, &q).map(|score| (score, idx, item)))
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            return scored.into_iter().map(|(_, _, item)| item).collect();
+        }
         if q.is_empty() {
             let mut out = Vec::with_capacity(self.items.len() + self.dynamic_items.len());
             out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Route));

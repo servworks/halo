@@ -617,11 +617,13 @@ fn RepoRightSidebar(
                                         Icon { name: "copy".to_owned(), size: 12 }
                                     }
                                 }
-                                div { class: "sidebar-row",
-                                    span { class: "sidebar-key", "Seeds" }
-                                    span { class: "sidebar-seeds",
-                                        span { class: "sidebar-bar", span { style: "width:{pct}%" } }
-                                        span { "{seeds_n}/{seeds_n}" }
+                                if seeds_n > 0 {
+                                    div { class: "sidebar-row",
+                                        span { class: "sidebar-key", "Seeds" }
+                                        span { class: "sidebar-seeds",
+                                            span { class: "sidebar-bar", span { style: "width:{pct}%" } }
+                                            span { "{seeds_n}/{seeds_n}" }
+                                        }
                                     }
                                 }
                                 if !repo.radicle_delegates.is_empty() {

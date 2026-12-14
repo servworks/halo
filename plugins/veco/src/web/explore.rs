@@ -947,7 +947,7 @@ pub fn ProfilePage(
             spawn(async move {
                 let mut st = st_hm.read().clone();
                 st.load_global_heatmap(&client, Some(&owner)).await;
-                st_hm.set(st);
+                st_hm.write().global_heatmap = st.global_heatmap;
             });
         });
     }

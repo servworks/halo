@@ -3,7 +3,7 @@
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{
-    HaloTransportExt, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs,
+    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, ThemeMode, UiPrefs,
     format::{bar_state, format_relative_time},
 };
 use halo_protocol::{
@@ -985,6 +985,7 @@ pub fn Header(
     #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
     on_tab: EventHandler<String>,
+    on_open_services: EventHandler<()>,
     on_open_palette: EventHandler<()>,
     prefs: Signal<UiPrefs>,
     on_prefs_change: EventHandler<UiPrefs>,
@@ -1015,9 +1016,9 @@ pub fn Header(
             button {
                 r#type: "button",
                 class: "site-logo site-switch-btn",
-                aria_label: "Switch service",
-                title: "Switch service (Ctrl+K)",
-                onclick: move |_| on_open_palette.call(()),
+                aria_label: "Switch website",
+                title: "Switch website",
+                onclick: move |_| on_open_services.call(()),
                 dangerous_inner_html: "{BRESILLA_LOGO_SVG}"
             }
             a {
@@ -1229,6 +1230,7 @@ pub fn CommandPalette(
     }
     let filtered: Vec<_> = state.filtered().into_iter().cloned().collect();
     let selected = state.selected;
+    let services_only = state.mode == PaletteMode::Services;
     let group_label = |k: PaletteKind| -> &'static str {
         match k {
             PaletteKind::Route => "Current App",
@@ -1245,17 +1247,17 @@ pub fn CommandPalette(
             "open": "true",
             role: "dialog",
             aria_modal: "true",
-            aria_label: "Command palette",
+            aria_label: if services_only { "Switch website" } else { "Command palette" },
             onclick: move |_| on_close.call(()),
             div {
                 class: "site-palette",
                 onclick: move |e| e.stop_propagation(),
                 div { class: "site-palette-head",
-                    Icon { name: "search".to_owned(), size: 16 }
+                    Icon { name: if services_only { "globe".to_owned() } else { "search".to_owned() }, size: 16 }
                     input {
                         class: "site-palette-input",
                         r#type: "search",
-                        placeholder: "Jump to tab, item, service, or action…",
+                        placeholder: if services_only { "Switch website…" } else { "Jump to tab, item, service, or action…" },
                         autofocus: true,
                         value: "{state.query}",
                         oninput: move |e| {
@@ -1297,9 +1299,15 @@ pub fn CommandPalette(
                     }
                     span { class: "site-palette-kbd", "Esc" }
                 }
-                div { class: "site-palette-list", role: "listbox", aria_label: "Commands",
+                div { class: "site-palette-list", role: "listbox", aria_label: if services_only { "Websites" } else { "Commands" },
                     if filtered.is_empty() {
-                        div { class: "site-palette-empty", "No matching commands or services" }
+                        div { class: "site-palette-empty",
+                            if services_only {
+                                "No matching websites"
+                            } else {
+                                "No matching commands or services"
+                            }
+                        }
                     } else {
                         for (idx, item) in filtered.into_iter().enumerate() {
                             {
@@ -1381,8 +1389,13 @@ pub fn CommandPalette(
                     }
                 }
                 div { class: "site-palette-foot",
-                    span { "↑↓ navigate · ↵ select" }
-                    span { "/ or Ctrl+K · ? shortcuts" }
+                    if services_only {
+                        span { "↑↓ navigate · ↵ open" }
+                        span { "Esc close" }
+                    } else {
+                        span { "↑↓ navigate · ↵ select" }
+                        span { "/ or Ctrl+K · ? shortcuts" }
+                    }
                 }
             }
         }

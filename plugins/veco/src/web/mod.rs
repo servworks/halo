@@ -480,6 +480,12 @@ pub fn VecoView(
                             st.active_patch_num = None;
                             st.load_active_tab(&client).await;
                         }
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
+                        }
                         store.set(st);
                     }
                     VecoRoute::RepoTree { repo, git_ref, dir } => {
@@ -494,6 +500,12 @@ pub fn VecoView(
                         st.blame = None;
                         if let Ok(t) = st.fetch_tree(&client, &repo, Some(&git_ref), &dir).await {
                             st.tree = crate::state::LoadState::Ready(t);
+                        }
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
                         }
                         store.set(st);
                     }
@@ -516,6 +528,12 @@ pub fn VecoView(
                         {
                             st.blob = Some(b);
                         }
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
+                        }
                         store.set(st);
                     }
                     VecoRoute::RepoCommit { repo, sha } => {
@@ -529,6 +547,12 @@ pub fn VecoView(
                         if let Ok(detail) = st.fetch_commit_detail(&client, &repo, &sha).await {
                             st.active_commit = Some(detail);
                         }
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
+                        }
                         store.set(st);
                     }
                     VecoRoute::RepoIssue { repo, num } => {
@@ -541,6 +565,12 @@ pub fn VecoView(
                             st.load_active_tab(&client).await;
                         }
                         st.active_issue_num = num;
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
+                        }
                         store.set(st);
                     }
                     VecoRoute::RepoPatch { repo, num } => {
@@ -553,6 +583,12 @@ pub fn VecoView(
                             st.load_active_tab(&client).await;
                         }
                         st.active_patch_num = num;
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
+                        }
                         store.set(st);
                     }
                     VecoRoute::RepoDocs { repo, slug } => {
@@ -577,6 +613,12 @@ pub fn VecoView(
                             let _ = st
                                 .load_book_chapter(&client, &repo, rref.as_deref(), &sl)
                                 .await;
+                        }
+                        if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                            let cur_ov = store.peek().overview.clone();
+                            if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                                st.overview = cur_ov;
+                            }
                         }
                         store.set(st);
                     }
@@ -610,6 +652,12 @@ pub fn VecoView(
             spawn(async move {
                 let mut st = store.read().clone();
                 st.open_repo(&client, repo_full, tab).await;
+                if !matches!(st.overview, crate::state::LoadState::Ready(_)) {
+                    let cur_ov = store.peek().overview.clone();
+                    if matches!(cur_ov, crate::state::LoadState::Ready(_)) {
+                        st.overview = cur_ov;
+                    }
+                }
                 store.set(st);
             });
         }
@@ -872,7 +920,7 @@ pub fn VecoView(
             spawn(async move {
                 let mut st = store.read().clone();
                 st.load_overview(&c).await;
-                store.set(st);
+                store.write().overview = st.overview;
             });
         }
     });

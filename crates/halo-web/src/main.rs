@@ -501,6 +501,7 @@ fn App() -> Element {
             account_tabs: account_tabs,
             active_tab: active_tab(),
             on_tab: navigate_tab,
+            on_open_services: move |_| palette.write().open_services(),
             on_open_palette: move |_| palette.write().open_palette(),
             prefs: prefs,
             on_prefs_change: move |next: UiPrefs| {

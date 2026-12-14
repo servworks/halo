@@ -6,5 +6,5 @@ pub mod palette;
 pub mod prefs;
 
 pub use api::{HaloFuture, HaloTransport, HaloTransportExt, MockHaloTransport};
-pub use palette::{PaletteItem, PaletteKind, PaletteState};
+pub use palette::{PaletteItem, PaletteKind, PaletteMode, PaletteState};
 pub use prefs::{ThemeMode, UiPrefs};

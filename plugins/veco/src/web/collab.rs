@@ -2641,6 +2641,7 @@ fn render_book_items(
     on_open: EventHandler<String>,
 ) -> Element {
     let mut chapter_idx = 0usize;
+    let any_has_children = items.iter().any(|it| !it.children.is_empty());
     rsx! {
         ul { class: "repo-book-items",
             for item in items {
@@ -2694,6 +2695,8 @@ fn render_book_items(
                                                 },
                                                 if is_collapsed { "▸" } else { "▾" }
                                             }
+                                        } else if any_has_children {
+                                            span { class: "repo-book-toggle-spacer", aria_hidden: "true" }
                                         }
                                         a {
                                             class: if is_on { "repo-book-row on" } else { "repo-book-row" },

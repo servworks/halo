@@ -155,6 +155,16 @@ fn command_palette_prefs_and_mock_transport_work() {
     assert_eq!(pal.active_item().unwrap().id, "mytool:sync");
     pal.set_query("mytool".into());
     assert!(pal.filtered().iter().any(|i| i.is_current));
+    pal.open_services();
+    assert!(pal.open);
+    assert!(
+        pal.filtered()
+            .iter()
+            .all(|i| i.kind == PaletteKind::Service)
+    );
+    assert!(!pal.filtered().is_empty());
+    pal.set_query("sync".into());
+    assert!(pal.filtered().is_empty());
 
     let mut prefs = UiPrefs::default();
     assert_eq!(prefs.theme, ThemeMode::System);

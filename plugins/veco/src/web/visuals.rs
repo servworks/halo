@@ -1078,10 +1078,19 @@ pub fn RadicleTopologySvg(
     status: RadicleGlobalStatus,
     published_repos: Vec<GitRepoSummary>,
 ) -> Element {
-    let cx = 300.0;
-    let cy = 150.0;
-    let seeds = &status.seeds;
+    let seeds: Vec<&String> = status.seeds.iter().take(10).collect();
     let repos_shown: Vec<&GitRepoSummary> = published_repos.iter().take(10).collect();
+    let rows = seeds.len().max(repos_shown.len()).max(3);
+    let svg_h = ((rows as f64) * 32.0 + 48.0).max(240.0);
+    let cx = 460.0;
+    let cy = svg_h / 2.0;
+    let left_x = 240.0;
+    let right_x = 680.0;
+    let node_short = status
+        .nid
+        .as_deref()
+        .map(short_rid)
+        .unwrap_or_else(|| "local node".to_owned());
 
     rsx! {
         div { class: "gbox",
@@ -1095,84 +1104,112 @@ pub fn RadicleTopologySvg(
                     }
                 }
                 span { class: "mute",
-                    "{seeds.len()} seed(s) · {published_repos.len()} seeded repo(s)"
+                    "{status.seeds.len()} seed(s) · {published_repos.len()} seeded repo(s)"
                 }
             }
             div { class: "gbox-body",
                 svg {
                     class: "rad-topo-svg",
-                    view_box: "0 0 600 300",
+                    view_box: "0 0 920 {svg_h:.0}",
                     width: "100%",
                     role: "img",
-                    // Seed nodes on left arc.
                     for (i, seed) in seeds.iter().enumerate() {
                         {
                             let total = seeds.len().max(1) as f64;
-                            let angle = std::f64::consts::PI * (0.7 + 0.6 * ((i as f64 + 0.5) / total));
-                            let sx = cx + 195.0 * angle.cos();
-                            let sy = cy + 110.0 * angle.sin();
-                            let label: String = seed.chars().take(22).collect();
+                            let sy = 28.0 + ((svg_h - 56.0) * ((i as f64 + 0.5) / total));
+                            let raw_id = seed.split('@').next().unwrap_or(seed.as_str());
+                            let label = if raw_id.len() > 16 {
+                                format!("{}…{}", &raw_id[..8], &raw_id[raw_id.len() - 5..])
+                            } else {
+                                raw_id.to_owned()
+                            };
+                            let mid_x = (left_x + cx - 85.0) / 2.0;
+                            let d = format!(
+                                "M {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1}",
+                                left_x + 9.0,
+                                sy,
+                                mid_x,
+                                sy,
+                                mid_x,
+                                cy,
+                                cx - 86.0,
+                                cy
+                            );
                             rsx! {
-                                line {
-                                    x1: "{cx:.1}", y1: "{cy:.1}", x2: "{sx:.1}", y2: "{sy:.1}",
-                                    stroke: "var(--accent)", stroke_width: "1.6", stroke_dasharray: "4 3",
+                                path {
+                                    d: "{d}",
+                                    fill: "none",
+                                    stroke: "var(--accent)",
+                                    stroke_width: "1.5",
+                                    stroke_dasharray: "4 3",
+                                    opacity: "0.75",
                                 }
                                 circle {
-                                    cx: "{sx:.1}", cy: "{sy:.1}", r: "16",
-                                    fill: "var(--panel)", stroke: "var(--accent)", stroke_width: "1.6",
+                                    cx: "{left_x:.1}", cy: "{sy:.1}", r: "8",
+                                    fill: "var(--panel)", stroke: "var(--accent)", stroke_width: "1.8",
+                                    title { "{seed}" }
                                 }
                                 text {
-                                    x: "{sx:.1}", y: "{sy + 28.0:.1}",
-                                    text_anchor: "middle", font_size: "10.5", fill: "var(--mute)",
+                                    x: "{left_x - 16.0:.1}", y: "{sy + 4.0:.1}",
+                                    text_anchor: "end", font_size: "11.5", fill: "var(--fg)",
                                     "{label}"
                                 }
                             }
                         }
                     }
-                    // Published repos on right arc.
                     for (i, r) in repos_shown.iter().enumerate() {
                         {
                             let total = repos_shown.len().max(1) as f64;
-                            let angle = -0.75 + 1.5 * ((i as f64 + 0.5) / total);
-                            let rx = cx + 195.0 * angle.cos();
-                            let ry = cy + 115.0 * angle.sin();
+                            let ry = 28.0 + ((svg_h - 56.0) * ((i as f64 + 0.5) / total));
                             let rid_short = r.radicle_rid.as_deref().map(short_rid).unwrap_or_default();
+                            let mid_x = (cx + 85.0 + right_x) / 2.0;
+                            let d = format!(
+                                "M {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1}",
+                                cx + 86.0,
+                                cy,
+                                mid_x,
+                                cy,
+                                mid_x,
+                                ry,
+                                right_x - 8.0,
+                                ry
+                            );
                             rsx! {
-                                line {
-                                    x1: "{cx:.1}", y1: "{cy:.1}", x2: "{rx:.1}", y2: "{ry:.1}",
-                                    stroke: "var(--line-strong)", stroke_width: "1.3",
+                                path {
+                                    d: "{d}",
+                                    fill: "none",
+                                    stroke: "var(--line-strong)",
+                                    stroke_width: "1.4",
                                 }
                                 circle {
-                                    cx: "{rx:.1}", cy: "{ry:.1}", r: "11",
-                                    fill: "var(--panel)", stroke: "var(--ok)", stroke_width: "1.6",
+                                    cx: "{right_x:.1}", cy: "{ry:.1}", r: "7",
+                                    fill: "var(--panel)", stroke: "var(--ok)", stroke_width: "1.8",
                                     title { "{r.full_name} ({rid_short})" }
                                 }
                                 text {
-                                    x: "{rx + 16.0:.1}", y: "{ry + 4.0:.1}",
-                                    font_size: "11", fill: "var(--fg)",
-                                    "{r.name}"
+                                    x: "{right_x + 15.0:.1}", y: "{ry + 4.0:.1}",
+                                    text_anchor: "start", font_size: "11.5", fill: "var(--fg)",
+                                    "{r.full_name}"
                                 }
                             }
                         }
                     }
-                    // Central local node.
-                    circle {
-                        cx: "{cx:.1}", cy: "{cy:.1}", r: "34",
+                    rect {
+                        x: "{cx - 86.0:.1}", y: "{cy - 28.0:.1}",
+                        width: "172", height: "56", rx: "10",
                         fill: "var(--raised)",
                         stroke: if status.node_online { "var(--ok)" } else { "var(--warn)" },
-                        stroke_width: "2.5",
+                        stroke_width: "2",
                     }
                     text {
-                        x: "{cx:.1}", y: "{cy - 2.0:.1}",
-                        text_anchor: "middle", font_size: "12", font_weight: "650", fill: "var(--fg)",
+                        x: "{cx:.1}", y: "{cy - 5.0:.1}",
+                        text_anchor: "middle", font_size: "12.5", font_weight: "700", fill: "var(--fg)",
                         "veco node"
                     }
-                    if let Some(nid) = &status.nid {
-                        text {
-                            x: "{cx:.1}", y: "{cy + 13.0:.1}",
-                            text_anchor: "middle", font_size: "9.5", fill: "var(--mute)",
-                            "{short_rid(nid)}"
-                        }
+                    text {
+                        x: "{cx:.1}", y: "{cy + 14.0:.1}",
+                        text_anchor: "middle", font_size: "10.5", fill: "var(--mute)",
+                        "{node_short}"
                     }
                 }
             }
