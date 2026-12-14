@@ -119,10 +119,16 @@ impl InfoStore {
     }
 
     pub async fn refresh<T: HaloTransport + ?Sized>(&mut self, transport: &T) {
-        self.snapshot = LoadState::Loading;
+        if self.snapshot.data().is_none() {
+            self.snapshot = LoadState::Loading;
+        }
         match transport.get_json("/bff/v1/info/snapshot").await {
             Ok(snap) => self.snapshot = LoadState::Ready(snap),
-            Err(err) => self.snapshot = LoadState::Error(err),
+            Err(err) => {
+                if self.snapshot.data().is_none() {
+                    self.snapshot = LoadState::Error(err);
+                }
+            }
         }
     }
 

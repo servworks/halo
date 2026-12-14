@@ -155,8 +155,9 @@ const INIT_JS: &str = r#"(function(){
   var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom";
   var host=location.hostname||"";
   var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
+  document.documentElement.classList.add("site-navigation-ready");
   function valid(v){if(!v)return null;var n=Number(v);return Number.isInteger(n)&&n>=0&&n<360?String(n):null;}
-  function validZoom(v){if(!v)return null;var n=Number(v);return Number.isFinite(n)&&n>=0.5&&n<=2.5?Math.round(n*100)/100:null;}
+  function validZoom(v){if(!v)return null;var n=Number(v);return Number.isFinite(n)&&n>=0.7&&n<=2.0?Math.round(n*100)/100:null;}
   function readCookie(name){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===name)return decodeURIComponent(p[i].slice(idx+1));}}catch(_){}return null;}
   function writeCookie(name,val,maxAge){try{var a=name+"="+encodeURIComponent(val)+"; Path=/; SameSite=Lax";if(maxAge)a+="; Max-Age="+maxAge;if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
   function readStorage(k){try{return localStorage.getItem(k);}catch(_){return null;}}
@@ -165,10 +166,49 @@ const INIT_JS: &str = r#"(function(){
   var reload=nav&&nav.type==="reload";
   var hue=reload?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));
   if(hue===null)hue=String(Math.floor(Math.random()*360));
-  document.documentElement.style.setProperty("--accent","hsl("+hue+" 65% 50%)");
+  var accent="hsl("+hue+" 65% 50%)";
+  document.documentElement.style.setProperty("--accent",accent);
   writeStorage(KEY,hue);writeCookie(COOKIE,hue,0);
-  var z=shared?(validZoom(readCookie(ZCOOKIE))||validZoom(readStorage(ZKEY))):(validZoom(readStorage(ZKEY))||validZoom(readCookie(ZCOOKIE)));
-  if(z&&z!==1)document.documentElement.style.setProperty("zoom",String(z));
+  function setZoom(z){
+    var c=Math.min(2.0,Math.max(0.7,Math.round(z*100)/100));
+    if(c===1)document.documentElement.style.removeProperty("zoom");
+    else document.documentElement.style.setProperty("zoom",String(c));
+    writeStorage(ZKEY,String(c));writeCookie(ZCOOKIE,String(c),31536000);
+    return c;
+  }
+  var curZoom=shared?(validZoom(readCookie(ZCOOKIE))||validZoom(readStorage(ZKEY))):(validZoom(readStorage(ZKEY))||validZoom(readCookie(ZCOOKIE)));
+  if(curZoom&&curZoom!==1)document.documentElement.style.setProperty("zoom",String(curZoom));
+  else curZoom=1;
+  document.addEventListener("click",function(e){
+    var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
+    for(var i=0;i<pops.length;i++){
+      if(!pops[i].contains(e.target))pops[i].removeAttribute("open");
+      else if(e.target.closest("button.item, a.item"))pops[i].removeAttribute("open");
+    }
+  });
+  document.addEventListener("keydown",function(e){
+    if(e.key==="Escape"){
+      var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
+      for(var i=0;i<pops.length;i++)pops[i].removeAttribute("open");
+      return;
+    }
+    if(e.ctrlKey||e.metaKey){
+      if(e.key==="="||e.key==="+"){e.preventDefault();curZoom=setZoom(curZoom+0.1);}
+      else if(e.key==="-"){e.preventDefault();curZoom=setZoom(curZoom-0.1);}
+      else if(e.key==="0"){e.preventDefault();curZoom=setZoom(1);}
+      return;
+    }
+    if(e.altKey)return;
+    var el=e.target;
+    if(el&&(el.closest("input,textarea,select")||el.isContentEditable))return;
+    if(e.key==="s"||e.key==="S"){
+      var s=document.querySelector(".side-search input");
+      if(s){e.preventDefault();s.focus();s.select();}
+    }else if(e.key==="t"||e.key==="T"){
+      var g=document.querySelector(".goto-file-input");
+      if(g){e.preventDefault();g.focus();g.select();}
+    }
+  });
 })();
 "#;
 

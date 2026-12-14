@@ -1,4 +1,4 @@
-.band .seg a { height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
+.band .seg a, .band .seg button { height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
 form:has(input[name=kind][value=btrbk]:checked) .for-restic,
 form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 .key-box { display: flex; gap: var(--s2); align-items: flex-start; }

@@ -90,8 +90,12 @@ main > pre { border: 1px solid var(--line); }
 .pill { display: inline-flex; align-items: center; height: 22px; box-sizing: border-box; font-size: var(--site-font-tiny); padding: 0 10px;
   border-radius: 999px; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); white-space: nowrap; }
-.flash { border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); border-radius: var(--site-radius);
+.flash { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent); border-radius: var(--site-radius);
   padding: var(--s3) var(--s4); margin: 0 0 var(--s5); background: color-mix(in srgb, var(--accent) 9%, var(--page)); }
+.flash.ok { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, var(--page)); }
+.flash.warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--page)); }
+.flash.fail { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--page)); }
 .chip { display: inline-flex; align-items: center; height: 20px; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 6px;
   font-size: var(--site-font-tiny); color: var(--mute); text-decoration: none; }
 a.chip:hover { color: var(--accent-ink); border-color: var(--accent); }

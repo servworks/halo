@@ -423,10 +423,6 @@ pub const ICONS: &[(&str, &str)] = &[
         "release",
         r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>"#,
     ),
-    (
-        "copy",
-        r#"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
-    ),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[
@@ -579,9 +575,6 @@ pre.logview { max-height: 560px; overflow: auto; font-size: var(--site-font-smal
 .modal-backdrop { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, 0.45); }
 .modal-card { width: min(560px, 100%); max-height: 85vh; overflow: auto; border: 1px solid var(--line-strong); border-radius: var(--site-radius-large); background: var(--page); padding: var(--s5); }
 .langbar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; gap: 2px; margin: var(--s2) 0; }
-.diff-add { color: var(--ok); }
-.diff-del { color: var(--bad); }
-.diff-hunk { color: var(--accent-ink); }
 "#,
     );
     css

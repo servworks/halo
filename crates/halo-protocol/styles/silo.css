@@ -1,5 +1,10 @@
 main > .actions { margin: 0 0 var(--s4); }
 .fields > button { justify-self: start; }
+.fields textarea { min-width: 0; width: 100%; }
+label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; color: var(--fg); font-size: var(--site-font-small); }
+.fields label.check input[type=checkbox] { width: auto; flex: none; margin: 0; }
+.tag-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.tag-row input { min-width: 0; width: 100%; padding: 5px 8px; font-size: var(--site-font-small); }
 td .actions { justify-content: flex-end; flex-wrap: nowrap; gap: var(--s2); display: inline-flex; align-items: center; }
 .share-box { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
 .share-box pre { flex: 1; margin: 0; overflow-x: auto; }

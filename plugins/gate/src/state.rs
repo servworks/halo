@@ -1,8 +1,10 @@
 //! Pure Rust state store for the `gate` identity, PQ tokens, revocations, and policies plugin.
 
 use crate::protocol::{
-    AddRedirectUrlReq, CreateGateTokenReq, CreateGroupReq, CreatePersonReq, CreatedGateToken,
-    GateSnapshot, IdGroup, UpdatePersonReq, UpsertPolicyReq,
+    AddRedirectUrlReq, CreateGateTokenReq, CreateGroupReq, CreateOAuth2Req, CreatePersonReq,
+    CreateSaReq, CreateSaTokenReq, CreatedGateToken, CreatedSecretResp, DomainDisplayNameReq,
+    GateSnapshot, GroupMemberReq, IdGroup, ReviveReq, ToggleFlagReq, UpdateGroupReq,
+    UpdatePersonReq, UpsertPolicyReq,
 };
 use halo_core::{HaloTransport, HaloTransportExt, format::validate_slug};
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
@@ -31,6 +33,7 @@ pub struct GateStore {
     pub group_category_filter: String,
     pub search_query: String,
     pub last_created_token: Option<CreatedGateToken>,
+    pub last_secret: Option<CreatedSecretResp>,
 }
 
 impl GateStore {
@@ -60,10 +63,16 @@ impl GateStore {
     }
 
     pub async fn refresh<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        self.snapshot = LoadState::Loading;
+        if self.snapshot.data().is_none() {
+            self.snapshot = LoadState::Loading;
+        }
         match api.get_json::<GateSnapshot>("/bff/v1/gate/snapshot").await {
             Ok(snap) => self.snapshot = LoadState::Ready(snap),
-            Err(err) => self.snapshot = LoadState::Error(err),
+            Err(err) => {
+                if self.snapshot.data().is_none() {
+                    self.snapshot = LoadState::Error(err);
+                }
+            }
         }
     }
 
@@ -102,6 +111,41 @@ impl GateStore {
         Ok(res)
     }
 
+    pub async fn delete_person<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/persons/{}", encode_segment(name));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_reset_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+    ) -> Result<CreatedSecretResp, UiError> {
+        let url = format!("/bff/v1/gate/persons/{}/reset-token", encode_segment(name));
+        let resp: CreatedSecretResp = api.post_empty(&url).await?;
+        self.last_secret = Some(resp.clone());
+        Ok(resp)
+    }
+
+    pub async fn set_person_lock<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        locked: bool,
+    ) -> Result<ActionResult, UiError> {
+        let act = if locked { "lock" } else { "unlock" };
+        let url = format!("/bff/v1/gate/persons/{}/{act}", encode_segment(name));
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
     pub async fn create_group<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
@@ -111,6 +155,205 @@ impl GateStore {
             return Err(UiError::bad_request("invalid group name"));
         }
         let res: ActionResult = api.post_json("/bff/v1/gate/groups", &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn update_group<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        req: UpdateGroupReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/groups/{}", encode_segment(name));
+        let res: ActionResult = api.patch_json(&url, &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_group<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/groups/{}", encode_segment(name));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn add_group_member<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        group: &str,
+        member: String,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/groups/{}/members", encode_segment(group));
+        let res: ActionResult = api.post_json(&url, &GroupMemberReq { member }).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn remove_group_member<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        group: &str,
+        member: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/groups/{}/members/{}",
+            encode_segment(group),
+            encode_segment(member)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_oauth2<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: CreateOAuth2Req,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/gate/oauth2", &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_oauth2<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/oauth2/{}", encode_segment(client));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn reset_oauth2_secret<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+    ) -> Result<CreatedSecretResp, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/reset-secret",
+            encode_segment(client)
+        );
+        let resp: CreatedSecretResp = api.post_empty(&url).await?;
+        self.last_secret = Some(resp.clone());
+        Ok(resp)
+    }
+
+    pub async fn toggle_oauth2_flag<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        flag: &str,
+        enabled: bool,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/oauth2/{}/{flag}", encode_segment(client));
+        let res: ActionResult = api.post_json(&url, &ToggleFlagReq { enabled }).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn add_redirect_url<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: String,
+        req: AddRedirectUrlReq,
+    ) -> Result<ActionResult, UiError> {
+        if !req.url.starts_with("https://") && !req.url.starts_with("http://127.0.0.1") {
+            return Err(UiError::bad_request(
+                "redirect URL must use https:// or loopback http",
+            ));
+        }
+        let url = format!("/bff/v1/gate/oauth2/{}/redirects", encode_segment(&client));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_service_account<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: CreateSaReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/gate/service-accounts", &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_service_account<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/service-accounts/{}", encode_segment(name));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_sa_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        req: CreateSaTokenReq,
+    ) -> Result<CreatedSecretResp, UiError> {
+        let url = format!(
+            "/bff/v1/gate/service-accounts/{}/tokens",
+            encode_segment(name)
+        );
+        let resp: CreatedSecretResp = api.post_json(&url, &req).await?;
+        self.last_secret = Some(resp.clone());
+        self.refresh(api).await;
+        Ok(resp)
+    }
+
+    pub async fn revoke_sa_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/service-accounts/{}/tokens/{}",
+            encode_segment(name),
+            encode_segment(id)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn update_domain_display_name<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        display_name: String,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json(
+                "/bff/v1/gate/system/domain/displayname",
+                &DomainDisplayNameReq { display_name },
+            )
+            .await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn revive_object<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: String,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json(
+                "/bff/v1/gate/system/recycle-bin/revive",
+                &ReviveReq { name },
+            )
+            .await?;
         self.refresh(api).await;
         Ok(res)
     }
@@ -169,23 +412,6 @@ impl GateStore {
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/gate/policies/{}", encode_segment(group));
         let res: ActionResult = api.delete_json(&url).await?;
-        self.refresh(api).await;
-        Ok(res)
-    }
-
-    pub async fn add_redirect_url<T: HaloTransport + ?Sized>(
-        &mut self,
-        api: &T,
-        client: String,
-        req: AddRedirectUrlReq,
-    ) -> Result<ActionResult, UiError> {
-        if !req.url.starts_with("https://") && !req.url.starts_with("http://127.0.0.1") {
-            return Err(UiError::bad_request(
-                "redirect URL must use https:// or loopback http",
-            ));
-        }
-        let url = format!("/bff/v1/gate/oauth2/{}/redirects", encode_segment(&client));
-        let res: ActionResult = api.post_json(&url, &req).await?;
         self.refresh(api).await;
         Ok(res)
     }

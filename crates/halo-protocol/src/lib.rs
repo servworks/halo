@@ -57,7 +57,28 @@ impl Identity {
     }
 
     pub fn is_admin_for(&self, plugin_id: &str) -> bool {
-        self.has_role(&admin_role_for(plugin_id))
+        if !self.signed_in() {
+            return false;
+        }
+        if self.roles.contains("admin") || self.roles.contains(&admin_role_for(plugin_id)) {
+            return true;
+        }
+        match normalize_plugin_id(plugin_id).as_str() {
+            "silo" => self.roles.contains("consoleAdmin"),
+            "bank" => self.roles.contains("cache_admin"),
+            "cast" => self.roles.contains("build_admin"),
+            "info" => self.roles.contains("status_admin"),
+            "gate" => self.roles.contains("id_admin") || self.roles.contains("idm_admins"),
+            _ => false,
+        }
+    }
+
+    pub fn can_write_silo(&self) -> bool {
+        self.is_admin_for("silo") || (self.signed_in() && self.roles.contains("readwrite"))
+    }
+
+    pub fn can_read_silo(&self) -> bool {
+        self.can_write_silo() || (self.signed_in() && self.roles.contains("readonly"))
     }
 }
 

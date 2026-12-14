@@ -188,7 +188,7 @@ pub fn bar_state(ratio: f64) -> (u8, StatusTone) {
     let pct = (clamped * 100.0).round() as u8;
     let tone = if clamped >= 0.90 {
         StatusTone::Fail
-    } else if clamped >= 0.75 {
+    } else if clamped >= 0.80 {
         StatusTone::Warn
     } else {
         StatusTone::Ok

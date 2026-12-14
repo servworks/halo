@@ -4,6 +4,9 @@ use halo_protocol::ReadyzInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const SYSTEMS: [&str; 3] = ["x86_64-linux", "aarch64-linux", "riscv64-linux"];
+pub const VALIDITIES: [&str; 3] = ["30d", "1y", "5y"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PathRetentionState {
@@ -58,6 +61,8 @@ pub struct PinEntry {
     #[serde(default)]
     pub cache: String,
     #[serde(default)]
+    pub caches: Vec<String>,
+    #[serde(default)]
     pub source: String,
     #[serde(default)]
     pub updated_at: String,
@@ -78,6 +83,8 @@ pub struct IssuedToken {
     pub validity: String,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub created_by: String,
     #[serde(default)]
     pub expires_at: Option<String>,
     #[serde(default)]
@@ -102,6 +109,17 @@ pub struct CacheStorageOverview {
     pub gc_running: bool,
     #[serde(default)]
     pub gc_last: String,
+    #[serde(default)]
+    pub pin_token_set: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinTokenStatus {
+    pub configured: bool,
+    #[serde(default)]
+    pub masked: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +177,17 @@ pub struct CreateCacheReq {
     pub name: String,
     #[serde(default)]
     pub is_public: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCacheReq {
+    pub is_public: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneReq {
+    #[serde(default)]
+    pub cache: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

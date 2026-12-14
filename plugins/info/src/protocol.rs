@@ -154,6 +154,24 @@ pub struct GcLogLine {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheWeekStat {
+    #[serde(default)]
+    pub objects: Option<u64>,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheNarStat {
+    #[serde(default)]
+    pub count: Option<u64>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub unheld: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheStats {
     #[serde(default)]
     pub chunks: Vec<CacheChunkStat>,
@@ -161,6 +179,10 @@ pub struct CacheStats {
     pub caches: Vec<CacheItemStat>,
     #[serde(default)]
     pub gc: Vec<GcLogLine>,
+    #[serde(default)]
+    pub week: Option<CacheWeekStat>,
+    #[serde(default)]
+    pub nars: Option<CacheNarStat>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +304,8 @@ pub struct HostReport {
     pub scrub: Vec<ScrubEntry>,
     #[serde(default)]
     pub backups: Option<BackupsReport>,
+    #[serde(default)]
+    pub pins: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,16 +1,21 @@
 //! Veco BFF plugin: Unix-socket/HTTP client matching upstream `veco` API, Markdown sanitization, and syntect highlighting.
 
+use crate::highlight::{highlight_code, html_escape};
 use crate::protocol::{
-    AccessTokenSummary, AclAuditEntry, AddDeployKeyReq, AddWebhookReq, BlameLine, CommentIssueReq,
-    CreateBranchReq, CreateFolderReq, CreateIssueReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
+    AccessTokenSummary, AclAuditEntry, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine,
+    BookFlatEntry, BookItem, BranchInfo, BranchProtection, BranchProtectionReq, CiCheck,
+    CollaboratorReq, CommentIssueReq, CompareResult, CreateBranchReq, CreateFolderReq,
+    CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
     CreateReleaseReq, CreateRepoReq, CreatedPat, DeleteFileReq, DoctorReport, GitCommitItem,
     GitFolder, GitIssue, GitOrgSummary, GitPatch, GitRelease, GitRepoSummary, GitUserSummary,
-    GpgKeyItem, IssueComment, MergePatchReq, MirrorLink, MirrorProbeResult, MoveRepoReq,
-    OrgMemberReq, OrgTeam, PatchFileDiff, PatchReview, ProbeMirrorReq, RadicleGlobalStatus,
-    RadicleRepoState, ReleaseAsset, RenameFolderReq, RepoBlobView, RepoSettingsView, RepoTreeView,
-    RepoWebhook, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SetStateReq,
-    ToggleBoolReq, TrashEntry, TreeEntry, UpdateIssueMetaReq, UpdateRepoReq, VecoOverview,
-    WikiPage, compute_language_shares,
+    GlobalIssueItem, GlobalPatchItem, GpgKeyItem, IssueComment, KnownHostEntry, MergePatchReq,
+    MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam,
+    PatchFileDiff, PatchReview, ProbeMirrorReq, RadicleGlobalStatus, RadicleRepoState,
+    ReleaseAsset, RenameFolderReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
+    RepoLabel, RepoMilestone, RepoSettingsView, RepoTreeView, RepoWebhook, ReviewPatchReq,
+    SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SetRadicleReq, SetStateReq, ToggleBoolReq,
+    TrashEntry, TreeEntry, TrustHostkeyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdateRepoReq,
+    UpdateUserProfileReq, VecoOverview, WikiPage, compute_language_shares,
 };
 use axum::{
     Json, Router,
@@ -27,43 +32,20 @@ use halo_plugin::bff::{
 };
 use halo_protocol::{
     ActionResult, CreateSshKeyReq, Identity, PluginManifest, ReadyzInfo, SshKeyItem,
-    routes::{decode_percent, encode_path_segments, encode_segment},
+    routes::{decode_percent, encode_path_segments, encode_repo_id, encode_segment},
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
-use syntect::{
-    highlighting::{Theme, ThemeSet},
-    html::highlighted_html_for_string,
-    parsing::SyntaxSet,
-};
 use tokio::net::UnixStream;
 
-static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static HIGHLIGHT_THEME: OnceLock<Theme> = OnceLock::new();
-
-fn syntax_set() -> &'static SyntaxSet {
-    SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
-}
-
-fn highlight_theme() -> &'static Theme {
-    HIGHLIGHT_THEME.get_or_init(|| {
-        let ts = ThemeSet::load_defaults();
-        ts.themes
-            .get("base16-ocean.dark")
-            .or_else(|| ts.themes.values().next())
-            .cloned()
-            .expect("default syntect themes")
-    })
-}
-
-/// Renders Markdown to sanitized HTML using `pulldown-cmark` + `ammonia`.
+/// Renders Markdown to sanitized HTML with theme-aware `.hl-*` code block highlighting.
 pub fn render_markdown_safe(src: &str) -> String {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -71,30 +53,58 @@ pub fn render_markdown_safe(src: &str) -> String {
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_HEADING_ATTRIBUTES);
     let parser = Parser::new_ext(src, opts);
+
+    let mut events: Vec<Event<'_>> = Vec::new();
+    let mut in_code_block = false;
+    let mut code_lang = String::new();
+    let mut code_buf = String::new();
+
+    for ev in parser {
+        match ev {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                in_code_block = true;
+                code_buf.clear();
+                code_lang = match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        info.split_whitespace().next().unwrap_or("").to_owned()
+                    }
+                    CodeBlockKind::Indented => String::new(),
+                };
+            }
+            Event::End(TagEnd::CodeBlock) if in_code_block => {
+                in_code_block = false;
+                let highlighted = highlight_code(&code_buf, &code_lang);
+                let block = format!(
+                    r#"<div class="md-code-wrap"><pre><code>{highlighted}</code></pre></div>"#
+                );
+                events.push(Event::Html(block.into()));
+            }
+            Event::Text(t) if in_code_block => {
+                code_buf.push_str(&t);
+            }
+            other => events.push(other),
+        }
+    }
+
     let mut raw_html = String::with_capacity(src.len() + 64);
-    html::push_html(&mut raw_html, parser);
-    ammonia::clean(&raw_html)
+    html::push_html(&mut raw_html, events.into_iter());
+    let mut cleaner = ammonia::Builder::default();
+    cleaner.add_allowed_classes(
+        "span",
+        &[
+            "hl-kw", "hl-str", "hl-com", "hl-num", "hl-ty", "hl-fn", "hl-attr", "hl-op", "hl-punct",
+        ],
+    );
+    cleaner.add_allowed_classes("div", &["md-code-wrap", "md-alert", "md-alert-title"]);
+    cleaner.clean(&raw_html).to_string()
 }
 
-/// Highlights source code via `syntect` based on filename extension.
+/// Highlights source code into `.hl-*` spans based on filename extension.
 pub fn highlight_code_html(filename: &str, code: &str) -> String {
     if code.len() > 256 * 1024 {
         return format!("<pre><code>{}</code></pre>", html_escape(code));
     }
-    let ss = syntax_set();
-    let ext = filename.rsplit('.').next().unwrap_or("");
-    let syntax = ss
-        .find_syntax_by_extension(ext)
-        .or_else(|| ss.find_syntax_by_token(ext))
-        .unwrap_or_else(|| ss.find_syntax_plain_text());
-    highlighted_html_for_string(code, ss, syntax, highlight_theme())
-        .unwrap_or_else(|_| format!("<pre><code>{}</code></pre>", html_escape(code)))
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    format!("<pre><code>{}</code></pre>", highlight_code(code, filename))
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +113,9 @@ pub struct VecoPluginConfig {
     pub http_url: Option<String>,
     pub token_file: Option<PathBuf>,
     pub proxy_secret_file: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub admin_user: String,
+    pub admin_group: String,
     pub cache_ttl_secs: u64,
 }
 
@@ -113,6 +126,9 @@ impl Default for VecoPluginConfig {
             http_url: None,
             token_file: None,
             proxy_secret_file: None,
+            state_dir: None,
+            admin_user: "bresilla".to_owned(),
+            admin_group: "veco_admin".to_owned(),
             cache_ttl_secs: 3,
         }
     }
@@ -127,6 +143,13 @@ impl VecoPluginConfig {
         cfg.http_url = env_str("VECO_URL");
         cfg.token_file = env_cred_or_path("VECO_TOKEN_FILE", "veco-token");
         cfg.proxy_secret_file = env_cred_or_path("HALO_PROXY_SECRET_FILE", "proxy-secret");
+        cfg.state_dir = env_path("VECO_STATE_DIR");
+        if let Some(u) = env_str("VECO_ADMIN_USER") {
+            cfg.admin_user = u;
+        }
+        if let Some(g) = env_str("VECO_ADMIN_GROUP") {
+            cfg.admin_group = g;
+        }
         if let Some(v) = env_str("HALO_CACHE_TTL_SECS")
             && let Ok(secs) = v.parse::<u64>()
         {
@@ -149,12 +172,15 @@ impl VecoPlugin {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let cache = BffCache::new(Duration::from_secs(cfg.cache_ttl_secs.max(1)), 512);
-        let backend = VecoBackend::new(
+        let backend = VecoBackend::new_with_admin(
             http,
             cfg.socket_path,
             cfg.http_url,
             TokenFileLoader::new(cfg.token_file),
             TokenFileLoader::new(cfg.proxy_secret_file),
+            cfg.state_dir,
+            cfg.admin_user,
+            cfg.admin_group,
             cache,
         );
         Self {
@@ -199,6 +225,8 @@ impl HaloBffPlugin for VecoPlugin {
             )
             .route("/bff/v1/veco/folders/rename", post(veco_rename_folder))
             .route("/bff/v1/veco/orgs", post(veco_create_org))
+            .route("/bff/v1/veco/orgs/{org}", delete(veco_delete_org))
+            .route("/bff/v1/veco/orgs/{org}/settings", post(veco_update_org))
             .route("/bff/v1/veco/orgs/{org}/members", post(veco_add_org_member))
             .route(
                 "/bff/v1/veco/orgs/{org}/members/{user}",
@@ -211,7 +239,16 @@ impl HaloBffPlugin for VecoPlugin {
             .route("/bff/v1/veco/repo/{repo}/move", post(veco_move_repo))
             .route("/bff/v1/veco/repo/{repo}/trash", post(veco_trash_repo))
             .route("/bff/v1/veco/repo/{repo}/tree", get(veco_tree))
+            .route("/bff/v1/veco/repo/{repo}/files", get(veco_files_list))
             .route("/bff/v1/veco/repo/{repo}/blob", get(veco_blob))
+            .route("/bff/v1/veco/repo/{repo}/raw", get(veco_raw_file))
+            .route("/bff/v1/veco/repo/{repo}/rss", get(veco_rss))
+            .route("/bff/v1/veco/repo/{repo}/book", get(veco_book))
+            .route(
+                "/bff/v1/veco/repo/{repo}/book/chapter",
+                get(veco_book_chapter),
+            )
+            .route("/bff/v1/veco/repo/{repo}/compare", get(veco_compare))
             .route(
                 "/bff/v1/veco/repo/{repo}/file",
                 post(veco_save_file).delete(veco_delete_file),
@@ -219,7 +256,7 @@ impl HaloBffPlugin for VecoPlugin {
             .route("/bff/v1/veco/repo/{repo}/archive", get(veco_archive))
             .route(
                 "/bff/v1/veco/repo/{repo}/branches",
-                post(veco_create_branch),
+                get(veco_branches).post(veco_create_branch),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/branches/{branch}",
@@ -276,6 +313,10 @@ impl HaloBffPlugin for VecoPlugin {
                 post(veco_upload_release_asset),
             )
             .route(
+                "/bff/v1/veco/repo/{repo}/releases/{tag}/assets/{name}",
+                get(veco_download_release_asset),
+            )
+            .route(
                 "/bff/v1/veco/repo/{repo}/wiki",
                 get(veco_wiki).post(veco_save_wiki),
             )
@@ -323,6 +364,49 @@ impl HaloBffPlugin for VecoPlugin {
             .route(
                 "/bff/v1/veco/repo/{repo}/deploy-keys/{key_id}",
                 delete(veco_delete_deploy_key),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/collaborators",
+                post(veco_add_collaborator),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/collaborators/{username}",
+                delete(veco_remove_collaborator),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/branch-protections",
+                post(veco_add_branch_protection),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/branch-protections/{id}",
+                delete(veco_delete_branch_protection),
+            )
+            .route("/bff/v1/veco/repo/{repo}/labels", post(veco_create_label))
+            .route(
+                "/bff/v1/veco/repo/{repo}/labels/{name}",
+                delete(veco_delete_label),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/milestones",
+                post(veco_create_milestone),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/milestones/{title}",
+                delete(veco_delete_milestone),
+            )
+            .route("/bff/v1/veco/user/profile", post(veco_update_user_profile))
+            .route("/bff/v1/veco/user/gpg-keys", post(veco_add_gpg_key))
+            .route(
+                "/bff/v1/veco/user/gpg-keys/{id}",
+                delete(veco_delete_gpg_key),
+            )
+            .route(
+                "/bff/v1/veco/mirrors/namespace",
+                post(veco_set_mirror_namespace),
+            )
+            .route(
+                "/bff/v1/veco/mirrors/hostkey",
+                post(veco_trust_mirror_hostkey),
             )
             .route("/bff/v1/veco/search", get(veco_search))
             .route("/bff/v1/veco/trash/{id}/restore", post(veco_restore_trash))
@@ -438,6 +522,25 @@ async fn veco_create_org(
     Ok(Json(state.backend.create_org(&id, &req).await?))
 }
 
+async fn veco_update_org(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(req): Json<UpdateOrgReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.update_org(&id, &org, &req).await?))
+}
+
+async fn veco_delete_org(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.delete_org(&id, &org).await?))
+}
+
 async fn veco_add_org_member(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -550,6 +653,44 @@ async fn veco_tree(
     ))
 }
 
+#[derive(Deserialize)]
+struct RawFileQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    path: String,
+    #[serde(default)]
+    download: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct BookChapterQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct CompareQuery {
+    base: String,
+    head: String,
+}
+
+async fn veco_files_list(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Json<Vec<String>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .files_list(&id, &repo, q.git_ref.as_deref())
+            .await?,
+    ))
+}
+
 async fn veco_blob(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -564,6 +705,110 @@ async fn veco_blob(
             .blob(&id, &repo, q.git_ref.as_deref(), &q.path)
             .await?,
     ))
+}
+
+async fn veco_raw_file(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RawFileQuery>,
+) -> BffResult<Response> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let (bytes, ct) = state
+        .backend
+        .raw_file(&id, &repo, q.git_ref.as_deref(), &q.path)
+        .await?;
+    let mut rh = HeaderMap::new();
+    rh.insert(
+        axum_header::CONTENT_TYPE,
+        HeaderValue::from_str(&ct)
+            .unwrap_or_else(|_| HeaderValue::from_static("text/plain; charset=utf-8")),
+    );
+    if q.download.unwrap_or(false) {
+        let fname = q
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or("file")
+            .replace('"', "_");
+        if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
+            rh.insert(axum_header::CONTENT_DISPOSITION, cd);
+        }
+    }
+    Ok((StatusCode::OK, rh, bytes).into_response())
+}
+
+async fn veco_rss(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Response> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let xml = state
+        .backend
+        .rss_feed(&id, &repo, q.git_ref.as_deref())
+        .await?;
+    let mut rh = HeaderMap::new();
+    rh.insert(
+        axum_header::CONTENT_TYPE,
+        HeaderValue::from_static("application/rss+xml; charset=utf-8"),
+    );
+    Ok((StatusCode::OK, rh, xml).into_response())
+}
+
+async fn veco_book(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Json<Option<RepoBook>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.book(&id, &repo, q.git_ref.as_deref()).await?,
+    ))
+}
+
+async fn veco_book_chapter(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<BookChapterQuery>,
+) -> BffResult<Json<RepoBookChapter>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .book_chapter(&id, &repo, q.git_ref.as_deref(), &q.slug)
+            .await?,
+    ))
+}
+
+async fn veco_compare(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<CompareQuery>,
+) -> BffResult<Json<CompareResult>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.compare(&id, &repo, &q.base, &q.head).await?,
+    ))
+}
+
+async fn veco_branches(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+) -> BffResult<Json<Vec<BranchInfo>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.branches_info(&id, &repo).await?))
 }
 
 async fn veco_save_file(
@@ -868,6 +1113,31 @@ async fn veco_upload_release_asset(
     ))
 }
 
+async fn veco_download_release_asset(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, tag, name)): Path<(String, String, String)>,
+) -> BffResult<Response> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let tag = decode_percent(&tag);
+    let name = decode_percent(&name);
+    let bytes = state
+        .backend
+        .download_release_asset(&id, &repo, &tag, &name)
+        .await?;
+    let mut rh = HeaderMap::new();
+    rh.insert(
+        axum_header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    let safe_name = name.replace('"', "_");
+    if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+        rh.insert(axum_header::CONTENT_DISPOSITION, cd);
+    }
+    Ok((StatusCode::OK, rh, bytes).into_response())
+}
+
 async fn veco_wiki(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -968,14 +1238,14 @@ async fn veco_set_radicle(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
     Path(repo): Path<String>,
-    Json(req): Json<ToggleBoolReq>,
+    Json(req): Json<SetRadicleReq>,
 ) -> BffResult<Json<ActionResult>> {
     let id = state.host.require_mutation(&headers)?;
     let repo = decode_percent(&repo);
     Ok(Json(
         state
             .backend
-            .set_radicle_publish(&id, &repo, req.value)
+            .set_radicle_publish(&id, &repo, req.value, req.scope.as_deref())
             .await?,
     ))
 }
@@ -1061,6 +1331,160 @@ async fn veco_delete_deploy_key(
     ))
 }
 
+async fn veco_add_collaborator(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<CollaboratorReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.add_collaborator(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_remove_collaborator(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, username)): Path<(String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let username = decode_percent(&username);
+    Ok(Json(
+        state
+            .backend
+            .remove_collaborator(&id, &repo, &username)
+            .await?,
+    ))
+}
+
+async fn veco_add_branch_protection(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<BranchProtectionReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .add_branch_protection(&id, &repo, &req)
+            .await?,
+    ))
+}
+
+async fn veco_delete_branch_protection(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, rule_id)): Path<(String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let rule_id = decode_percent(&rule_id);
+    Ok(Json(
+        state
+            .backend
+            .delete_branch_protection(&id, &repo, &rule_id)
+            .await?,
+    ))
+}
+
+async fn veco_create_label(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<CreateLabelReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.create_label(&id, &repo, &req).await?))
+}
+
+async fn veco_delete_label(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, name)): Path<(String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let name = decode_percent(&name);
+    Ok(Json(state.backend.delete_label(&id, &repo, &name).await?))
+}
+
+async fn veco_create_milestone(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<CreateMilestoneReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.create_milestone(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_delete_milestone(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, title)): Path<(String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let title = decode_percent(&title);
+    Ok(Json(
+        state.backend.delete_milestone(&id, &repo, &title).await?,
+    ))
+}
+
+async fn veco_update_user_profile(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateUserProfileReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.update_user_profile(&id, &req).await?))
+}
+
+async fn veco_add_gpg_key(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<AddGpgKeyReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.add_gpg_key(&id, &req).await?))
+}
+
+async fn veco_delete_gpg_key(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(key_id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.delete_gpg_key(&id, &key_id).await?))
+}
+
+async fn veco_set_mirror_namespace(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<MirrorNamespaceReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.set_mirror_namespace(&id, &req).await?))
+}
+
+async fn veco_trust_mirror_hostkey(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<TrustHostkeyReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
+    Ok(Json(state.backend.trust_mirror_hostkey(&id, &req).await?))
+}
+
 #[derive(Deserialize)]
 struct SearchQuery {
     q: String,
@@ -1137,6 +1561,9 @@ pub struct VecoBackend {
     http_url: Option<String>,
     token: TokenFileLoader,
     proxy_secret: TokenFileLoader,
+    state_dir: Option<PathBuf>,
+    admin_user: String,
+    admin_group: String,
     cache: BffCache,
 }
 
@@ -1149,14 +1576,71 @@ impl VecoBackend {
         proxy_secret: TokenFileLoader,
         cache: BffCache,
     ) -> Self {
+        Self::new_with_admin(
+            http,
+            socket_path,
+            http_url,
+            token,
+            proxy_secret,
+            None,
+            "bresilla".to_owned(),
+            "veco_admin".to_owned(),
+            cache,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_admin(
+        http: reqwest::Client,
+        socket_path: Option<PathBuf>,
+        http_url: Option<String>,
+        token: TokenFileLoader,
+        proxy_secret: TokenFileLoader,
+        state_dir: Option<PathBuf>,
+        admin_user: String,
+        admin_group: String,
+        cache: BffCache,
+    ) -> Self {
         Self {
             http,
             socket_path,
             http_url,
             token,
             proxy_secret,
+            state_dir,
+            admin_user,
+            admin_group,
             cache,
         }
+    }
+
+    fn service_admin_identity(&self, caller: &Identity) -> Identity {
+        let mut roles = caller.roles.clone();
+        roles.insert(self.admin_group.clone());
+        Identity {
+            user: Some(
+                caller
+                    .user
+                    .clone()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or_else(|| self.admin_user.clone()),
+            ),
+            roles,
+        }
+    }
+
+    fn is_veco_admin(&self, caller: &Identity, users: &[GitUserSummary]) -> bool {
+        if caller.is_admin_for("veco")
+            || caller.roles.contains("git_admin")
+            || caller.roles.contains(&self.admin_group)
+        {
+            return true;
+        }
+        caller.user.as_deref().is_some_and(|u| {
+            users
+                .iter()
+                .any(|rec| rec.is_admin && rec.username.eq_ignore_ascii_case(u))
+        })
     }
 
     pub async fn check_readiness(&self) -> String {
@@ -1316,9 +1800,18 @@ impl VecoBackend {
             .map_err(|e| BffError::upstream(format!("invalid veco JSON from {path}: {e}")))
     }
 
-    async fn discover_folders(&self, caller: &Identity, roots: &[String]) -> Vec<GitFolder> {
-        let mut found = Vec::new();
-        let mut seen = BTreeSet::new();
+    async fn discover_folders(
+        &self,
+        caller: &Identity,
+        roots: &[String],
+        repos: &[GitRepoSummary],
+    ) -> Vec<GitFolder> {
+        let mut seen: BTreeMap<String, GitFolder> = BTreeMap::new();
+        for r in repos {
+            for f in derive_folder_chain(&r.owner) {
+                seen.entry(f.full_path.to_ascii_lowercase()).or_insert(f);
+            }
+        }
         for root in roots {
             let mut queue: Vec<(String, usize)> = vec![(root.clone(), 0)];
             while let Some((ns, depth)) = queue.pop() {
@@ -1334,41 +1827,55 @@ impl VecoBackend {
                         continue;
                     }
                     let full = s(&entry, "path").trim_matches('/').to_owned();
-                    let sub = full
-                        .strip_prefix(&format!("{root}/"))
-                        .unwrap_or("")
-                        .trim_matches('/')
-                        .to_owned();
-                    if sub.is_empty() || !seen.insert(full.to_ascii_lowercase()) {
-                        continue;
+                    let derived = derive_folder_chain(&full);
+                    let mut pushed_new = false;
+                    for f in derived {
+                        let key = f.full_path.to_ascii_lowercase();
+                        if let std::collections::btree_map::Entry::Vacant(e) = seen.entry(key) {
+                            e.insert(f);
+                            pushed_new = true;
+                        }
                     }
-                    found.push(GitFolder {
-                        root: root.clone(),
-                        path: sub,
-                        full_path: full.clone(),
-                    });
-                    queue.push((full, depth + 1));
+                    if pushed_new && !full.is_empty() {
+                        queue.push((full, depth + 1));
+                    }
                 }
             }
         }
-        found
+        seen.into_values().collect()
     }
 
     pub async fn overview(&self, caller: &Identity) -> BffResult<VecoOverview> {
-        // Register signed-in user in veco if needed
         if caller.user.is_some() {
             let _ = self
                 .call_json("GET", "/api/v1/veco/whoami", caller, None)
                 .await;
         }
+        let admin_id = self.service_admin_identity(caller);
+        let signed_in = caller.user.is_some();
+
         let (health_res, rad_res, repos_res, orgs_res, users_res, tokens_res, trash_res) = tokio::join!(
             self.call_json("GET", "/api/v1/veco/health", caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/status", caller, None),
-            self.call_json("GET", "/api/v1/veco/repos", caller, None),
-            self.call_json("GET", "/api/v1/veco/orgs", caller, None),
-            self.call_json("GET", "/api/v1/veco/users", caller, None),
-            self.call_json("GET", "/api/v1/veco/tokens", caller, None),
-            self.call_json("GET", "/api/v1/veco/trash", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/status", &admin_id, None),
+            self.call_json("GET", "/api/v1/veco/repos", &admin_id, None),
+            self.call_json("GET", "/api/v1/veco/orgs", &admin_id, None),
+            self.call_json("GET", "/api/v1/veco/users", &admin_id, None),
+            async {
+                if signed_in {
+                    self.call_json("GET", "/api/v1/veco/tokens", caller, None)
+                        .await
+                } else {
+                    Ok(serde_json::json!([]))
+                }
+            },
+            async {
+                if signed_in {
+                    self.call_json("GET", "/api/v1/veco/trash", caller, None)
+                        .await
+                } else {
+                    Ok(serde_json::json!([]))
+                }
+            },
         );
 
         let health = health_res.unwrap_or_default();
@@ -1405,18 +1912,37 @@ impl VecoBackend {
             checks: health,
         };
 
-        let repos: Vec<GitRepoSummary> = arr_from(repos_res.ok(), "repos")
-            .into_iter()
-            .map(|r| parse_repo_summary(r, caller.user.as_deref()))
-            .collect();
         let orgs: Vec<GitOrgSummary> = arr_from(orgs_res.ok(), "orgs")
             .into_iter()
             .map(parse_org)
             .collect();
-        let users: Vec<GitUserSummary> = arr_from(users_res.ok(), "users")
+        let raw_users: Vec<GitUserSummary> = arr_from(users_res.ok(), "users")
             .into_iter()
             .map(parse_user)
             .collect();
+        let is_admin = self.is_veco_admin(caller, &raw_users);
+
+        let mut repos: Vec<GitRepoSummary> = arr_from(repos_res.ok(), "repos")
+            .into_iter()
+            .map(|r| parse_repo_summary(r, caller.user.as_deref()))
+            .filter(|r| can_read_repo(caller, is_admin, r, &orgs))
+            .collect();
+
+        let users: Vec<GitUserSummary> = raw_users
+            .into_iter()
+            .map(|mut u| {
+                let is_self = caller
+                    .user
+                    .as_deref()
+                    .is_some_and(|cu| cu.eq_ignore_ascii_case(&u.username));
+                if !is_admin && !is_self {
+                    u.email.clear();
+                    u.gpg_keys.clear();
+                }
+                u
+            })
+            .collect();
+
         let tokens: Vec<AccessTokenSummary> = arr_from(tokens_res.ok(), "tokens")
             .into_iter()
             .map(|t| AccessTokenSummary {
@@ -1441,18 +1967,98 @@ impl VecoBackend {
             })
             .collect();
 
-        let mut root_names: Vec<String> = Vec::new();
+        let mut root_set: BTreeSet<String> = BTreeSet::new();
         for u in &users {
-            if !u.username.is_empty() && !root_names.contains(&u.username) {
-                root_names.push(u.username.clone());
+            if !u.username.is_empty() {
+                root_set.insert(u.username.clone());
             }
         }
         for o in &orgs {
-            if !o.name.is_empty() && !root_names.contains(&o.name) {
-                root_names.push(o.name.clone());
+            if !o.name.is_empty() {
+                root_set.insert(o.name.clone());
             }
         }
-        let folders = self.discover_folders(caller, &root_names).await;
+        for r in &repos {
+            let root = root_owner_of(&r.owner);
+            if !root.is_empty() {
+                root_set.insert(root.to_owned());
+            }
+        }
+        let root_names: Vec<String> = root_set.into_iter().collect();
+        let folders = self.discover_folders(&admin_id, &root_names, &repos).await;
+
+        let mut global_issues: Vec<GlobalIssueItem> = Vec::new();
+        let mut global_patches: Vec<GlobalPatchItem> = Vec::new();
+        let repo_names: Vec<String> = repos.iter().take(24).map(|r| r.full_name.clone()).collect();
+        for chunk in repo_names.chunks(4) {
+            let f0 = async {
+                if let Some(rn) = chunk.first() {
+                    let (i, p) =
+                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
+                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
+                } else {
+                    None
+                }
+            };
+            let f1 = async {
+                if let Some(rn) = chunk.get(1) {
+                    let (i, p) =
+                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
+                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
+                } else {
+                    None
+                }
+            };
+            let f2 = async {
+                if let Some(rn) = chunk.get(2) {
+                    let (i, p) =
+                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
+                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
+                } else {
+                    None
+                }
+            };
+            let f3 = async {
+                if let Some(rn) = chunk.get(3) {
+                    let (i, p) =
+                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
+                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
+                } else {
+                    None
+                }
+            };
+            let (r0, r1, r2, r3) = tokio::join!(f0, f1, f2, f3);
+            for item in [r0, r1, r2, r3].into_iter().flatten() {
+                let (rn, iss, pat) = item;
+                if let Some(repo_rec) = repos.iter_mut().find(|r| r.full_name == rn) {
+                    repo_rec.issues_count = iss.iter().filter(|i| i.state == "open").count() as u64;
+                    repo_rec.patches_count = pat
+                        .iter()
+                        .filter(|p| matches!(p.state.as_str(), "open" | "draft"))
+                        .count() as u64;
+                }
+                for issue in iss {
+                    global_issues.push(GlobalIssueItem {
+                        repo: rn.clone(),
+                        issue,
+                    });
+                }
+                for patch in pat {
+                    global_patches.push(GlobalPatchItem {
+                        repo: rn.clone(),
+                        patch,
+                    });
+                }
+            }
+        }
+        global_issues.sort_by(|a, b| b.issue.updated_at.cmp(&a.issue.updated_at));
+        global_patches.sort_by(|a, b| b.patch.updated_at.cmp(&a.patch.updated_at));
+
+        let known_hosts = self
+            .state_dir
+            .as_ref()
+            .map(|dir| parse_known_hosts_file(&dir.join("mirror").join("known_hosts")))
+            .unwrap_or_default();
 
         Ok(VecoOverview {
             repos,
@@ -1461,6 +2067,9 @@ impl VecoBackend {
             folders,
             tokens,
             trash,
+            issues: global_issues,
+            patches: global_patches,
+            known_hosts,
             radicle_online,
             radicle_status,
             readyz,
@@ -1479,13 +2088,14 @@ impl VecoBackend {
         let pat_path = format!("/api/v1/veco/repo/{enc}/-/patches");
         let rel_path = format!("/api/v1/veco/repo/{enc}/-/releases");
 
-        let (sum_res, br_res, tag_res, iss_res, pat_res, rel_res) = tokio::join!(
+        let (sum_res, br_res, tag_res, iss_res, pat_res, rel_res, book_res) = tokio::join!(
             self.call_json("GET", &sum_path, caller, None),
             self.call_json("GET", &br_path, caller, None),
             self.call_json("GET", &tag_path, caller, None),
             self.call_json("GET", &iss_path, caller, None),
             self.call_json("GET", &pat_path, caller, None),
             self.call_json("GET", &rel_path, caller, None),
+            self.book(caller, repo, None),
         );
 
         let val = sum_res?;
@@ -1521,6 +2131,7 @@ impl VecoBackend {
             .filter(|p| matches!(s(p, "state").as_str(), "open" | "draft"))
             .count() as u64;
         summary.releases_count = arr_from(rel_res.ok(), "releases").len() as u64;
+        summary.has_book = book_res.ok().flatten().is_some();
         Ok(summary)
     }
 
@@ -1627,6 +2238,59 @@ impl VecoBackend {
             message: format!("organization {} created", req.name.trim()),
             redirect: None,
         })
+    }
+
+    pub async fn update_org(
+        &self,
+        caller: &Identity,
+        org: &str,
+        req: &UpdateOrgReq,
+    ) -> BffResult<ActionResult> {
+        let path = format!("/api/v1/veco/orgs/{}", encode_segment(org));
+        let mut payload = serde_json::Map::new();
+        if let Some(dn) = &req.display_name {
+            payload.insert("display_name".to_owned(), serde_json::json!(dn.trim()));
+        }
+        if let Some(d) = &req.description {
+            payload.insert("description".to_owned(), serde_json::json!(d.trim()));
+        }
+        if let Some(w) = &req.website {
+            payload.insert("website".to_owned(), serde_json::json!(w.trim()));
+        }
+        if let Some(v) = &req.visibility {
+            payload.insert("visibility".to_owned(), serde_json::json!(v.trim()));
+        }
+        let body = serde_json::Value::Object(payload);
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: format!("organization {org} updated"),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request(
+                "Update organization metadata with veco org",
+            )),
+        }
+    }
+
+    pub async fn delete_org(&self, caller: &Identity, org: &str) -> BffResult<ActionResult> {
+        let path = format!("/api/v1/veco/orgs/{}", encode_segment(org));
+        match self.call_json("DELETE", &path, caller, None).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: format!("organization {org} deleted"),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request(
+                "Remove empty organizations with veco org rm",
+            )),
+        }
     }
 
     pub async fn add_org_member(
@@ -1759,6 +2423,9 @@ impl VecoBackend {
         let mut payload = serde_json::Map::new();
         if let Some(d) = &req.description {
             payload.insert("description".to_owned(), serde_json::json!(d));
+        }
+        if let Some(w) = &req.website {
+            payload.insert("website".to_owned(), serde_json::json!(w));
         }
         if let Some(b) = &req.default_branch {
             payload.insert("default_branch".to_owned(), serde_json::json!(b));
@@ -2059,6 +2726,394 @@ impl VecoBackend {
         Ok(view)
     }
 
+    pub async fn files_list(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<Vec<String>> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:files:{actor}:{repo}:{r}");
+        if let Some(cached) = self.cache.get_json::<Vec<String>>(&cache_key).await {
+            return Ok(cached);
+        }
+        let enc = encode_path_segments(repo);
+        let mut files: Vec<String> = Vec::new();
+        let mut queue: Vec<(String, usize)> = vec![(String::new(), 0)];
+        let max_files = 4000usize;
+
+        let enc_ref = enc.as_str();
+        while !queue.is_empty() && files.len() < max_files {
+            let batch: Vec<(String, usize)> = queue.drain(..queue.len().min(4)).collect();
+            let fetch_dir = |item: Option<(String, usize)>| async move {
+                let Some((dir, depth)) = item else {
+                    return (Vec::new(), 0);
+                };
+                if depth > 10 {
+                    return (Vec::new(), depth);
+                }
+                let mut url = format!(
+                    "/api/v1/veco/repo/{enc_ref}/-/tree?rev={}",
+                    encode_segment(r)
+                );
+                if !dir.is_empty() {
+                    url.push_str("&path=");
+                    url.push_str(&encode_segment(&dir));
+                }
+                let entries = arr_from(
+                    self.call_json("GET", &url, caller, None).await.ok(),
+                    "entries",
+                );
+                (entries, depth)
+            };
+            let (r0, r1, r2, r3) = tokio::join!(
+                fetch_dir(batch.first().cloned()),
+                fetch_dir(batch.get(1).cloned()),
+                fetch_dir(batch.get(2).cloned()),
+                fetch_dir(batch.get(3).cloned()),
+            );
+            for (entries, depth) in [r0, r1, r2, r3] {
+                for e in entries {
+                    if files.len() >= max_files {
+                        break;
+                    }
+                    let kind = s(&e, "kind");
+                    let path = s(&e, "path");
+                    if path.is_empty() {
+                        continue;
+                    }
+                    if kind == "tree" {
+                        if depth < 10 {
+                            queue.push((path, depth + 1));
+                        }
+                    } else {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        files.sort();
+        files.dedup();
+        self.cache.put_json(cache_key, &files).await;
+        Ok(files)
+    }
+
+    pub async fn raw_file(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        file_path: &str,
+    ) -> BffResult<(Bytes, String)> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let enc = encode_path_segments(repo);
+        let raw_url = format!(
+            "/api/v1/veco/repo/{enc}/-/raw?rev={}&path={}",
+            encode_segment(r),
+            encode_segment(file_path)
+        );
+        if let Ok(bytes) = self.call_bytes("GET", &raw_url, caller, None, None).await {
+            return Ok((bytes, content_type_for_path(file_path).to_owned()));
+        }
+        let blob = self.blob(caller, repo, Some(r), file_path).await?;
+        let text = blob.raw_text.unwrap_or_default();
+        Ok((
+            Bytes::from(text.into_bytes()),
+            content_type_for_path(file_path).to_owned(),
+        ))
+    }
+
+    pub async fn rss_feed(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<String> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let (commits_res, releases_res) = tokio::join!(
+            self.commits(caller, repo, git_ref),
+            self.releases(caller, repo),
+        );
+        let commits = commits_res.unwrap_or_default();
+        let releases = releases_res.unwrap_or_default();
+        let ref_label = git_ref.unwrap_or("HEAD");
+        let title = xml_escape(&format!("{repo} ({ref_label})"));
+        let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        out.push_str("<rss version=\"2.0\">\n<channel>\n");
+        out.push_str(&format!("<title>{title}</title>\n"));
+        out.push_str(&format!(
+            "<description>Recent commits and releases for {}</description>\n",
+            xml_escape(repo)
+        ));
+        for rel in releases.into_iter().take(10) {
+            out.push_str("<item>\n");
+            out.push_str(&format!(
+                "<title>Release {}: {}</title>\n",
+                xml_escape(&rel.tag_name),
+                xml_escape(&rel.title)
+            ));
+            out.push_str(&format!(
+                "<guid isPermaLink=\"false\">release:{}:{}</guid>\n",
+                xml_escape(repo),
+                xml_escape(&rel.tag_name)
+            ));
+            if !rel.published_at.is_empty() {
+                out.push_str(&format!(
+                    "<pubDate>{}</pubDate>\n",
+                    xml_escape(&rel.published_at)
+                ));
+            }
+            out.push_str(&format!(
+                "<description>{}</description>\n",
+                xml_escape(&rel.body)
+            ));
+            out.push_str("</item>\n");
+        }
+        for c in commits.into_iter().take(30) {
+            out.push_str("<item>\n");
+            out.push_str(&format!(
+                "<title>{}: {}</title>\n",
+                xml_escape(&c.short_sha),
+                xml_escape(&c.message)
+            ));
+            out.push_str(&format!(
+                "<guid isPermaLink=\"false\">commit:{}:{}</guid>\n",
+                xml_escape(repo),
+                xml_escape(&c.sha)
+            ));
+            if !c.author.is_empty() {
+                out.push_str(&format!("<author>{}</author>\n", xml_escape(&c.author)));
+            }
+            if !c.date.is_empty() {
+                out.push_str(&format!("<pubDate>{}</pubDate>\n", xml_escape(&c.date)));
+            }
+            out.push_str(&format!(
+                "<description>{}</description>\n",
+                xml_escape(&c.body)
+            ));
+            out.push_str("</item>\n");
+        }
+        out.push_str("</channel>\n</rss>\n");
+        Ok(out)
+    }
+
+    pub async fn book(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<Option<RepoBook>> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:book:{actor}:{repo}:{r}");
+        if let Some(cached) = self.cache.get_json::<Option<RepoBook>>(&cache_key).await {
+            return Ok(cached);
+        }
+        let candidates = [
+            ("book/book.toml", "book/src"),
+            ("docs/docs.toml", "docs"),
+            ("wiki/wiki.toml", "wiki"),
+        ];
+        let mut detected: Option<RepoBook> = None;
+        for (manifest_path, default_src) in candidates {
+            let Ok(manifest_blob) = self.blob(caller, repo, Some(r), manifest_path).await else {
+                continue;
+            };
+            let Some(manifest_text) = manifest_blob.raw_text else {
+                continue;
+            };
+            let manifest_dir = manifest_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            let title = parse_simple_toml_string(&manifest_text, "title")
+                .unwrap_or_else(|| "Documentation".to_owned());
+            let src_dir = parse_simple_toml_string(&manifest_text, "src")
+                .map(|s| join_posix(manifest_dir, &s))
+                .unwrap_or_else(|| default_src.to_owned());
+            let summary_name = parse_simple_toml_string(&manifest_text, "summary")
+                .unwrap_or_else(|| "SUMMARY.md".to_owned());
+            let summary_path = join_posix(&src_dir, &summary_name);
+            let Ok(summary_blob) = self.blob(caller, repo, Some(r), &summary_path).await else {
+                continue;
+            };
+            let Some(summary_text) = summary_blob.raw_text else {
+                continue;
+            };
+            let items = parse_summary_md(&summary_text, &src_dir);
+            let mut flat = Vec::new();
+            flatten_book_items(&items, 0, &mut flat);
+            if !items.is_empty() && !flat.is_empty() {
+                detected = Some(RepoBook {
+                    title,
+                    manifest_path: manifest_path.to_owned(),
+                    src_dir,
+                    items,
+                    flat,
+                });
+                break;
+            }
+        }
+        self.cache.put_json(cache_key, &detected).await;
+        Ok(detected)
+    }
+
+    pub async fn book_chapter(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        slug: &str,
+    ) -> BffResult<RepoBookChapter> {
+        let book = self
+            .book(caller, repo, git_ref)
+            .await?
+            .ok_or_else(|| BffError::not_found("repository has no documentation book"))?;
+        let entry = book
+            .flat
+            .iter()
+            .find(|e| e.slug == slug)
+            .or_else(|| book.flat.first())
+            .ok_or_else(|| BffError::not_found("book chapter not found"))?;
+        let blob = self.blob(caller, repo, git_ref, &entry.path).await?;
+        let html = blob
+            .markdown_html
+            .or_else(|| blob.raw_text.map(|t| render_markdown_safe(&t)))
+            .unwrap_or_default();
+        Ok(RepoBookChapter {
+            slug: entry.slug.clone(),
+            title: entry.title.clone(),
+            path: entry.path.clone(),
+            html,
+        })
+    }
+
+    pub async fn compare(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> BffResult<CompareResult> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let (base_res, head_res) = tokio::join!(
+            self.commits(caller, repo, Some(base)),
+            self.commits(caller, repo, Some(head)),
+        );
+        let base_commits = base_res.unwrap_or_default();
+        let head_commits = head_res.unwrap_or_default();
+        let base_shas: HashSet<String> = base_commits.into_iter().map(|c| c.sha).collect();
+        let unique_commits: Vec<GitCommitItem> = head_commits
+            .into_iter()
+            .filter(|c| !base_shas.contains(&c.sha))
+            .collect();
+
+        let mut combined_diff = String::new();
+        for c in unique_commits.iter().take(15) {
+            if let Ok(detail) = self.commit_detail(caller, repo, &c.sha).await
+                && let Some(d) = detail.diff
+                && !d.trim().is_empty()
+            {
+                if !combined_diff.is_empty() {
+                    combined_diff.push('\n');
+                }
+                combined_diff.push_str(&d);
+            }
+        }
+        let files = split_unified_diff(&combined_diff);
+        Ok(CompareResult {
+            base: base.to_owned(),
+            head: head.to_owned(),
+            commits: unique_commits,
+            files,
+            diff: combined_diff,
+        })
+    }
+
+    pub async fn branches_info(&self, caller: &Identity, repo: &str) -> BffResult<Vec<BranchInfo>> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let summary = self.repo_summary(caller, repo).await?;
+        let def = if summary.default_branch.is_empty() {
+            "main".to_owned()
+        } else {
+            summary.default_branch.clone()
+        };
+        let branches: Vec<String> = if summary.branches.is_empty() {
+            vec![def.clone()]
+        } else {
+            summary.branches.clone()
+        };
+        let def_commits = self
+            .commits(caller, repo, Some(&def))
+            .await
+            .unwrap_or_default();
+        let def_set: HashSet<String> = def_commits.iter().map(|c| c.sha.clone()).collect();
+        let def_last = def_commits.first().cloned();
+
+        let mut out: Vec<BranchInfo> = Vec::with_capacity(branches.len());
+        let mut others: Vec<String> = Vec::new();
+        for b in branches {
+            if b == def {
+                out.push(BranchInfo {
+                    name: b,
+                    is_default: true,
+                    ahead: 0,
+                    behind: 0,
+                    last_commit: def_last.clone(),
+                });
+            } else {
+                others.push(b);
+            }
+        }
+        let def_set_ref = &def_set;
+        let def_commits_ref = &def_commits;
+        for chunk in others.chunks(4) {
+            let load_one = |name: Option<String>| async move {
+                let b = name?;
+                let cs = self
+                    .commits(caller, repo, Some(&b))
+                    .await
+                    .unwrap_or_default();
+                let b_set: HashSet<&str> = cs.iter().map(|c| c.sha.as_str()).collect();
+                let ahead = cs.iter().filter(|c| !def_set_ref.contains(&c.sha)).count() as u32;
+                let behind = def_commits_ref
+                    .iter()
+                    .filter(|c| !b_set.contains(c.sha.as_str()))
+                    .count() as u32;
+                Some(BranchInfo {
+                    name: b,
+                    is_default: false,
+                    ahead,
+                    behind,
+                    last_commit: cs.into_iter().next(),
+                })
+            };
+            let (b0, b1, b2, b3) = tokio::join!(
+                load_one(chunk.first().cloned()),
+                load_one(chunk.get(1).cloned()),
+                load_one(chunk.get(2).cloned()),
+                load_one(chunk.get(3).cloned()),
+            );
+            for item in [b0, b1, b2, b3].into_iter().flatten() {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn commits(
         &self,
         caller: &Identity,
@@ -2271,8 +3326,18 @@ impl VecoBackend {
     }
 
     pub async fn patches(&self, caller: &Identity, repo: &str) -> BffResult<Vec<GitPatch>> {
-        let path = format!("/api/v1/veco/repo/{}/-/patches", encode_path_segments(repo));
-        let val = self.call_json("GET", &path, caller, None).await?;
+        let enc = encode_path_segments(repo);
+        let path = format!("/api/v1/veco/repo/{enc}/-/patches");
+        let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
+        let (val_res, sum_res) = tokio::join!(
+            self.call_json("GET", &path, caller, None),
+            self.call_json("GET", &sum_path, caller, None),
+        );
+        let val = val_res?;
+        let repo_checks = sum_res
+            .ok()
+            .map(|sv| parse_ci_statuses(&sv))
+            .unwrap_or_default();
         Ok(arr_from(Some(val), "patches")
             .into_iter()
             .map(|p| {
@@ -2304,6 +3369,10 @@ impl VecoBackend {
                                     }
                                     _ => "comment".to_owned(),
                                 };
+                                let rb = {
+                                    let b = s(r, "body");
+                                    if b.is_empty() { s(r, "summary") } else { b }
+                                };
                                 PatchReview {
                                     id: s(r, "id"),
                                     author: {
@@ -2311,10 +3380,8 @@ impl VecoBackend {
                                         if a.is_empty() { s(r, "reviewer") } else { a }
                                     },
                                     verdict,
-                                    body: {
-                                        let b = s(r, "body");
-                                        if b.is_empty() { s(r, "summary") } else { b }
-                                    },
+                                    body_html: Some(render_markdown_safe(&rb)),
+                                    body: rb,
                                     path: None,
                                     line: None,
                                     created_at: s(r, "created_at"),
@@ -2338,6 +3405,7 @@ impl VecoBackend {
                                 id: s(c, "id"),
                                 author: s(c, "author"),
                                 verdict: "comment".to_owned(),
+                                body_html: Some(render_markdown_safe(&cb)),
                                 body: cb,
                                 path: fp,
                                 line: ln,
@@ -2353,6 +3421,11 @@ impl VecoBackend {
                             });
                         }
                     }
+                }
+
+                let mut checks = parse_ci_statuses(&p);
+                if checks.is_empty() {
+                    checks = repo_checks.clone();
                 }
 
                 GitPatch {
@@ -2372,7 +3445,7 @@ impl VecoBackend {
                     labels: s_arr(p.get("labels")),
                     reviews,
                     comments,
-                    checks: Vec::new(),
+                    checks,
                     files: p
                         .get("files")
                         .and_then(|a| a.as_array())
@@ -2564,8 +3637,8 @@ impl VecoBackend {
                                     ReleaseAsset {
                                         id: aid,
                                         download_url: format!(
-                                            "/api/v1/veco/repo/{}/-/releases/{}/assets/{}",
-                                            encode_path_segments(repo),
+                                            "/bff/v1/veco/repo/{}/releases/{}/assets/{}",
+                                            encode_repo_id(repo),
                                             encode_segment(&tag),
                                             encode_segment(&name)
                                         ),
@@ -2652,6 +3725,25 @@ impl VecoBackend {
             message: format!("uploaded asset '{filename}' to {tag}"),
             redirect: None,
         })
+    }
+
+    pub async fn download_release_asset(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        tag: &str,
+        filename: &str,
+    ) -> BffResult<Bytes> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/releases/{}/assets/{}",
+            encode_path_segments(repo),
+            encode_segment(tag),
+            encode_segment(filename)
+        );
+        self.call_bytes("GET", &path, caller, None, None).await
     }
 
     pub async fn wiki(&self, caller: &Identity, repo: &str) -> BffResult<Vec<WikiPage>> {
@@ -2749,23 +3841,40 @@ impl VecoBackend {
         repo: &str,
         req: &SaveMirrorReq,
     ) -> BffResult<ActionResult> {
-        let path = format!("/api/v1/veco/repo/{}/-/mirrors", encode_path_segments(repo));
+        let enc = encode_path_segments(repo);
+        let path = format!("/api/v1/veco/repo/{enc}/-/mirrors");
         let dir = match req.direction.as_str() {
             "two-way" | "two_way" | "both" => "both",
             "pull" => "pull",
             _ => "push",
         };
-        let name = if req.name.trim().is_empty() {
-            "origin".to_owned()
-        } else {
+        let trimmed_url = req.url.trim();
+        let existing = self.mirrors(caller, repo).await.unwrap_or_default();
+        let matched = existing.iter().find(|m| m.url == trimmed_url);
+        if let Some(m) = matched
+            && !m.id.is_empty()
+        {
+            let del_path = format!(
+                "/api/v1/veco/repo/{enc}/-/mirrors?id={}",
+                encode_segment(&m.id)
+            );
+            let _ = self.call_json("DELETE", &del_path, caller, None).await;
+        }
+        let name = if !req.name.trim().is_empty() {
             req.name.trim().to_owned()
+        } else if let Some(m) = matched
+            && !m.name.is_empty()
+        {
+            m.name.clone()
+        } else {
+            derive_mirror_name(trimmed_url, &existing)
         };
-        let body = serde_json::json!({ "name": name, "url": req.url.trim(), "direction": dir });
+        let body = serde_json::json!({ "name": name, "url": trimmed_url, "direction": dir });
         let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
         self.cache.invalidate_all();
         Ok(ActionResult {
             ok: true,
-            message: format!("mirror {} saved", req.url.trim()),
+            message: format!("mirror {trimmed_url} saved ({name})"),
             redirect: None,
         })
     }
@@ -2834,9 +3943,10 @@ impl VecoBackend {
     pub async fn radicle(&self, caller: &Identity, repo: &str) -> BffResult<RadicleRepoState> {
         let enc = encode_path_segments(repo);
         let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
+        let admin_id = self.service_admin_identity(caller);
         let (sum_res, status_res) = tokio::join!(
             self.call_json("GET", &sum_path, caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/status", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/status", &admin_id, None),
         );
         let sum = sum_res.unwrap_or_default();
         let rec = sum.get("repo").unwrap_or(&sum);
@@ -2854,7 +3964,12 @@ impl VecoBackend {
             .map(str::to_owned);
         Ok(RadicleRepoState {
             publish: published,
-            scope: "all".to_owned(),
+            scope: rad
+                .and_then(|r| r.get("scope"))
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.is_empty())
+                .unwrap_or("all")
+                .to_owned(),
             rid,
             published,
             delegates: s_arr(rad.and_then(|r| r.get("delegates"))),
@@ -2875,6 +3990,7 @@ impl VecoBackend {
         caller: &Identity,
         repo: &str,
         publish: bool,
+        scope: Option<&str>,
     ) -> BffResult<ActionResult> {
         let op = if publish {
             "rad/publish"
@@ -2882,7 +3998,10 @@ impl VecoBackend {
             "rad/unpublish"
         };
         let path = format!("/api/v1/veco/repo/{}/-/{op}", encode_path_segments(repo));
-        let body = serde_json::json!({});
+        let body = match scope {
+            Some(sc) if !sc.trim().is_empty() => serde_json::json!({ "scope": sc.trim() }),
+            _ => serde_json::json!({}),
+        };
         let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
         self.cache.invalidate_all();
         Ok(ActionResult {
@@ -2931,6 +4050,10 @@ impl VecoBackend {
             .into_iter()
             .map(parse_mirror)
             .collect();
+        let collaborators = parse_collaborators(rec);
+        let branch_protections = parse_branch_protections(rec);
+        let labels = parse_labels(rec);
+        let milestones = parse_milestones(rec);
         Ok(RepoSettingsView {
             webhooks,
             deploy_keys,
@@ -2949,9 +4072,14 @@ impl VecoBackend {
                 .unwrap_or("main")
                 .to_owned(),
             description: s(rec, "description"),
+            website: s(rec, "website"),
             topics: s_arr(rec.get("topics")),
             mirrors,
             radicle: rad_res.unwrap_or_default(),
+            collaborators,
+            branch_protections,
+            labels,
+            milestones,
         })
     }
 
@@ -3055,6 +4183,357 @@ impl VecoBackend {
         Ok(ActionResult {
             ok: true,
             message: "deploy key removed".to_owned(),
+            redirect: None,
+        })
+    }
+
+    pub async fn add_collaborator(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &CollaboratorReq,
+    ) -> BffResult<ActionResult> {
+        let user = req.username.trim();
+        if user.is_empty() {
+            return Err(BffError::bad_request("username is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/collaborators",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({ "username": user, "permission": req.permission });
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => Ok(ActionResult {
+                ok: true,
+                message: format!("added collaborator {user}"),
+                redirect: None,
+            }),
+            Err(_) => Err(BffError::bad_request(
+                "Configure repository access rules in veco ACL policy (/api/v1/veco/acl/policy)",
+            )),
+        }
+    }
+
+    pub async fn remove_collaborator(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        username: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/collaborators/{}",
+            encode_path_segments(repo),
+            encode_segment(username)
+        );
+        match self.call_json("DELETE", &path, caller, None).await {
+            Ok(_) => Ok(ActionResult {
+                ok: true,
+                message: format!("removed collaborator {username}"),
+                redirect: None,
+            }),
+            Err(_) => Err(BffError::bad_request(
+                "Configure repository access rules in veco ACL policy (/api/v1/veco/acl/policy)",
+            )),
+        }
+    }
+
+    pub async fn add_branch_protection(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &BranchProtectionReq,
+    ) -> BffResult<ActionResult> {
+        let pattern = req.branch_pattern.trim();
+        if pattern.is_empty() {
+            return Err(BffError::bad_request("branch pattern is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/branch-protections",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({
+            "branch_pattern": pattern,
+            "block_force_push": req.block_force_push,
+            "require_approvals": req.require_approvals,
+            "require_ci": req.require_ci,
+        });
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => Ok(ActionResult {
+                ok: true,
+                message: format!("branch protection '{pattern}' saved"),
+                redirect: None,
+            }),
+            Err(_) => Err(BffError::bad_request(
+                "Configure branch protection rules in veco ACL policy (/api/v1/veco/acl/policy)",
+            )),
+        }
+    }
+
+    pub async fn delete_branch_protection(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        rule_id: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/branch-protections/{}",
+            encode_path_segments(repo),
+            encode_segment(rule_id)
+        );
+        match self.call_json("DELETE", &path, caller, None).await {
+            Ok(_) => Ok(ActionResult {
+                ok: true,
+                message: "branch protection removed".to_owned(),
+                redirect: None,
+            }),
+            Err(_) => Err(BffError::bad_request(
+                "Configure branch protection rules in veco ACL policy (/api/v1/veco/acl/policy)",
+            )),
+        }
+    }
+
+    pub async fn create_label(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &CreateLabelReq,
+    ) -> BffResult<ActionResult> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(BffError::bad_request("label name is required"));
+        }
+        let path = format!("/api/v1/veco/repo/{}/-/labels", encode_path_segments(repo));
+        let body = serde_json::json!({
+            "name": name,
+            "color": if req.color.trim().is_empty() { "#6b7280" } else { req.color.trim() },
+            "description": req.description.trim(),
+        });
+        let _ = self.call_json("POST", &path, caller, Some(&body)).await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("label '{name}' created"),
+            redirect: None,
+        })
+    }
+
+    pub async fn delete_label(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        name: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/labels/{}",
+            encode_path_segments(repo),
+            encode_segment(name)
+        );
+        let _ = self.call_json("DELETE", &path, caller, None).await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("label '{name}' deleted"),
+            redirect: None,
+        })
+    }
+
+    pub async fn create_milestone(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &CreateMilestoneReq,
+    ) -> BffResult<ActionResult> {
+        let title = req.title.trim();
+        if title.is_empty() {
+            return Err(BffError::bad_request("milestone title is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/milestones",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({ "title": title, "due_on": req.due_on });
+        let _ = self.call_json("POST", &path, caller, Some(&body)).await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("milestone '{title}' created"),
+            redirect: None,
+        })
+    }
+
+    pub async fn delete_milestone(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        title: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/milestones/{}",
+            encode_path_segments(repo),
+            encode_segment(title)
+        );
+        let _ = self.call_json("DELETE", &path, caller, None).await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("milestone '{title}' deleted"),
+            redirect: None,
+        })
+    }
+
+    pub async fn update_user_profile(
+        &self,
+        caller: &Identity,
+        req: &UpdateUserProfileReq,
+    ) -> BffResult<ActionResult> {
+        let user = caller
+            .user
+            .as_deref()
+            .ok_or_else(|| BffError::unauthorized("sign in required"))?;
+        let path = format!("/api/v1/veco/users/{}", encode_segment(user));
+        let body = serde_json::json!({
+            "display_name": req.full_name,
+            "bio": req.bio,
+            "location": req.location,
+            "website": req.website,
+            "did": req.radicle_did,
+        });
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: "profile updated".to_owned(),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request(
+                "User profiles are synced from OIDC identity provider",
+            )),
+        }
+    }
+
+    pub async fn add_gpg_key(
+        &self,
+        caller: &Identity,
+        req: &AddGpgKeyReq,
+    ) -> BffResult<ActionResult> {
+        let user = caller
+            .user
+            .as_deref()
+            .ok_or_else(|| BffError::unauthorized("sign in required"))?;
+        let key_id = req.key_id.trim();
+        if key_id.is_empty() && req.public_key.trim().is_empty() {
+            return Err(BffError::bad_request(
+                "GPG key ID or public key is required",
+            ));
+        }
+        let path = format!("/api/v1/veco/users/{}/gpg-keys", encode_segment(user));
+        let body = serde_json::json!({
+            "key_id": key_id,
+            "public_key": req.public_key.trim(),
+            "email": req.email.trim(),
+        });
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: "GPG key added".to_owned(),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request("Add GPG keys via veco user gpg add")),
+        }
+    }
+
+    pub async fn delete_gpg_key(&self, caller: &Identity, key_id: &str) -> BffResult<ActionResult> {
+        let user = caller
+            .user
+            .as_deref()
+            .ok_or_else(|| BffError::unauthorized("sign in required"))?;
+        let path = format!(
+            "/api/v1/veco/users/{}/gpg-keys/{}",
+            encode_segment(user),
+            encode_segment(key_id)
+        );
+        match self.call_json("DELETE", &path, caller, None).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: "GPG key removed".to_owned(),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request(
+                "Remove GPG keys via veco user gpg rm",
+            )),
+        }
+    }
+
+    pub async fn set_mirror_namespace(
+        &self,
+        caller: &Identity,
+        req: &MirrorNamespaceReq,
+    ) -> BffResult<ActionResult> {
+        let owner = req.owner.trim();
+        let ns = req.namespace.trim();
+        if owner.is_empty() {
+            return Err(BffError::bad_request("owner is required"));
+        }
+        let path = format!("/api/v1/veco/mirrors/namespace/{}", encode_segment(owner));
+        let body = serde_json::json!({ "namespace": ns });
+        match self.call_json("POST", &path, caller, Some(&body)).await {
+            Ok(_) => {
+                self.cache.invalidate_all();
+                Ok(ActionResult {
+                    ok: true,
+                    message: format!("mirror namespace updated for {owner}"),
+                    redirect: None,
+                })
+            }
+            Err(_) => Err(BffError::bad_request(
+                "Set user mirror namespaces with: veco mirror namespace <user> <ns>",
+            )),
+        }
+    }
+
+    pub async fn trust_mirror_hostkey(
+        &self,
+        _caller: &Identity,
+        req: &TrustHostkeyReq,
+    ) -> BffResult<ActionResult> {
+        let host = req.host.trim();
+        let key_type = req.key_type.trim();
+        let fp = req.fingerprint.trim();
+        if host.is_empty() || key_type.is_empty() || fp.is_empty() {
+            return Err(BffError::bad_request(
+                "host, key_type, and fingerprint are required",
+            ));
+        }
+        let Some(state_dir) = &self.state_dir else {
+            return Err(BffError::bad_request(
+                "Use veco mirror trust-hostkey to pin SSH host keys",
+            ));
+        };
+        let path = state_dir.join("mirror").join("known_hosts");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| BffError::internal(format!("failed to create mirror dir: {e}")))?;
+        }
+        let line = format!("{host} {key_type} {fp}");
+        let prev = std::fs::read_to_string(&path).unwrap_or_default();
+        if !prev.lines().any(|l| l.trim() == line) {
+            let mut next = prev;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(&line);
+            next.push('\n');
+            std::fs::write(&path, next)
+                .map_err(|e| BffError::internal(format!("failed to write known_hosts: {e}")))?;
+        }
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("trusted SSH host key for {host}"),
             redirect: None,
         })
     }
@@ -3389,10 +4868,16 @@ fn parse_org(o: serde_json::Value) -> GitOrgSummary {
         },
         name,
         description: s(&o, "description"),
+        website: s(&o, "website"),
         visibility: {
             let v = s(&o, "visibility");
             if v.is_empty() { "public".to_owned() } else { v }
         },
+        mirror_namespace: o
+            .get("mirror_namespace")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
         members,
         teams,
     }
@@ -3579,6 +5064,12 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
         .and_then(|x| x.as_str())
         .map(str::to_owned);
 
+    let ci_statuses = parse_ci_statuses(&v);
+    let collaborators = parse_collaborators(rec);
+    let branch_protections = parse_branch_protections(rec);
+    let labels = parse_labels(rec);
+    let milestones = parse_milestones(rec);
+
     GitRepoSummary {
         owner,
         name,
@@ -3617,6 +5108,12 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
         radicle_rid,
         radicle_delegates,
         radicle_last_sync,
+        ci_statuses,
+        has_book: false,
+        collaborators,
+        branch_protections,
+        labels,
+        milestones,
         updated_at: s(rec, "updated_at"),
     }
 }
@@ -3654,6 +5151,7 @@ fn parse_commit(v: serde_json::Value) -> GitCommitItem {
     GitCommitItem {
         short_sha: sha.chars().take(10).collect(),
         sha,
+        branch: s(&v, "branch"),
         message: subject,
         body: full_msg,
         author,
@@ -3663,5 +5161,656 @@ fn parse_commit(v: serde_json::Value) -> GitCommitItem {
         additions: v.get("additions").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         deletions: v.get("deletions").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         diff: v.get("diff").and_then(|x| x.as_str()).map(str::to_owned),
+    }
+}
+
+fn parse_ci_statuses(v: &serde_json::Value) -> Vec<CiCheck> {
+    let rec = v.get("repo").unwrap_or(v);
+    let raw = v
+        .get("latest_ci_statuses")
+        .or_else(|| v.get("ci_statuses"))
+        .or_else(|| rec.get("ci_statuses"))
+        .or_else(|| v.get("checks"));
+    raw.and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|c| CiCheck {
+                    commit: s(c, "commit"),
+                    context: {
+                        let ctx = s(c, "context");
+                        if ctx.is_empty() { s(c, "name") } else { ctx }
+                    },
+                    state: s(c, "state"),
+                    target_url: c
+                        .get("target_url")
+                        .and_then(|x| x.as_str())
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_owned),
+                    description: s(c, "description"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_collaborators(rec: &serde_json::Value) -> Vec<RepoCollaborator> {
+    rec.get("collaborators")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let username = s(c, "username");
+                    if username.is_empty() {
+                        return None;
+                    }
+                    let perm = {
+                        let p = s(c, "permission");
+                        if p.is_empty() { "write".to_owned() } else { p }
+                    };
+                    Some(RepoCollaborator {
+                        username,
+                        permission: perm,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_branch_protections(rec: &serde_json::Value) -> Vec<BranchProtection> {
+    rec.get("branch_protections")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|b| BranchProtection {
+                    id: s(b, "id"),
+                    branch_pattern: {
+                        let p = s(b, "branch_pattern");
+                        if p.is_empty() { s(b, "pattern") } else { p }
+                    },
+                    block_force_push: b
+                        .get("block_force_push")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(true),
+                    require_approvals: b
+                        .get("require_approvals")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0) as u32,
+                    require_ci: b
+                        .get("require_ci")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_labels(rec: &serde_json::Value) -> Vec<RepoLabel> {
+    rec.get("labels")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| {
+                    let name = s(l, "name");
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(RepoLabel {
+                        name,
+                        color: {
+                            let c = s(l, "color");
+                            if c.is_empty() {
+                                "#6b7280".to_owned()
+                            } else {
+                                c
+                            }
+                        },
+                        description: s(l, "description"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_milestones(rec: &serde_json::Value) -> Vec<RepoMilestone> {
+    rec.get("milestones")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let title = s(m, "title");
+                    if title.is_empty() {
+                        return None;
+                    }
+                    Some(RepoMilestone {
+                        title,
+                        state: {
+                            let st = s(m, "state");
+                            if st.is_empty() { "open".to_owned() } else { st }
+                        },
+                        due_on: m
+                            .get("due_on")
+                            .and_then(|x| x.as_str())
+                            .filter(|x| !x.is_empty())
+                            .map(str::to_owned),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn root_owner_of(ns: &str) -> &str {
+    let trimmed = ns.trim_matches('/');
+    trimmed.split('/').next().unwrap_or(trimmed)
+}
+
+fn derive_folder_chain(full_path: &str) -> Vec<GitFolder> {
+    let segs: Vec<&str> = full_path
+        .split('/')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .collect();
+    if segs.len() < 2 {
+        return Vec::new();
+    }
+    let root = segs[0].to_owned();
+    let mut out = Vec::with_capacity(segs.len() - 1);
+    for i in 1..segs.len() {
+        let rel = segs[1..=i].join("/");
+        let fp = format!("{root}/{rel}");
+        out.push(GitFolder {
+            root: root.clone(),
+            path: rel,
+            full_path: fp,
+        });
+    }
+    out
+}
+
+fn can_read_repo(
+    caller: &Identity,
+    is_admin: bool,
+    repo: &GitRepoSummary,
+    orgs: &[GitOrgSummary],
+) -> bool {
+    if !repo.private || is_admin {
+        return true;
+    }
+    let Some(user) = caller.user.as_deref() else {
+        return false;
+    };
+    let root = root_owner_of(&repo.owner);
+    if root.eq_ignore_ascii_case(user) {
+        return true;
+    }
+    if repo
+        .collaborators
+        .iter()
+        .any(|c| c.username.eq_ignore_ascii_case(user))
+    {
+        return true;
+    }
+    orgs.iter().any(|o| {
+        o.name.eq_ignore_ascii_case(root) && o.members.iter().any(|m| m.eq_ignore_ascii_case(user))
+    })
+}
+
+fn parse_known_hosts_file(path: &std::path::Path) -> Vec<KnownHostEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let raw_host = parts[0].split(',').next().unwrap_or(parts[0]);
+        let host = raw_host
+            .strip_prefix('[')
+            .and_then(|s| s.split_once("]:").map(|(h, _)| h))
+            .unwrap_or(raw_host)
+            .to_owned();
+        let key_type = parts[1].to_owned();
+        let key_body = parts[2];
+        let fingerprint = if key_body.starts_with("SHA256:") || key_body.starts_with("MD5:") {
+            key_body.to_owned()
+        } else {
+            let short: String = key_body.chars().take(32).collect();
+            format!("key:{short}")
+        };
+        out.push(KnownHostEntry {
+            host,
+            key_type,
+            fingerprint,
+            pinned: true,
+        });
+    }
+    out
+}
+
+fn derive_mirror_name(url: &str, existing: &[MirrorLink]) -> String {
+    let used: HashSet<&str> = existing.iter().map(|m| m.name.as_str()).collect();
+    let host = if let Some(after_at) = url.split_once('@').map(|(_, r)| r) {
+        after_at
+            .split([':', '/'])
+            .next()
+            .unwrap_or("remote")
+            .to_ascii_lowercase()
+    } else if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("ssh://"))
+        .or_else(|| url.strip_prefix("git://"))
+    {
+        rest.split(['/', ':'])
+            .next()
+            .unwrap_or("remote")
+            .to_ascii_lowercase()
+    } else {
+        "remote".to_owned()
+    };
+    let base = if host.contains("github.com") {
+        "github".to_owned()
+    } else if host.contains("codeberg.org") {
+        "codeberg".to_owned()
+    } else if host.contains("gitlab.com") {
+        "gitlab".to_owned()
+    } else {
+        let cleaned: String = host
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches('-');
+        if trimmed.is_empty() {
+            "mirror".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    let mut name = base.clone();
+    let mut idx = 2u32;
+    while used.contains(name.as_str()) {
+        name = format!("{base}-{idx}");
+        idx += 1;
+    }
+    name
+}
+
+fn join_posix(base: &str, rel: &str) -> String {
+    let clean_rel = rel.trim_start_matches("./").trim_start_matches('/');
+    let clean_base = base.trim_end_matches('/');
+    if clean_base.is_empty() || clean_base == "." {
+        clean_rel.to_owned()
+    } else {
+        format!("{clean_base}/{clean_rel}")
+    }
+}
+
+fn parse_simple_toml_string(toml: &str, key: &str) -> Option<String> {
+    for raw in toml.lines() {
+        let line = raw.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, rest)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() != key {
+            continue;
+        }
+        let val = rest.trim();
+        if let Some(inner) = val.strip_prefix('"')
+            && let Some(end) = inner.find('"')
+        {
+            return Some(inner[..end].to_owned());
+        }
+    }
+    None
+}
+
+fn parse_summary_md(summary: &str, src_dir: &str) -> Vec<BookItem> {
+    let mut roots: Vec<BookItem> = Vec::new();
+    let mut stack: Vec<(usize, BookItem)> = Vec::new();
+
+    let flush_stack =
+        |stack: &mut Vec<(usize, BookItem)>, roots: &mut Vec<BookItem>, min_indent: usize| {
+            while let Some((top_indent, _)) = stack.last() {
+                if *top_indent < min_indent {
+                    break;
+                }
+                let (_, done) = stack.pop().unwrap();
+                if let Some((_, parent)) = stack.last_mut() {
+                    parent.children.push(done);
+                } else {
+                    roots.push(done);
+                }
+            }
+        };
+
+    for raw_line in summary.replace("\r\n", "\n").lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(title) = trimmed.strip_prefix("# ") {
+            let t = title.trim();
+            if roots.is_empty() && stack.is_empty() && t.eq_ignore_ascii_case("summary") {
+                continue;
+            }
+            flush_stack(&mut stack, &mut roots, 0);
+            roots.push(BookItem {
+                kind: "part".to_owned(),
+                title: t.to_owned(),
+                path: String::new(),
+                slug: String::new(),
+                children: Vec::new(),
+            });
+            continue;
+        }
+        if (trimmed.len() >= 3 && trimmed.chars().all(|c| c == '-'))
+            || (trimmed.len() >= 3 && trimmed.chars().all(|c| c == '*'))
+            || (trimmed.len() >= 3 && trimmed.chars().all(|c| c == '_'))
+        {
+            flush_stack(&mut stack, &mut roots, 0);
+            roots.push(BookItem {
+                kind: "divider".to_owned(),
+                title: String::new(),
+                path: String::new(),
+                slug: String::new(),
+                children: Vec::new(),
+            });
+            continue;
+        }
+
+        let mut indent = 0usize;
+        let mut rest_idx = 0usize;
+        for (idx, ch) in raw_line.char_indices() {
+            match ch {
+                ' ' => indent += 1,
+                '\t' => indent += 2,
+                _ => {
+                    rest_idx = idx;
+                    break;
+                }
+            }
+        }
+        let rest = &raw_line[rest_idx..];
+        let Some(after_bullet) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) else {
+            continue;
+        };
+        let after_bullet = after_bullet.trim_start();
+        let Some(after_lb) = after_bullet.strip_prefix('[') else {
+            continue;
+        };
+        let Some((title, after_rb)) = after_lb.split_once("](") else {
+            continue;
+        };
+        let Some((raw_href, _)) = after_rb.split_once(')') else {
+            continue;
+        };
+        let title = title.trim().to_owned();
+        let href = raw_href.trim();
+        let item = if href.is_empty() {
+            BookItem {
+                kind: "draft".to_owned(),
+                title,
+                path: String::new(),
+                slug: String::new(),
+                children: Vec::new(),
+            }
+        } else {
+            let clean = href.trim_start_matches("./");
+            let slug = clean
+                .strip_suffix(".md")
+                .or_else(|| clean.strip_suffix(".MD"))
+                .unwrap_or(clean)
+                .to_owned();
+            BookItem {
+                kind: "chapter".to_owned(),
+                title,
+                path: join_posix(src_dir, clean),
+                slug,
+                children: Vec::new(),
+            }
+        };
+        flush_stack(&mut stack, &mut roots, indent);
+        stack.push((indent, item));
+    }
+    flush_stack(&mut stack, &mut roots, 0);
+    roots
+}
+
+fn flatten_book_items(items: &[BookItem], depth: usize, out: &mut Vec<BookFlatEntry>) {
+    for item in items {
+        if !item.path.is_empty()
+            && !item.slug.is_empty()
+            && (item.kind.is_empty() || item.kind == "chapter")
+        {
+            out.push(BookFlatEntry {
+                title: item.title.clone(),
+                path: item.path.clone(),
+                slug: item.slug.clone(),
+                depth,
+            });
+        }
+        if !item.children.is_empty() {
+            flatten_book_items(&item.children, depth + 1, out);
+        }
+    }
+}
+
+fn split_unified_diff(diff: &str) -> Vec<PatchFileDiff> {
+    let mut files: Vec<PatchFileDiff> = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_status = "modified".to_owned();
+    let mut cur_buf = String::new();
+    let mut cur_add = 0u32;
+    let mut cur_del = 0u32;
+
+    let flush = |files: &mut Vec<PatchFileDiff>,
+                 cur_path: &mut String,
+                 cur_status: &mut String,
+                 cur_buf: &mut String,
+                 cur_add: &mut u32,
+                 cur_del: &mut u32| {
+        if !cur_path.is_empty() {
+            files.push(PatchFileDiff {
+                path: std::mem::take(cur_path),
+                status: std::mem::replace(cur_status, "modified".to_owned()),
+                additions: *cur_add,
+                deletions: *cur_del,
+                patch: std::mem::take(cur_buf),
+            });
+            *cur_add = 0;
+            *cur_del = 0;
+        }
+    };
+
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(
+                &mut files,
+                &mut cur_path,
+                &mut cur_status,
+                &mut cur_buf,
+                &mut cur_add,
+                &mut cur_del,
+            );
+            let b_part = rest.split_whitespace().nth(1).unwrap_or("file");
+            cur_path = b_part.strip_prefix("b/").unwrap_or(b_part).to_owned();
+            cur_buf.push_str(line);
+            cur_buf.push('\n');
+            continue;
+        }
+        if cur_path.is_empty() {
+            continue;
+        }
+        if line.starts_with("new file mode") {
+            cur_status = "added".to_owned();
+        } else if line.starts_with("deleted file mode") {
+            cur_status = "deleted".to_owned();
+        } else if line.starts_with("rename to ") {
+            cur_status = "renamed".to_owned();
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            cur_add += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            cur_del += 1;
+        }
+        cur_buf.push_str(line);
+        cur_buf.push('\n');
+    }
+    flush(
+        &mut files,
+        &mut cur_path,
+        &mut cur_status,
+        &mut cur_buf,
+        &mut cur_add,
+        &mut cur_del,
+    );
+    files
+}
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "json" => "application/json; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "wasm" => "application/wasm",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derives_nested_folder_chains() {
+        let chain = derive_folder_chain("org/team/sub");
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].root, "org");
+        assert_eq!(chain[0].path, "team");
+        assert_eq!(chain[0].full_path, "org/team");
+        assert_eq!(chain[1].root, "org");
+        assert_eq!(chain[1].path, "team/sub");
+        assert_eq!(chain[1].full_path, "org/team/sub");
+        assert!(derive_folder_chain("single").is_empty());
+    }
+
+    #[test]
+    fn derives_unique_mirror_names() {
+        let mut existing = Vec::new();
+        let n1 = derive_mirror_name("git@github.com:org/repo.git", &existing);
+        assert_eq!(n1, "github");
+        existing.push(MirrorLink {
+            name: n1,
+            ..Default::default()
+        });
+        let n2 = derive_mirror_name("https://github.com/org/other.git", &existing);
+        assert_eq!(n2, "github-2");
+        assert_eq!(
+            derive_mirror_name("https://codeberg.org/user/repo.git", &existing),
+            "codeberg"
+        );
+    }
+
+    #[test]
+    fn parses_mdbook_summary_tree() {
+        let md = r#"
+# Summary
+
+- [Intro](intro.md)
+# Part One
+- [Guide](guide/index.md)
+  - [Install](guide/install.md)
+- [Draft]()
+---
+- [Appendix](appendix.md)
+"#;
+        let items = parse_summary_md(md, "book/src");
+        let mut flat = Vec::new();
+        flatten_book_items(&items, 0, &mut flat);
+        assert_eq!(flat.len(), 4);
+        assert_eq!(flat[0].slug, "intro");
+        assert_eq!(flat[0].path, "book/src/intro.md");
+        assert_eq!(flat[1].slug, "guide/index");
+        assert_eq!(flat[2].slug, "guide/install");
+        assert_eq!(flat[2].depth, 1);
+        assert_eq!(flat[3].slug, "appendix");
+    }
+
+    #[test]
+    fn enforces_private_repo_rbac() {
+        let repo = GitRepoSummary {
+            owner: "acme/platform".to_owned(),
+            name: "secret".to_owned(),
+            full_name: "acme/platform/secret".to_owned(),
+            private: true,
+            ..Default::default()
+        };
+        let orgs = vec![GitOrgSummary {
+            name: "acme".to_owned(),
+            members: vec!["alice".to_owned()],
+            ..Default::default()
+        }];
+        let anon = Identity::default();
+        assert!(!can_read_repo(&anon, false, &repo, &orgs));
+        let outsider = Identity {
+            user: Some("bob".to_owned()),
+            ..Default::default()
+        };
+        assert!(!can_read_repo(&outsider, false, &repo, &orgs));
+        let member = Identity {
+            user: Some("alice".to_owned()),
+            ..Default::default()
+        };
+        assert!(can_read_repo(&member, false, &repo, &orgs));
+        assert!(can_read_repo(&outsider, true, &repo, &orgs));
+    }
+
+    #[test]
+    fn markdown_highlights_fenced_code_blocks() {
+        let html = render_markdown_safe("```rust\nfn main() { let x = 42; }\n```");
+        assert!(html.contains("hl-kw"));
+        assert!(html.contains("hl-num"));
+        assert!(html.contains("md-code-wrap"));
     }
 }

@@ -144,18 +144,26 @@ pub fn page_now_secs() -> i64 {
 #[component]
 pub fn CopyButton(text: String, #[props(default = "Copy".to_owned())] title: String) -> Element {
     let mut copied = use_signal(|| false);
+    let cls = if copied() { "iconbtn done" } else { "iconbtn" };
     rsx! {
         button {
             r#type: "button",
-            class: "iconbtn",
+            class: "{cls}",
             title: "{title}",
             aria_label: "{title}",
-            "data-copied": if copied() { "1" } else { "" },
             onclick: move |_| {
                 if let Some(win) = web_sys::window() {
                     let clip = win.navigator().clipboard();
                     let _ = clip.write_text(&text);
                     copied.set(true);
+                    use wasm_bindgen::JsCast;
+                    let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+                        copied.set(false);
+                    });
+                    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+                        cb.as_ref().unchecked_ref(),
+                        1200,
+                    );
                 }
             },
             Icon { name: if copied() { "check".to_owned() } else { "copy".to_owned() }, size: 15 }
@@ -190,7 +198,7 @@ pub fn UsageBar(ratio: f64) -> Element {
         span { class: "bar",
             i { class: "{cls}", style: "width: {pct}%;" }
         }
-        span { class: "mute", "{pct}%" }
+        "{pct}%"
     }
 }
 

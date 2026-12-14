@@ -1,14 +1,17 @@
-//! Pure Rust state store for the `cast` CI builds, live logs, builders, and secrets plugin.
+//! Pure Rust state store for the `cast` CI builds, live logs, queues, rules, builders, and secrets plugin.
 
 use crate::protocol::{
-    BuilderInput, BuildersState, CastOverview, LogStreamEvent, PutSecretReq, RunDetail, RunSummary,
-    SecretStatus, SetSystemReq, TriggerRunReq,
+    AddRepoReq, BuilderInput, BuilderInspectResult, BuildersState, CastOverview,
+    DaemonSecretStatus, LogStreamEvent, ProbeBuilderReq, PutDaemonSecretsReq, PutSecretReq,
+    QueuesState, RepoRulesConfig, RepoSettingsPayload, RunDetail, RunSummary, SecretStatus,
+    SetRepoCachesReq, SetRunPriorityReq, SetSystemReq, ToggleRepoReq, TriggerRunReq,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
     format::{strip_ansi, validate_namespace_path, validate_slug},
 };
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoadState<T> {
@@ -31,15 +34,34 @@ impl<T> LoadState<T> {
 #[derive(Debug, Clone, Default)]
 pub struct CastStore {
     pub overview: LoadState<CastOverview>,
+    pub queues: LoadState<QueuesState>,
     pub status_filter: String,
     pub repo_filter: String,
     pub active_run: LoadState<RunDetail>,
+    pub repo_settings: LoadState<RepoSettingsPayload>,
     pub active_log_job: Option<String>,
+    pub active_log_kind: Option<String>,
     pub log_buffer: String,
     pub log_truncated: bool,
     pub log_streaming: bool,
     pub builders: LoadState<BuildersState>,
+    pub daemon_secrets: LoadState<Vec<DaemonSecretStatus>>,
     pub secrets: LoadState<Vec<SecretStatus>>,
+    pub secrets_scope: String,
+}
+
+fn repo_url_prefix(full_name: &str) -> Result<String, UiError> {
+    let Some((owner, name)) = full_name.split_once('/') else {
+        return Err(UiError::bad_request("invalid repository path"));
+    };
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return Err(UiError::bad_request("invalid repository path"));
+    }
+    Ok(format!(
+        "/bff/v1/cast/repos/{}/{}",
+        encode_segment(owner),
+        encode_segment(name)
+    ))
 }
 
 impl CastStore {
@@ -80,20 +102,150 @@ impl CastStore {
     }
 
     pub async fn load_overview<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        self.overview = LoadState::Loading;
+        if self.overview.data().is_none() {
+            self.overview = LoadState::Loading;
+        }
         match api.get_json::<CastOverview>("/bff/v1/cast/overview").await {
             Ok(ov) => self.overview = LoadState::Ready(ov),
-            Err(err) => self.overview = LoadState::Error(err),
+            Err(err) => {
+                if self.overview.data().is_none() {
+                    self.overview = LoadState::Error(err);
+                }
+            }
+        }
+    }
+
+    /// Background refresh that preserves already-loaded state so mounted drawers stay open.
+    pub async fn refresh<T: HaloTransport + ?Sized>(&mut self, api: &T) {
+        if let Ok(ov) = api.get_json::<CastOverview>("/bff/v1/cast/overview").await {
+            self.overview = LoadState::Ready(ov);
+        }
+        if self.queues.data().is_some()
+            && let Ok(q) = api.get_json::<QueuesState>("/bff/v1/cast/queues").await
+        {
+            self.queues = LoadState::Ready(q);
+        }
+    }
+
+    pub async fn load_queues<T: HaloTransport + ?Sized>(&mut self, api: &T) {
+        if self.queues.data().is_none() {
+            self.queues = LoadState::Loading;
+        }
+        match api.get_json::<QueuesState>("/bff/v1/cast/queues").await {
+            Ok(q) => self.queues = LoadState::Ready(q),
+            Err(err) => {
+                if self.queues.data().is_none() {
+                    self.queues = LoadState::Error(err);
+                }
+            }
         }
     }
 
     pub async fn load_run<T: HaloTransport + ?Sized>(&mut self, api: &T, run_id: String) {
-        self.active_run = LoadState::Loading;
+        let same_run = self.active_run.data().is_some_and(|d| d.run.id == run_id);
+        if !same_run {
+            self.active_run = LoadState::Loading;
+        }
         let url = format!("/bff/v1/cast/runs/{}", encode_segment(&run_id));
         match api.get_json::<RunDetail>(&url).await {
             Ok(d) => self.active_run = LoadState::Ready(d),
             Err(err) => self.active_run = LoadState::Error(err),
         }
+    }
+
+    pub async fn add_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: AddRepoReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/cast/repos", &req).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn toggle_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        enabled: bool,
+    ) -> Result<ActionResult, UiError> {
+        let url = repo_url_prefix(repo)?;
+        let res: ActionResult = api.patch_json(&url, &ToggleRepoReq { enabled }).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn remove_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = repo_url_prefix(repo)?;
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn load_repo_rules<T: HaloTransport + ?Sized>(&mut self, api: &T, repo: &str) {
+        self.repo_settings = LoadState::Loading;
+        let Ok(prefix) = repo_url_prefix(repo) else {
+            self.repo_settings = LoadState::Error(UiError::bad_request("invalid repository path"));
+            return;
+        };
+        let url = format!("{prefix}/rules");
+        match api.get_json::<RepoSettingsPayload>(&url).await {
+            Ok(s) => self.repo_settings = LoadState::Ready(s),
+            Err(err) => self.repo_settings = LoadState::Error(err),
+        }
+    }
+
+    pub async fn save_repo_rules<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        rules: RepoRulesConfig,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("{}/rules", repo_url_prefix(repo)?);
+        let res: ActionResult = api.put_json(&url, &rules).await?;
+        if let Ok(updated) = api.get_json::<RepoSettingsPayload>(&url).await {
+            self.repo_settings = LoadState::Ready(updated);
+        }
+        Ok(res)
+    }
+
+    pub async fn set_repo_caches<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        caches: Vec<String>,
+    ) -> Result<ActionResult, UiError> {
+        let prefix = repo_url_prefix(repo)?;
+        let url = format!("{prefix}/caches");
+        let res: ActionResult = api.put_json(&url, &SetRepoCachesReq { caches }).await?;
+        if let Ok(updated) = api
+            .get_json::<RepoSettingsPayload>(&format!("{prefix}/rules"))
+            .await
+        {
+            self.repo_settings = LoadState::Ready(updated);
+        }
+        Ok(res)
+    }
+
+    pub async fn clear_repo_caches<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+    ) -> Result<ActionResult, UiError> {
+        let prefix = repo_url_prefix(repo)?;
+        let url = format!("{prefix}/caches");
+        let res: ActionResult = api.delete_json(&url).await?;
+        if let Ok(updated) = api
+            .get_json::<RepoSettingsPayload>(&format!("{prefix}/rules"))
+            .await
+        {
+            self.repo_settings = LoadState::Ready(updated);
+        }
+        Ok(res)
     }
 
     pub async fn trigger_run<T: HaloTransport + ?Sized>(
@@ -116,7 +268,16 @@ impl CastStore {
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/cast/runs/{}/cancel", encode_segment(run_id));
         let res: ActionResult = api.post_empty(&url).await?;
-        self.load_overview(api).await;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn cancel_all_runs<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_empty("/bff/v1/cast/runs/cancel-all").await?;
+        self.refresh(api).await;
         Ok(res)
     }
 
@@ -127,7 +288,19 @@ impl CastStore {
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/cast/runs/{}/restart", encode_segment(run_id));
         let res: ActionResult = api.post_empty(&url).await?;
-        self.load_overview(api).await;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn set_run_priority<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        run_id: &str,
+        priority: i32,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/runs/{}/priority", encode_segment(run_id));
+        let res: ActionResult = api.post_json(&url, &SetRunPriorityReq { priority }).await?;
+        self.refresh(api).await;
         Ok(res)
     }
 
@@ -158,11 +331,26 @@ impl CastStore {
         api.request_text("GET", &url, None).await
     }
 
+    pub async fn run_log<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        run_id: &str,
+    ) -> Result<String, UiError> {
+        let url = format!("/bff/v1/cast/runs/{}/log", encode_segment(run_id));
+        api.request_text("GET", &url, None).await
+    }
+
     pub async fn load_builders<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        self.builders = LoadState::Loading;
+        if self.builders.data().is_none() {
+            self.builders = LoadState::Loading;
+        }
         match api.get_json::<BuildersState>("/bff/v1/cast/builders").await {
             Ok(b) => self.builders = LoadState::Ready(b),
-            Err(err) => self.builders = LoadState::Error(err),
+            Err(err) => {
+                if self.builders.data().is_none() {
+                    self.builders = LoadState::Error(err);
+                }
+            }
         }
     }
 
@@ -191,21 +379,46 @@ impl CastStore {
     }
 
     pub async fn check_builder<T: HaloTransport + ?Sized>(
-        &self,
+        &mut self,
         api: &T,
         name: &str,
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/cast/builders/{}/check", encode_segment(name));
-        api.post_empty(&url).await
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
     }
 
     pub async fn refresh_hostkey<T: HaloTransport + ?Sized>(
-        &self,
+        &mut self,
         api: &T,
         name: &str,
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/cast/builders/{}/hostkey", encode_segment(name));
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
+    }
+
+    pub async fn inspect_builder<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        name: &str,
+    ) -> Result<BuilderInspectResult, UiError> {
+        let url = format!("/bff/v1/cast/builders/{}/inspect", encode_segment(name));
         api.post_empty(&url).await
+    }
+
+    pub async fn probe_builder<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        req: ProbeBuilderReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/builders/{}/probe", encode_segment(name));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_builders(api).await;
+        Ok(res)
     }
 
     pub async fn set_system<T: HaloTransport + ?Sized>(
@@ -220,11 +433,85 @@ impl CastStore {
         Ok(res)
     }
 
+    pub async fn verify_system<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        system: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/systems/{}/verify", encode_segment(system));
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
+    }
+
+    pub async fn test_system<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        system: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/systems/{}/test", encode_segment(system));
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
+    }
+
+    pub async fn load_daemon_secrets<T: HaloTransport + ?Sized>(&mut self, api: &T) {
+        if self.daemon_secrets.data().is_none() {
+            self.daemon_secrets = LoadState::Loading;
+        }
+        match api
+            .get_json::<Vec<DaemonSecretStatus>>("/bff/v1/cast/daemon-secrets")
+            .await
+        {
+            Ok(s) => self.daemon_secrets = LoadState::Ready(s),
+            Err(err) => {
+                if self.daemon_secrets.data().is_none() {
+                    self.daemon_secrets = LoadState::Error(err);
+                }
+            }
+        }
+    }
+
+    pub async fn save_daemon_secrets<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        values: BTreeMap<String, String>,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .put_json(
+                "/bff/v1/cast/daemon-secrets",
+                &PutDaemonSecretsReq { values },
+            )
+            .await?;
+        self.load_daemon_secrets(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_daemon_secret<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/daemon-secrets/{}", encode_segment(name));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_daemon_secrets(api).await;
+        Ok(res)
+    }
+
     pub async fn load_secrets<T: HaloTransport + ?Sized>(&mut self, api: &T, repo: Option<String>) {
-        self.secrets = LoadState::Loading;
-        let url = match repo {
-            Some(r) if !r.is_empty() => format!("/bff/v1/cast/secrets?repo={}", encode_segment(&r)),
-            _ => "/bff/v1/cast/secrets".to_owned(),
+        let normalized = repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != "global")
+            .map(str::to_owned);
+        let scope_changed = self.secrets_scope != normalized.as_deref().unwrap_or("");
+        if self.secrets.data().is_none() || scope_changed {
+            self.secrets = LoadState::Loading;
+        }
+        self.secrets_scope = normalized.clone().unwrap_or_default();
+        let url = match &normalized {
+            Some(r) => format!("/bff/v1/cast/secrets?repo={}", encode_segment(r)),
+            None => "/bff/v1/cast/secrets".to_owned(),
         };
         match api.get_json::<Vec<SecretStatus>>(&url).await {
             Ok(s) => self.secrets = LoadState::Ready(s),
@@ -252,15 +539,106 @@ impl CastStore {
         name: &str,
         repo: Option<String>,
     ) -> Result<ActionResult, UiError> {
+        let scoped = repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != "global")
+            .map(str::to_owned);
         let mut url = format!("/bff/v1/cast/secrets/{}", encode_segment(name));
-        if let Some(ref r) = repo
-            && !r.is_empty()
-        {
+        if let Some(ref r) = scoped {
             url.push_str("?repo=");
             url.push_str(&encode_segment(r));
         }
         let res: ActionResult = api.delete_json(&url).await?;
-        self.load_secrets(api, repo).await;
+        self.load_secrets(api, scoped).await;
         Ok(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::RepoSummary;
+    use halo_core::MockHaloTransport;
+    use halo_protocol::{Identity, ReadyzInfo, SessionInfo};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn nav_tabs_hide_builders_for_anonymous_and_non_admins() {
+        let anon_tabs = crate::nav_tabs_for_session(None);
+        assert_eq!(
+            anon_tabs,
+            vec![
+                ("repos".to_owned(), "Repositories".to_owned()),
+                ("queues".to_owned(), "Queues".to_owned()),
+            ]
+        );
+
+        let user_session = SessionInfo {
+            app: "cast".to_owned(),
+            identity: Identity {
+                user: Some("alice".to_owned()),
+                roles: BTreeSet::new(),
+            },
+            is_admin: false,
+            csrf_token: String::new(),
+            login_url: String::new(),
+            sign_out_url: String::new(),
+            version: String::new(),
+        };
+        assert_eq!(crate::nav_tabs_for_session(Some(&user_session)).len(), 2);
+
+        let mut roles = BTreeSet::new();
+        roles.insert("build_admin".to_owned());
+        let build_admin_session = SessionInfo {
+            app: "cast".to_owned(),
+            identity: Identity {
+                user: Some("bob".to_owned()),
+                roles,
+            },
+            is_admin: false,
+            csrf_token: String::new(),
+            login_url: String::new(),
+            sign_out_url: String::new(),
+            version: String::new(),
+        };
+        assert_eq!(
+            crate::nav_tabs_for_session(Some(&build_admin_session)).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn refresh_preserves_loaded_state_without_blanking() {
+        let mut store = CastStore {
+            overview: LoadState::Ready(CastOverview {
+                repos: vec![RepoSummary {
+                    id: "r1".to_owned(),
+                    full_name: "open/demo".to_owned(),
+                    ..Default::default()
+                }],
+                runs: Vec::new(),
+                readyz: ReadyzInfo::default(),
+            }),
+            ..Default::default()
+        };
+        let mock = MockHaloTransport::new();
+        mock.push_err(
+            "GET",
+            "/bff/v1/cast/overview",
+            UiError::upstream("temporary"),
+        );
+
+        {
+            let fut = store.refresh(&mock);
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            let mut pinned = std::pin::pin!(fut);
+            assert!(matches!(
+                pinned.as_mut().poll(&mut cx),
+                std::task::Poll::Ready(())
+            ));
+        }
+        assert!(store.overview.data().is_some());
     }
 }

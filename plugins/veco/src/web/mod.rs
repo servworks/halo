@@ -5,6 +5,7 @@ mod collab;
 mod explore;
 mod settings;
 
+use crate::highlight::{detect_language, highlight_line};
 use crate::protocol::{GitRepoSummary, MirrorLink, RepoTab};
 use crate::state::VecoStore;
 use dioxus::prelude::*;
@@ -103,6 +104,7 @@ pub enum VecoPage {
     #[default]
     Root,
     Org(String),
+    OrgSettings(String),
     User(String),
     MirrorsHub,
     RadicleHub,
@@ -111,8 +113,8 @@ pub enum VecoPage {
 #[component]
 pub fn VecoView(
     transport: BrowserTransport,
-    active_tab: String,
-    nav_seq: u64,
+    active_tab: ReadSignal<String>,
+    nav_seq: ReadSignal<u64>,
     signed_in: bool,
     is_admin: bool,
     current_user: Option<String>,
@@ -120,22 +122,35 @@ pub fn VecoView(
 ) -> Element {
     let mut store = use_signal(VecoStore::default);
     let mut loaded = use_signal(|| false);
-    let mut last_nav_seq = use_signal(|| nav_seq);
+    let mut last_nav_seq = use_signal(|| *nav_seq.peek());
     let mut page = use_signal(VecoPage::default);
     let mut active_settings_sub = use_signal(|| "options".to_owned());
 
     // Clicking any top header tab exits the current repository or org detail view
-    if last_nav_seq() != nav_seq {
-        last_nav_seq.set(nav_seq);
-        let mut st = store.write();
-        st.active_repo = None;
-        st.blob = None;
-        st.blame = None;
-        st.active_commit = None;
-        st.active_issue_num = None;
-        st.active_patch_num = None;
-        page.set(VecoPage::Root);
-    }
+    use_effect(move || {
+        let seq = nav_seq();
+        if last_nav_seq() != seq {
+            last_nav_seq.set(seq);
+            let mut st = store.write();
+            st.active_repo = None;
+            st.blob = None;
+            st.blame = None;
+            st.active_commit = None;
+            st.active_issue_num = None;
+            st.active_patch_num = None;
+            page.set(VecoPage::Root);
+        }
+    });
+
+    // Keep repository settings subtab synchronized with RepoTab::Mirrors / RepoTab::Radicle
+    use_effect(move || {
+        let tab = store.read().active_tab;
+        if tab == RepoTab::Mirrors && active_settings_sub.peek().as_str() != "mirrors" {
+            active_settings_sub.set("mirrors".to_owned());
+        } else if tab == RepoTab::Radicle && active_settings_sub.peek().as_str() != "radicle" {
+            active_settings_sub.set("radicle".to_owned());
+        }
+    });
 
     let t_init = transport.clone();
     use_effect(move || {
@@ -151,6 +166,7 @@ pub fn VecoView(
     });
 
     let current = store.read().clone();
+    let cur_tab_str = active_tab();
 
     // Active repository workspace view (.band.repo-band + repo tabs + inner view)
     if let Some(active) = current.active_repo.clone() {
@@ -189,31 +205,7 @@ pub fn VecoView(
                         on_flash,
                     }
                 },
-                RepoTab::Mirrors => {
-                    active_settings_sub.set("mirrors".to_owned());
-                    rsx! {
-                        settings::RepoSettingsSection {
-                            repo: active,
-                            active_sub: active_settings_sub,
-                            transport: transport.clone(),
-                            store,
-                            on_flash,
-                        }
-                    }
-                }
-                RepoTab::Radicle => {
-                    active_settings_sub.set("radicle".to_owned());
-                    rsx! {
-                        settings::RepoSettingsSection {
-                            repo: active,
-                            active_sub: active_settings_sub,
-                            transport: transport.clone(),
-                            store,
-                            on_flash,
-                        }
-                    }
-                }
-                RepoTab::Settings => rsx! {
+                RepoTab::Mirrors | RepoTab::Radicle | RepoTab::Settings => rsx! {
                     settings::RepoSettingsSection {
                         repo: active,
                         active_sub: active_settings_sub,
@@ -227,8 +219,8 @@ pub fn VecoView(
     }
 
     // Account menu & top-level special tabs
-    if active_tab == "settings" || active_tab == "tokens" || active_tab == "trash" {
-        let init_sub = match active_tab.as_str() {
+    if cur_tab_str == "settings" || cur_tab_str == "tokens" || cur_tab_str == "trash" {
+        let init_sub = match cur_tab_str.as_str() {
             "tokens" => "tokens",
             "trash" => "trash",
             _ => "profile",
@@ -245,7 +237,7 @@ pub fn VecoView(
         };
     }
 
-    if active_tab == "admin" || active_tab == "ops" {
+    if cur_tab_str == "admin" || cur_tab_str == "ops" {
         return rsx! {
             settings::SiteAdminPage {
                 is_admin,
@@ -256,7 +248,7 @@ pub fn VecoView(
         };
     }
 
-    if active_tab == "search" {
+    if cur_tab_str == "search" {
         return rsx! {
             explore::GlobalSearchPage {
                 transport: transport.clone(),
@@ -266,7 +258,7 @@ pub fn VecoView(
         };
     }
 
-    if active_tab == "mirrors" || page() == VecoPage::MirrorsHub {
+    if cur_tab_str == "mirrors" || page() == VecoPage::MirrorsHub {
         return rsx! {
             explore::MirrorsHubPage {
                 signed_in,
@@ -278,7 +270,7 @@ pub fn VecoView(
         };
     }
 
-    if active_tab == "radicle" || page() == VecoPage::RadicleHub {
+    if cur_tab_str == "radicle" || page() == VecoPage::RadicleHub {
         return rsx! {
             explore::RadicleHubPage {
                 signed_in,
@@ -289,7 +281,20 @@ pub fn VecoView(
         };
     }
 
-    // Secondary navigated pages (Org detail / User profile)
+    // Secondary navigated pages (Org detail / Org settings / User profile)
+    if let VecoPage::OrgSettings(org_name) = page() {
+        return rsx! {
+            settings::OrgSettingsPage {
+                org_name,
+                signed_in,
+                transport: transport.clone(),
+                store,
+                page,
+                on_flash,
+            }
+        };
+    }
+
     if let VecoPage::Org(org_name) = page() {
         return rsx! {
             explore::OrgDetailPage {
@@ -317,22 +322,22 @@ pub fn VecoView(
         };
     }
 
-    if active_tab == "issues" || active_tab == "patches" {
+    if cur_tab_str == "issues" || cur_tab_str == "patches" {
         return rsx! {
             explore::GlobalWorkPage {
-                is_issues: active_tab == "issues",
+                is_issues: cur_tab_str == "issues",
                 transport: transport.clone(),
                 store,
             }
         };
     }
 
-    if (active_tab == "profile" || active_tab == "stars") && signed_in {
+    if (cur_tab_str == "profile" || cur_tab_str == "stars") && signed_in {
         let uname = current_user.clone().unwrap_or_default();
         return rsx! {
             explore::ProfilePage {
                 username: uname,
-                initial_sub: if active_tab == "stars" { "stars".to_owned() } else { "repos".to_owned() },
+                initial_sub: if cur_tab_str == "stars" { "stars".to_owned() } else { "repos".to_owned() },
                 signed_in,
                 transport: transport.clone(),
                 store,
@@ -342,12 +347,12 @@ pub fn VecoView(
         };
     }
 
-    let initial_explore_sub = if active_tab == "new-org" {
+    let initial_explore_sub = if cur_tab_str == "new-org" {
         "orgs"
     } else {
         "repos"
     };
-    let auto_open_new = active_tab == "new-repo" || active_tab == "new-org";
+    let auto_open_new = cur_tab_str == "new-repo" || cur_tab_str == "new-org";
 
     rsx! {
         explore::ExplorePage {
@@ -499,6 +504,14 @@ fn RepoShell(
                 }
 
                 div { class: "repo-actions",
+                    a {
+                        class: "repo-rss-btn",
+                        href: "{rss_href(&repo.full_name, None)}",
+                        target: "_blank",
+                        rel: "noopener",
+                        title: "RSS feed",
+                        Icon { name: "rss".to_owned(), size: 15 }
+                    }
                     div { class: "split-btn",
                         {
                             let c = transport.clone();
@@ -749,6 +762,30 @@ pub fn archive_href(repo: &str, git_ref: &str, format: &str) -> String {
     )
 }
 
+pub fn raw_href(repo: &str, git_ref: &str, path: &str, download: bool) -> String {
+    let mut url = format!(
+        "/bff/v1/veco/repo/{}/raw?ref={}&path={}",
+        encode_repo_id(repo),
+        halo_protocol::routes::encode_segment(git_ref),
+        halo_protocol::routes::encode_segment(path),
+    );
+    if download {
+        url.push_str("&download=true");
+    }
+    url
+}
+
+pub fn rss_href(repo: &str, git_ref: Option<&str>) -> String {
+    let mut url = format!("/bff/v1/veco/repo/{}/rss", encode_repo_id(repo));
+    if let Some(r) = git_ref
+        && !r.is_empty()
+    {
+        url.push_str("?ref=");
+        url.push_str(&halo_protocol::routes::encode_segment(r));
+    }
+    url
+}
+
 pub fn mini_avatar(author: &str) -> Element {
     let ch = author
         .chars()
@@ -826,14 +863,14 @@ pub fn file_icon(name: &str, is_dir: bool) -> Element {
     rsx! { Icon { name: icon.to_owned(), size: 16, class: cls.to_owned() } }
 }
 
-/// Renders a unified or side-by-side split diff table matching `.diff-body` / `.diff-table`.
-pub fn render_diff_table(patch: &str, split: bool) -> Element {
+/// Renders a unified or side-by-side split diff table with `.hl-*` syntax highlighting.
+pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> Element {
+    let lang = file_path.map(detect_language).unwrap_or("plain");
     let mut old_ln: u32 = 0;
     let mut new_ln: u32 = 0;
     let mut rows: Vec<(&'static str, String, String, &'static str, String)> = Vec::new();
     for line in patch.lines() {
         if line.starts_with("@@") {
-            // Parse @@ -a,b +c,d @@
             let parts: Vec<&str> = line.split_whitespace().collect();
             if let Some(o) = parts.get(1).and_then(|s| s.strip_prefix('-')) {
                 old_ln = o
@@ -906,13 +943,14 @@ pub fn render_diff_table(patch: &str, split: bool) -> Element {
                                         "del" => "diff-del",
                                         _ => "",
                                     };
+                                    let hl = highlight_line(&text, lang);
                                     rsx! {
                                         tr { class: "{cls}",
                                             td { class: "diff-ln", "{o}" }
                                             td { class: "diff-ln", "{n}" }
                                             td { class: "diff-code",
                                                 span { class: "diff-sign", "{sign}" }
-                                                "{text}"
+                                                span { dangerous_inner_html: "{hl}" }
                                             }
                                         }
                                     }
@@ -925,7 +963,6 @@ pub fn render_diff_table(patch: &str, split: bool) -> Element {
         };
     }
 
-    // Side-by-side split view pairing consecutive del/add blocks
     let mut split_rows: Vec<(
         bool,
         String,
@@ -1016,17 +1053,31 @@ pub fn render_diff_table(patch: &str, split: bool) -> Element {
                                 };
                                 let lsign = if lk == "del" { "-" } else { " " };
                                 let rsign = if rk == "add" { "+" } else { " " };
+                                let lhl = if lk != "empty" {
+                                    highlight_line(&lt, lang)
+                                } else {
+                                    String::new()
+                                };
+                                let rhl = if rk != "empty" {
+                                    highlight_line(&rt, lang)
+                                } else {
+                                    String::new()
+                                };
                                 rsx! {
                                     tr {
                                         td { class: "diff-ln {lcls}", "{lo}" }
                                         td { class: "diff-code {lcls}",
-                                            if lk != "empty" { span { class: "diff-sign", "{lsign}" } }
-                                            "{lt}"
+                                            if lk != "empty" {
+                                                span { class: "diff-sign", "{lsign}" }
+                                                span { dangerous_inner_html: "{lhl}" }
+                                            }
                                         }
                                         td { class: "diff-ln diff-mid-sep {rcls}", "{rn}" }
                                         td { class: "diff-code {rcls}",
-                                            if rk != "empty" { span { class: "diff-sign", "{rsign}" } }
-                                            "{rt}"
+                                            if rk != "empty" {
+                                                span { class: "diff-sign", "{rsign}" }
+                                                span { dangerous_inner_html: "{rhl}" }
+                                            }
                                         }
                                     }
                                 }

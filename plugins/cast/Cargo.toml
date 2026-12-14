@@ -45,4 +45,4 @@ tokio = { version = "1", features = ["macros", "rt"], optional = true }
 # Optional Web dependencies
 dioxus = { version = "0.7", features = ["web"], optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
-web-sys = { version = "0.3", features = ["EventSource", "MessageEvent"], optional = true }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Document", "Element", "EventSource", "HtmlAnchorElement", "HtmlElement", "MessageEvent", "Url", "Window"], optional = true }

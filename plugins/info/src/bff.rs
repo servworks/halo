@@ -712,6 +712,58 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                 ),
             );
         }
+        if report.copies.is_empty() {
+            flag(
+                StatusTone::Warn,
+                name,
+                "dump",
+                format!("{name}: no backup copies on disk yet"),
+            );
+        }
+    }
+
+    // Cache health checks on hive
+    if let Some(Some(hive)) = snap.hosts.get("hive") {
+        match &hive.cache_stats {
+            None => flag(
+                StatusTone::Warn,
+                "cache",
+                "hive",
+                "hive sent no cache numbers".to_owned(),
+            ),
+            Some(cs) => {
+                if let Some(last_gc) = cs.gc.last()
+                    && (last_gc.text.to_ascii_lowercase().contains("error")
+                        || last_gc.text.to_ascii_lowercase().contains("fail"))
+                {
+                    flag(
+                        StatusTone::Fail,
+                        "cache",
+                        "hive",
+                        "the last cache cleanup failed".to_owned(),
+                    );
+                }
+            }
+        }
+    }
+
+    // Backup snapshot checks on nest
+    if let Some(Some(nest)) = snap.hosts.get("nest") {
+        match &nest.backups {
+            None => flag(
+                StatusTone::Warn,
+                "backups",
+                "nest",
+                "nest sent no backup snapshot listing".to_owned(),
+            ),
+            Some(b) if b.snapshots.is_empty() => flag(
+                StatusTone::Warn,
+                "backups",
+                "nest",
+                "no snapshots found on nest".to_owned(),
+            ),
+            _ => {}
+        }
     }
 
     problems

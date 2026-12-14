@@ -97,11 +97,138 @@ pub struct GitOrgSummary {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub website: String,
+    #[serde(default)]
     pub visibility: String,
+    #[serde(default)]
+    pub mirror_namespace: Option<String>,
     #[serde(default)]
     pub members: Vec<String>,
     #[serde(default)]
     pub teams: Vec<OrgTeam>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownHostEntry {
+    pub host: String,
+    pub key_type: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoCollaborator {
+    pub username: String,
+    pub permission: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchProtection {
+    pub id: String,
+    pub branch_pattern: String,
+    #[serde(default)]
+    pub block_force_push: bool,
+    #[serde(default)]
+    pub require_approvals: u32,
+    #[serde(default)]
+    pub require_ci: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoLabel {
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoMilestone {
+    pub title: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub due_on: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchInfo {
+    pub name: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub last_commit: Option<GitCommitItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookItem {
+    #[serde(default)]
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub children: Vec<BookItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookFlatEntry {
+    pub title: String,
+    pub path: String,
+    pub slug: String,
+    #[serde(default)]
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBook {
+    pub title: String,
+    pub manifest_path: String,
+    pub src_dir: String,
+    #[serde(default)]
+    pub items: Vec<BookItem>,
+    #[serde(default)]
+    pub flat: Vec<BookFlatEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBookChapter {
+    pub slug: String,
+    pub title: String,
+    pub path: String,
+    pub html: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareResult {
+    pub base: String,
+    pub head: String,
+    #[serde(default)]
+    pub commits: Vec<GitCommitItem>,
+    #[serde(default)]
+    pub files: Vec<PatchFileDiff>,
+    #[serde(default)]
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalIssueItem {
+    pub repo: String,
+    pub issue: GitIssue,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalPatchItem {
+    pub repo: String,
+    pub patch: GitPatch,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +323,18 @@ pub struct GitRepoSummary {
     #[serde(default)]
     pub radicle_last_sync: Option<String>,
     #[serde(default)]
+    pub ci_statuses: Vec<CiCheck>,
+    #[serde(default)]
+    pub has_book: bool,
+    #[serde(default)]
+    pub collaborators: Vec<RepoCollaborator>,
+    #[serde(default)]
+    pub branch_protections: Vec<BranchProtection>,
+    #[serde(default)]
+    pub labels: Vec<RepoLabel>,
+    #[serde(default)]
+    pub milestones: Vec<RepoMilestone>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -254,6 +393,8 @@ pub struct GitCommitItem {
     pub sha: String,
     #[serde(default)]
     pub short_sha: String,
+    #[serde(default)]
+    pub branch: String,
     pub message: String,
     #[serde(default)]
     pub body: String,
@@ -328,6 +469,8 @@ pub struct PatchReview {
     pub author: String,
     pub verdict: String,
     pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -513,6 +656,12 @@ pub struct VecoOverview {
     #[serde(default)]
     pub tokens: Vec<AccessTokenSummary>,
     pub trash: Vec<TrashEntry>,
+    #[serde(default)]
+    pub issues: Vec<GlobalIssueItem>,
+    #[serde(default)]
+    pub patches: Vec<GlobalPatchItem>,
+    #[serde(default)]
+    pub known_hosts: Vec<KnownHostEntry>,
     pub radicle_online: bool,
     #[serde(default)]
     pub radicle_status: RadicleGlobalStatus,
@@ -533,6 +682,8 @@ pub struct CreateRepoReq {
 pub struct UpdateRepoReq {
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
     #[serde(default)]
     pub default_branch: Option<String>,
     #[serde(default)]
@@ -739,11 +890,114 @@ pub struct RepoSettingsView {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub website: String,
+    #[serde(default)]
     pub topics: Vec<String>,
     #[serde(default)]
     pub mirrors: Vec<MirrorLink>,
     #[serde(default)]
     pub radicle: RadicleRepoState,
+    #[serde(default)]
+    pub collaborators: Vec<RepoCollaborator>,
+    #[serde(default)]
+    pub branch_protections: Vec<BranchProtection>,
+    #[serde(default)]
+    pub labels: Vec<RepoLabel>,
+    #[serde(default)]
+    pub milestones: Vec<RepoMilestone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollaboratorReq {
+    pub username: String,
+    #[serde(default = "default_write_perm")]
+    pub permission: String,
+}
+
+fn default_write_perm() -> String {
+    "write".to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchProtectionReq {
+    pub branch_pattern: String,
+    #[serde(default)]
+    pub block_force_push: bool,
+    #[serde(default)]
+    pub require_approvals: u32,
+    #[serde(default)]
+    pub require_ci: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateLabelReq {
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMilestoneReq {
+    pub title: String,
+    #[serde(default)]
+    pub due_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateOrgReq {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUserProfileReq {
+    #[serde(default)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub radicle_did: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddGpgKeyReq {
+    pub key_id: String,
+    #[serde(default)]
+    pub public_key: String,
+    #[serde(default)]
+    pub email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorNamespaceReq {
+    pub owner: String,
+    pub namespace: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustHostkeyReq {
+    pub host: String,
+    pub key_type: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetRadicleReq {
+    pub value: bool,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Computes normalized percentage language shares from raw byte counts.

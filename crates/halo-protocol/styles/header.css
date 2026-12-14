@@ -132,7 +132,8 @@ header .who a.item:hover {
     overflow-x: auto;
     scrollbar-width: none;
   }
-  header nav a {
+  header nav a,
+  header nav button {
     padding-left: 8px;
     padding-right: 8px;
   }

@@ -119,9 +119,14 @@ fn App() -> Element {
         .first()
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
-    let mut active_tab = use_signal(move || default_tab);
+    let initial_hash_tab = web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .and_then(|h| h.strip_prefix("#tab=").map(str::to_owned))
+        .filter(|s| !s.is_empty());
+    let has_hash = initial_hash_tab.is_some();
+    let mut active_tab = use_signal(move || initial_hash_tab.unwrap_or(default_tab));
     let mut nav_seq = use_signal(|| 0u64);
-    let mut user_picked_tab = use_signal(|| false);
+    let mut user_picked_tab = use_signal(move || has_hash);
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
 
@@ -205,6 +210,15 @@ fn App() -> Element {
         .map(|m| m.icon.clone())
         .unwrap_or_else(|| "box".to_owned());
 
+    // Keep document.title synchronized with active tab & app title
+    {
+        let title_now = header_title.clone();
+        let tab_now = active_tab();
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            doc.set_title(&format!("{tab_now} · {title_now}"));
+        }
+    }
+
     let on_flash = EventHandler::new(move |f: Flash| flash.set(Some(f)));
 
     let host_manifest = active_manifest
@@ -218,6 +232,15 @@ fn App() -> Element {
         manifest: host_manifest,
     };
 
+    let navigate_tab = move |t: String| {
+        user_picked_tab.set(true);
+        if let Some(win) = web_sys::window() {
+            let _ = win.location().set_hash(&format!("tab={t}"));
+        }
+        active_tab.set(t);
+        nav_seq.set(nav_seq() + 1);
+    };
+
     rsx! {
         Header {
             title: header_title,
@@ -227,11 +250,7 @@ fn App() -> Element {
             create_tabs: create_tabs,
             account_tabs: account_tabs,
             active_tab: active_tab(),
-            on_tab: move |t: String| {
-                user_picked_tab.set(true);
-                active_tab.set(t);
-                nav_seq.set(nav_seq() + 1);
-            },
+            on_tab: navigate_tab,
             on_open_palette: move |_| palette.write().open_palette(),
             prefs: prefs,
             on_prefs_change: move |next: UiPrefs| {
@@ -242,13 +261,13 @@ fn App() -> Element {
         CommandPalette {
             palette: palette,
             on_close: move |_| palette.write().close(),
-            on_navigate_tab: move |t: String| {
-                user_picked_tab.set(true);
-                active_tab.set(t);
-                nav_seq.set(nav_seq() + 1);
-            },
+            on_navigate_tab: navigate_tab,
         }
         main {
+            FlashBanner {
+                flash: flash(),
+                on_dismiss: move |_| flash.set(None),
+            }
             if let Some(plugin) = registry.get(&app_id) {
                 {plugin.render(web_host, on_flash)}
             } else if active_manifest.is_some() {
@@ -258,10 +277,6 @@ fn App() -> Element {
                     h2 { "Plugin \"{app_id}\" is not loaded" }
                     p { class: "mute", "Enable its Cargo plugin feature or attach it as an external plugin (--plugin / HALO_PLUGINS_DIR)." }
                 }
-            }
-            FlashBanner {
-                flash: flash(),
-                on_dismiss: move |_| flash.set(None),
             }
         }
     }

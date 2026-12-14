@@ -9,7 +9,14 @@ pub mod bff;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem};
+use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem, SessionInfo};
+
+pub fn nav_tabs_for_session(_session: Option<&SessionInfo>) -> Vec<(String, String)> {
+    vec![
+        ("caches".to_owned(), "Caches".to_owned()),
+        ("pins".to_owned(), "Pins".to_owned()),
+    ]
+}
 
 pub fn manifest() -> PluginManifest {
     let tabs = [("caches", "Caches"), ("pins", "Pins")];

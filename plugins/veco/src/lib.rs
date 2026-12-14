@@ -1,5 +1,6 @@
 //! Halo plugin for Veco (Git, Radicle, and Forge with lazy per-tab hydration).
 
+pub mod highlight;
 pub mod protocol;
 pub mod state;
 

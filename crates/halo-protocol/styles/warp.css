@@ -18,6 +18,7 @@
 .toolbar .joined button svg { width: 16px; height: 16px; flex: none; }
 .toolbar > details.reveal { margin: 0; flex: 0 0 auto; }
 .toolbar > details.reveal > summary { height: 38px; padding: 0 14px; box-sizing: border-box; font-size: var(--site-font-small); line-height: 1; white-space: nowrap; }
+.toolbar > button.ghost { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px; box-sizing: border-box; font-size: var(--site-font-small); line-height: 1; white-space: nowrap; }
 .toolbar > details.reveal[open] { flex: 1 0 100%; }
 
 /* Filter pills */

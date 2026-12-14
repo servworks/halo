@@ -1,14 +1,16 @@
 //! Pure Rust state store for the `veco` forge plugin with full repo, collab, and settings actions.
 
 use crate::protocol::{
-    AclAuditEntry, AddDeployKeyReq, AddWebhookReq, BlameLine, CommentIssueReq, CreateBranchReq,
-    CreateFolderReq, CreateIssueReq, CreateOrgReq, CreatePatReq, CreatePatchReq, CreateReleaseReq,
-    CreateRepoReq, CreatedPat, DeleteFileReq, DoctorReport, GitCommitItem, GitIssue, GitPatch,
-    GitRelease, GitRepoSummary, MergePatchReq, MirrorLink, MirrorProbeResult, MoveRepoReq,
-    OrgMemberReq, ProbeMirrorReq, RadicleRepoState, RenameFolderReq, RepoBlobView,
-    RepoSettingsView, RepoTab, RepoTreeView, ReviewPatchReq, SaveFileReq, SaveMirrorReq,
-    SaveWikiReq, SearchHit, SetStateReq, ToggleBoolReq, UpdateIssueMetaReq, UpdateRepoReq,
-    VecoOverview, WikiPage,
+    AclAuditEntry, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine, BranchInfo,
+    BranchProtectionReq, CollaboratorReq, CommentIssueReq, CompareResult, CreateBranchReq,
+    CreateFolderReq, CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq,
+    CreatePatReq, CreatePatchReq, CreateReleaseReq, CreateRepoReq, CreatedPat, DeleteFileReq,
+    DoctorReport, GitCommitItem, GitIssue, GitPatch, GitRelease, GitRepoSummary, MergePatchReq,
+    MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, ProbeMirrorReq,
+    RadicleRepoState, RenameFolderReq, RepoBlobView, RepoBook, RepoBookChapter, RepoSettingsView,
+    RepoTab, RepoTreeView, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
+    SetRadicleReq, SetStateReq, ToggleBoolReq, TrustHostkeyReq, UpdateIssueMetaReq, UpdateOrgReq,
+    UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -46,20 +48,28 @@ pub struct VecoStore {
     pub active_tab: RepoTab,
     pub tree: LoadState<RepoTreeView>,
     pub root_entries: Vec<crate::protocol::TreeEntry>,
+    pub all_files: Vec<String>,
     pub blob: Option<RepoBlobView>,
     pub commits: LoadState<Vec<GitCommitItem>>,
     pub active_commit: Option<GitCommitItem>,
     pub blame: Option<Vec<BlameLine>>,
+    pub branches_info: LoadState<Vec<BranchInfo>>,
+    pub compare: LoadState<CompareResult>,
+    pub compare_base: String,
+    pub compare_head: String,
     pub issues: LoadState<Vec<GitIssue>>,
     pub active_issue_num: Option<u64>,
     pub patches: LoadState<Vec<GitPatch>>,
     pub active_patch_num: Option<u64>,
     pub releases: LoadState<Vec<GitRelease>>,
     pub wiki: LoadState<Vec<WikiPage>>,
+    pub book: Option<RepoBook>,
+    pub book_chapter: Option<RepoBookChapter>,
     pub mirrors: LoadState<Vec<MirrorLink>>,
     pub last_probe: Option<MirrorProbeResult>,
     pub radicle: LoadState<RadicleRepoState>,
     pub settings: LoadState<RepoSettingsView>,
+    pub search_query: String,
     pub search_hits: LoadState<Vec<SearchHit>>,
     pub acl_audit: LoadState<Vec<AclAuditEntry>>,
     pub doctor: LoadState<DoctorReport>,
@@ -83,10 +93,16 @@ impl VecoStore {
     }
 
     pub async fn load_overview<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        self.overview = LoadState::Loading;
+        if !matches!(self.overview, LoadState::Ready(_)) {
+            self.overview = LoadState::Loading;
+        }
         match api.get_json::<VecoOverview>("/bff/v1/veco/overview").await {
             Ok(ov) => self.overview = LoadState::Ready(ov),
-            Err(err) => self.overview = LoadState::Error(err),
+            Err(err) => {
+                if !matches!(self.overview, LoadState::Ready(_)) {
+                    self.overview = LoadState::Error(err);
+                }
+            }
         }
     }
 
@@ -101,22 +117,66 @@ impl VecoStore {
             self.tree = LoadState::Error(UiError::bad_request("invalid repository path"));
             return;
         }
+        let switching_repo = self
+            .active_repo
+            .as_ref()
+            .is_none_or(|r| r.full_name != full_name);
         self.active_tab = tab;
         self.blob = None;
         self.blame = None;
         self.active_commit = None;
-        self.active_issue_num = None;
-        self.active_patch_num = None;
-        self.root_entries.clear();
+        if switching_repo {
+            self.active_issue_num = None;
+            self.active_patch_num = None;
+            self.root_entries.clear();
+            self.all_files.clear();
+            self.tree = LoadState::Idle;
+            self.commits = LoadState::Idle;
+            self.branches_info = LoadState::Idle;
+            self.compare = LoadState::Idle;
+            self.compare_base.clear();
+            self.compare_head.clear();
+            self.issues = LoadState::Idle;
+            self.patches = LoadState::Idle;
+            self.releases = LoadState::Idle;
+            self.wiki = LoadState::Idle;
+            self.book = None;
+            self.book_chapter = None;
+            self.mirrors = LoadState::Idle;
+            self.radicle = LoadState::Idle;
+            self.settings = LoadState::Idle;
+        }
         let url = format!("/bff/v1/veco/repo/{}/summary", encode_repo_id(&full_name));
         match api.get_json::<GitRepoSummary>(&url).await {
             Ok(summary) => {
-                self.active_ref = Some(summary.default_branch.clone());
+                if switching_repo || self.active_ref.is_none() {
+                    self.active_ref = Some(summary.default_branch.clone());
+                }
                 self.active_repo = Some(summary);
                 self.load_active_tab(api).await;
             }
             Err(err) => self.tree = LoadState::Error(err),
         }
+    }
+
+    pub async fn open_repo_issue<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        full_name: String,
+        issue_num: u64,
+    ) {
+        self.open_repo(api, full_name, RepoTab::Issues).await;
+        self.active_issue_num = Some(issue_num);
+    }
+
+    pub async fn open_repo_patch<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        full_name: String,
+        patch_num: u64,
+    ) {
+        self.open_repo(api, full_name, RepoTab::Patches).await;
+        self.active_patch_num = Some(patch_num);
     }
 
     pub async fn reload_active_summary<T: HaloTransport + ?Sized>(&mut self, api: &T) {
@@ -134,6 +194,7 @@ impl VecoStore {
         self.blob = None;
         self.blame = None;
         self.active_commit = None;
+        self.all_files.clear();
         self.load_active_tab(api).await;
     }
 
@@ -145,7 +206,9 @@ impl VecoStore {
         let encoded = encode_repo_id(&repo);
         match self.active_tab {
             RepoTab::Code | RepoTab::Search => {
-                self.tree = LoadState::Loading;
+                if !matches!(self.tree, LoadState::Ready(_)) {
+                    self.tree = LoadState::Loading;
+                }
                 match self.fetch_tree(api, &repo, git_ref.as_deref(), "").await {
                     Ok(t) => {
                         self.root_entries = t.entries.clone();
@@ -153,7 +216,14 @@ impl VecoStore {
                     }
                     Err(e) => self.tree = LoadState::Error(e),
                 }
-                // Preload commits and releases in background if not loaded for home sidebar & stats bar
+                let mut f_url = format!("/bff/v1/veco/repo/{encoded}/files");
+                if let Some(r) = &git_ref {
+                    f_url.push_str("?ref=");
+                    f_url.push_str(&encode_segment(r));
+                }
+                if let Ok(files) = api.get_json::<Vec<String>>(&f_url).await {
+                    self.all_files = files;
+                }
                 let mut c_url = format!("/bff/v1/veco/repo/{encoded}/commits");
                 if let Some(r) = &git_ref {
                     c_url.push_str("?ref=");
@@ -168,15 +238,27 @@ impl VecoStore {
                 }
             }
             RepoTab::Commits | RepoTab::Branches | RepoTab::Compare | RepoTab::Activity => {
-                self.commits = LoadState::Loading;
+                if !matches!(self.commits, LoadState::Ready(_)) {
+                    self.commits = LoadState::Loading;
+                }
                 let mut url = format!("/bff/v1/veco/repo/{encoded}/commits");
-                if let Some(r) = git_ref {
+                if let Some(r) = &git_ref {
                     url.push_str("?ref=");
-                    url.push_str(&encode_segment(&r));
+                    url.push_str(&encode_segment(r));
                 }
                 match api.get_json::<Vec<GitCommitItem>>(&url).await {
                     Ok(c) => self.commits = LoadState::Ready(c),
                     Err(e) => self.commits = LoadState::Error(e),
+                }
+                if self.active_tab == RepoTab::Branches {
+                    if !matches!(self.branches_info, LoadState::Ready(_)) {
+                        self.branches_info = LoadState::Loading;
+                    }
+                    let b_url = format!("/bff/v1/veco/repo/{encoded}/branches");
+                    match api.get_json::<Vec<BranchInfo>>(&b_url).await {
+                        Ok(b) => self.branches_info = LoadState::Ready(b),
+                        Err(e) => self.branches_info = LoadState::Error(e),
+                    }
                 }
                 if self.active_tab == RepoTab::Activity {
                     let i_url = format!("/bff/v1/veco/repo/{encoded}/issues");
@@ -194,7 +276,9 @@ impl VecoStore {
                 }
             }
             RepoTab::Issues => {
-                self.issues = LoadState::Loading;
+                if !matches!(self.issues, LoadState::Ready(_)) {
+                    self.issues = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/issues");
                 match api.get_json::<Vec<GitIssue>>(&url).await {
                     Ok(i) => self.issues = LoadState::Ready(i),
@@ -202,7 +286,9 @@ impl VecoStore {
                 }
             }
             RepoTab::Patches => {
-                self.patches = LoadState::Loading;
+                if !matches!(self.patches, LoadState::Ready(_)) {
+                    self.patches = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/patches");
                 match api.get_json::<Vec<GitPatch>>(&url).await {
                     Ok(p) => self.patches = LoadState::Ready(p),
@@ -210,7 +296,9 @@ impl VecoStore {
                 }
             }
             RepoTab::Releases | RepoTab::Tags => {
-                self.releases = LoadState::Loading;
+                if !matches!(self.releases, LoadState::Ready(_)) {
+                    self.releases = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/releases");
                 match api.get_json::<Vec<GitRelease>>(&url).await {
                     Ok(r) => self.releases = LoadState::Ready(r),
@@ -218,15 +306,38 @@ impl VecoStore {
                 }
             }
             RepoTab::Wiki => {
-                self.wiki = LoadState::Loading;
+                if !matches!(self.wiki, LoadState::Ready(_)) {
+                    self.wiki = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/wiki");
                 match api.get_json::<Vec<WikiPage>>(&url).await {
                     Ok(w) => self.wiki = LoadState::Ready(w),
                     Err(e) => self.wiki = LoadState::Error(e),
                 }
+                let mut book_url = format!("/bff/v1/veco/repo/{encoded}/book");
+                if let Some(r) = &git_ref {
+                    book_url.push_str("?ref=");
+                    book_url.push_str(&encode_segment(r));
+                }
+                if let Ok(book_opt) = api.get_json::<Option<RepoBook>>(&book_url).await {
+                    let first_slug = book_opt
+                        .as_ref()
+                        .and_then(|b| b.flat.first())
+                        .map(|e| e.slug.clone());
+                    let cur_slug = self.book_chapter.as_ref().map(|c| c.slug.clone());
+                    self.book = book_opt;
+                    let target_slug = cur_slug.or(first_slug);
+                    if let Some(slug) = target_slug {
+                        let _ = self
+                            .load_book_chapter(api, &repo, git_ref.as_deref(), &slug)
+                            .await;
+                    }
+                }
             }
             RepoTab::Mirrors => {
-                self.mirrors = LoadState::Loading;
+                if !matches!(self.mirrors, LoadState::Ready(_)) {
+                    self.mirrors = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/mirrors");
                 match api.get_json::<Vec<MirrorLink>>(&url).await {
                     Ok(m) => self.mirrors = LoadState::Ready(m),
@@ -234,7 +345,9 @@ impl VecoStore {
                 }
             }
             RepoTab::Radicle => {
-                self.radicle = LoadState::Loading;
+                if !matches!(self.radicle, LoadState::Ready(_)) {
+                    self.radicle = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/radicle");
                 match api.get_json::<RadicleRepoState>(&url).await {
                     Ok(r) => self.radicle = LoadState::Ready(r),
@@ -242,7 +355,9 @@ impl VecoStore {
                 }
             }
             RepoTab::Settings => {
-                self.settings = LoadState::Loading;
+                if !matches!(self.settings, LoadState::Ready(_)) {
+                    self.settings = LoadState::Loading;
+                }
                 let url = format!("/bff/v1/veco/repo/{encoded}/settings");
                 match api.get_json::<RepoSettingsView>(&url).await {
                     Ok(s) => {
@@ -254,6 +369,71 @@ impl VecoStore {
                 }
             }
         }
+    }
+
+    pub async fn load_book_chapter<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+        slug: &str,
+    ) -> Result<RepoBookChapter, UiError> {
+        let mut url = format!(
+            "/bff/v1/veco/repo/{}/book/chapter?slug={}",
+            encode_repo_id(repo),
+            encode_segment(slug)
+        );
+        if let Some(r) = git_ref {
+            url.push_str("&ref=");
+            url.push_str(&encode_segment(r));
+        }
+        let ch: RepoBookChapter = api.get_json(&url).await?;
+        self.book_chapter = Some(ch.clone());
+        Ok(ch)
+    }
+
+    pub async fn load_compare<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<CompareResult, UiError> {
+        self.compare_base = base.to_owned();
+        self.compare_head = head.to_owned();
+        if !matches!(self.compare, LoadState::Ready(_)) {
+            self.compare = LoadState::Loading;
+        }
+        let url = format!(
+            "/bff/v1/veco/repo/{}/compare?base={}&head={}",
+            encode_repo_id(repo),
+            encode_segment(base),
+            encode_segment(head)
+        );
+        match api.get_json::<CompareResult>(&url).await {
+            Ok(res) => {
+                self.compare = LoadState::Ready(res.clone());
+                Ok(res)
+            }
+            Err(e) => {
+                self.compare = LoadState::Error(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn fetch_commits_for_ref<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        repo: &str,
+        git_ref: &str,
+    ) -> Result<Vec<GitCommitItem>, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/commits?ref={}",
+            encode_repo_id(repo),
+            encode_segment(git_ref)
+        );
+        api.get_json(&url).await
     }
 
     pub async fn fetch_tree<T: HaloTransport + ?Sized>(
@@ -796,9 +976,25 @@ impl VecoStore {
         repo: &str,
         publish: bool,
     ) -> Result<ActionResult, UiError> {
+        self.set_radicle_config(api, repo, publish, None).await
+    }
+
+    pub async fn set_radicle_config<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        publish: bool,
+        scope: Option<String>,
+    ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/veco/repo/{}/radicle", encode_repo_id(repo));
         let res: ActionResult = api
-            .post_json(&url, &ToggleBoolReq { value: publish })
+            .post_json(
+                &url,
+                &SetRadicleReq {
+                    value: publish,
+                    scope,
+                },
+            )
             .await?;
         self.load_active_tab(api).await;
         self.reload_active_summary(api).await;
@@ -952,6 +1148,199 @@ impl VecoStore {
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/veco/tokens/{}", encode_segment(id));
         let res: ActionResult = api.delete_json(&url).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    // ---- Collaborators, Branch Protections, Labels, Milestones, Org/User/Hostkey ----
+
+    pub async fn add_collaborator<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: CollaboratorReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/collaborators", encode_repo_id(repo));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn remove_collaborator<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        username: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/collaborators/{}",
+            encode_repo_id(repo),
+            encode_segment(username)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn add_branch_protection<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: BranchProtectionReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/branch-protections",
+            encode_repo_id(repo)
+        );
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_branch_protection<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/branch-protections/{}",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_label<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: CreateLabelReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/labels", encode_repo_id(repo));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_label<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/labels/{}",
+            encode_repo_id(repo),
+            encode_segment(name)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn create_milestone<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: CreateMilestoneReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/milestones", encode_repo_id(repo));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_milestone<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        title: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/milestones/{}",
+            encode_repo_id(repo),
+            encode_segment(title)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn update_org<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        org: &str,
+        req: UpdateOrgReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/orgs/{}/settings", encode_segment(org));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_org<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        org: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/orgs/{}", encode_segment(org));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn update_user_profile<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: UpdateUserProfileReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/user/profile", &req).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn add_gpg_key<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: AddGpgKeyReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/user/gpg-keys", &req).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_gpg_key<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        key_id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/user/gpg-keys/{}", encode_segment(key_id));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn set_mirror_namespace<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: MirrorNamespaceReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json("/bff/v1/veco/mirrors/namespace", &req)
+            .await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn trust_mirror_hostkey<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: TrustHostkeyReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/mirrors/hostkey", &req).await?;
         self.load_overview(api).await;
         Ok(res)
     }

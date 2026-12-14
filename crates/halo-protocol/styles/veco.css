@@ -71,7 +71,7 @@ main svg:not(.spark) {
   flex: none;
   vertical-align: -2px;
 }
-main button:not(.pick-button):not(.iconbtn):not(.profile-copy-row) {
+main button:not(.pick-button):not(.iconbtn):not(.profile-copy-row):not(.sm-item):not(.branch-item):not(.addfile-item):not(.repo-book-row):not(.tree-file):not(.repo-stat):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.split-btn-act):not(.ns-icon-btn):not(.sidebar-copy) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -250,7 +250,9 @@ a.row-link:hover { color: var(--accent-ink); text-decoration: underline; }
 .toolbar > details.reveal[open] { flex: 1 0 100%; }
 
 form.inline select,
-form.inline .pick .pick-button {
+.inline select,
+form.inline .pick .pick-button,
+.inline .pick .pick-button {
   height: 30px;
   padding: 0 10px;
   min-width: 110px;
@@ -298,26 +300,35 @@ form.inline .pick .pick-button svg,
 .band .title > svg { width: 19px; height: 19px; color: var(--accent-ink); }
 .band .tabs { margin: 0; border-bottom: 0; }
 .band.band-center .tabs { justify-content: center; }
-.band .tabs a svg { width: 15px; height: 15px; flex: none; }
-.tabs a svg { width: 15px; height: 15px; flex: none; }
+.band .tabs a svg,
+.band .tabs button svg { width: 15px; height: 15px; flex: none; }
+.tabs a svg,
+.tabs button svg { width: 15px; height: 15px; flex: none; }
 .tabs a .count,
-.band .tabs a .count {
+.tabs button .count,
+.band .tabs a .count,
+.band .tabs button .count {
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--mute);
   border: 0;
   font-weight: 500;
 }
 .tabs a.on .count,
-.band .tabs a.on .count {
+.tabs button.on .count,
+.band .tabs a.on .count,
+.band .tabs button.on .count {
   background: color-mix(in srgb, var(--fg) 14%, transparent);
   color: var(--fg);
 }
 .tabs a .count.warn,
-.band .tabs a .count.warn {
+.tabs button .count.warn,
+.band .tabs a .count.warn,
+.band .tabs button .count.warn {
   background: color-mix(in srgb, var(--warn) 18%, transparent);
   color: var(--warn);
 }
-.seg a.on {
+.seg a.on,
+.seg button.on {
   background: var(--git-active);
   color: var(--fg);
   border-color: var(--line);
@@ -633,14 +644,18 @@ form.inline .pick .pick-button svg,
   padding: 0 10px;
   font-size: var(--site-font-small);
   color: var(--mute);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
 .repo-stat + .repo-stat { border-left: 1px solid var(--line); }
 .repo-stat svg { width: 14px; height: 14px; flex: none; }
 .repo-stat b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
-.repo-stat:hover { background: var(--git-hover); color: var(--fg); text-decoration: none; }
+.repo-stat:hover { background: var(--git-hover); color: var(--fg); text-decoration: none; filter: none; }
 .repo-stat.on { background: var(--git-active); color: var(--fg); font-weight: 500; }
 .repo-stat.on svg { color: var(--accent-ink); }
 
@@ -1521,7 +1536,7 @@ main button.addfile-item:hover,
 }
 .repo-book-row:hover { background: var(--git-hover); text-decoration: none; }
 .repo-book-row a { color: inherit; text-decoration: none; }
-.repo-book-row[aria-current], .repo-book-row:has(> a[aria-current]) {
+.repo-book-row[aria-current="page"], .repo-book-row.on, .repo-book-row:has(> a[aria-current="page"]) {
   background: var(--git-active);
   color: var(--accent-ink);
   font-weight: 650;
@@ -2203,8 +2218,12 @@ main button.profile-copy-row,
 }
 .tag-meta-links > a:hover { color: var(--accent-ink); text-decoration: underline; }
 .tag-meta-links svg { width: 13px; height: 13px; flex: none; }
+form.inline.ghost-selects select,
+.inline.ghost-selects select,
 form.inline.ghost-selects .pick .pick-button,
-.issue-filter-bar form.inline .pick .pick-button {
+.inline.ghost-selects .pick .pick-button,
+.issue-filter-bar form.inline .pick .pick-button,
+.issue-filter-bar .inline select {
   border: 0;
   background: transparent;
   color: var(--mute);
@@ -2213,8 +2232,12 @@ form.inline.ghost-selects .pick .pick-button,
   padding: 0 8px;
   gap: 5px;
 }
+form.inline.ghost-selects select:hover,
+.inline.ghost-selects select:hover,
 form.inline.ghost-selects .pick .pick-button:hover,
-.issue-filter-bar form.inline .pick .pick-button:hover {
+.inline.ghost-selects .pick .pick-button:hover,
+.issue-filter-bar form.inline .pick .pick-button:hover,
+.issue-filter-bar .inline select:hover {
   background: var(--git-hover);
   color: var(--fg);
 }
@@ -2565,7 +2588,8 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
 }
 .code-table td { padding: 0 10px; border: 0; vertical-align: top; }
 .code-table tr:hover td { background: var(--git-hover); }
-.code-table tr:target td { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.code-table tr:target td,
+.code-table tr.line-selected td { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .code-table tr.blame-sep td { border-top: 1px solid var(--line); }
 .code-table .ln {
   width: 1%;
@@ -3301,7 +3325,8 @@ main button.ns-icon-btn:hover {
   padding: 2px;
   gap: 2px;
 }
-.ns-depth-seg a {
+.ns-depth-seg a,
+.ns-depth-seg button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3309,13 +3334,17 @@ main button.ns-icon-btn:hover {
   padding: 0 9px;
   border-radius: calc(var(--git-radius-sm) - 2px);
   border: 0;
+  background: transparent;
   font-size: var(--site-font-tiny);
   font-weight: 500;
   color: var(--mute);
   text-decoration: none;
+  cursor: pointer;
 }
-.ns-depth-seg a:hover { color: var(--fg); }
-.ns-depth-seg a.on {
+.ns-depth-seg a:hover,
+.ns-depth-seg button:hover { color: var(--fg); background: transparent; filter: none; }
+.ns-depth-seg a.on,
+.ns-depth-seg button.on {
   background: var(--raised);
   color: var(--fg);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);

@@ -274,3 +274,61 @@ pub struct UpsertPolicyReq {
 pub struct AddRedirectUrlReq {
     pub url: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedSecretResp {
+    pub label: String,
+    pub secret: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberReq {
+    pub member: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateGroupReq {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub credential_type_minimum: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateOAuth2Req {
+    pub name: String,
+    pub display_name: String,
+    pub origin_landing: String,
+    #[serde(default)]
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleFlagReq {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSaReq {
+    pub name: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub managed_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSaTokenReq {
+    pub label: String,
+    #[serde(default)]
+    pub read_write: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainDisplayNameReq {
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviveReq {
+    pub name: String,
+}

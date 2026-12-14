@@ -1,12 +1,14 @@
 //! Repository collaboration views: Issues, Patches, Releases, and Wiki.
 
 use crate::protocol::{
-    CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseReq, GitIssue, GitPatch,
-    GitRepoSummary, MergePatchReq, RepoTab, ReviewPatchReq, SaveWikiReq, SetStateReq,
-    UpdateIssueMetaReq,
+    BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseReq, GitIssue,
+    GitPatch, GitRepoSummary, IssueComment, MergePatchReq, PatchReview, RepoTab, ReviewPatchReq,
+    SaveWikiReq, SetStateReq, UpdateIssueMetaReq,
 };
 use crate::state::VecoStore;
-use crate::web::{archive_href, fmt_when, rel_time, render_diff_table};
+use crate::web::{
+    archive_href, fmt_when, mini_avatar, rel_time, render_diff_table, rss_href, short_rid,
+};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
@@ -804,6 +806,21 @@ fn PatchesSection(
     }
 }
 
+#[derive(Clone)]
+enum PatchTimelineEntry {
+    Review(PatchReview),
+    Comment(IssueComment),
+}
+
+impl PatchTimelineEntry {
+    fn created_at(&self) -> &str {
+        match self {
+            Self::Review(r) => &r.created_at,
+            Self::Comment(c) => &c.created_at,
+        }
+    }
+}
+
 #[component]
 fn PatchDetailView(
     repo: GitRepoSummary,
@@ -820,9 +837,45 @@ fn PatchDetailView(
     let mut rev_path = use_signal(String::new);
     let mut rev_line = use_signal(String::new);
     let mut rev_body = use_signal(String::new);
+    let mut active_inline_file = use_signal(|| None::<String>);
+    let mut inline_line = use_signal(String::new);
+    let mut inline_body = use_signal(String::new);
+    let mut selected_diff_file = use_signal(|| None::<String>);
 
-    let total_add: u32 = patch.files.iter().map(|f| f.additions).sum();
-    let total_del: u32 = patch.files.iter().map(|f| f.deletions).sum();
+    let rn_cmp = repo.full_name.clone();
+    let base_cmp = patch.base_branch.clone();
+    let head_cmp = patch.head_branch.clone();
+    let t_cmp = transport.clone();
+    use_effect(move || {
+        if base_cmp.is_empty() || head_cmp.is_empty() || base_cmp == head_cmp {
+            return;
+        }
+        let client = t_cmp.clone();
+        let rname = rn_cmp.clone();
+        let b = base_cmp.clone();
+        let h = head_cmp.clone();
+        spawn(async move {
+            let mut st = store.read().clone();
+            if st.compare_base != b || st.compare_head != h || st.compare.data().is_none() {
+                let _ = st.load_compare(&client, &rname, &b, &h).await;
+                store.set(st);
+            }
+        });
+    });
+
+    let cmp_data = store.read().compare.data().cloned();
+    let patch_commits = cmp_data
+        .as_ref()
+        .map(|c| c.commits.clone())
+        .unwrap_or_default();
+    let effective_files = if !patch.files.is_empty() {
+        patch.files.clone()
+    } else {
+        cmp_data.map(|c| c.files).unwrap_or_default()
+    };
+
+    let total_add: u32 = effective_files.iter().map(|f| f.additions).sum();
+    let total_del: u32 = effective_files.iter().map(|f| f.deletions).sum();
     let patch_id = if patch.id.is_empty() {
         patch.number.to_string()
     } else {
@@ -833,6 +886,16 @@ fn PatchDetailView(
     for r in &patch.reviews {
         latest_reviewers.insert(r.author.clone(), r.verdict.clone());
     }
+
+    let mut timeline: Vec<PatchTimelineEntry> =
+        Vec::with_capacity(patch.reviews.len() + patch.comments.len());
+    for r in &patch.reviews {
+        timeline.push(PatchTimelineEntry::Review(r.clone()));
+    }
+    for c in &patch.comments {
+        timeline.push(PatchTimelineEntry::Comment(c.clone()));
+    }
+    timeline.sort_by(|a, b| a.created_at().cmp(b.created_at()));
 
     let ok_checks = patch.checks.iter().filter(|c| c.state == "success").count();
     let any_fail = patch.checks.iter().any(|c| c.state == "failure");
@@ -895,23 +958,88 @@ fn PatchDetailView(
                 }
                 button {
                     r#type: "button",
+                    class: if sub() == "commits" { "on" } else { "" },
+                    onclick: move |_| sub.set("commits".to_owned()),
+                    Icon { name: "commit".to_owned(), size: 15 }
+                    span { class: "label", "Commits" }
+                    span { class: "count", "{patch_commits.len()}" }
+                }
+                button {
+                    r#type: "button",
                     class: if sub() == "files" { "on" } else { "" },
                     onclick: move |_| sub.set("files".to_owned()),
                     Icon { name: "file-diff".to_owned(), size: 15 }
                     span { class: "label", "Files Changed" }
-                    span { class: "count", "{patch.files.len()}" }
+                    span { class: "count", "{effective_files.len()}" }
                 }
             }
         }
 
-        if sub() == "files" {
+        if sub() == "commits" {
+            div { class: "gbox",
+                div { class: "gbox-head",
+                    span { "{patch_commits.len()} Commits in {patch.head_branch} → {patch.base_branch}" }
+                }
+                if patch_commits.is_empty() {
+                    div { class: "gbox-body empty", "No distinct commits found between {patch.base_branch} and {patch.head_branch}." }
+                } else {
+                    for c in &patch_commits {
+                        {
+                            let sha_open = c.sha.clone();
+                            let rn = repo.full_name.clone();
+                            let cl = transport.clone();
+                            let short7: String = c.sha.chars().take(7).collect();
+                            rsx! {
+                                div { class: "gbox-row",
+                                    div { class: "inline-actions", style: "gap:8px",
+                                        {mini_avatar(&c.author)}
+                                        a {
+                                            class: "commit-msg-link",
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                let client = cl.clone();
+                                                let rname = rn.clone();
+                                                let s = sha_open.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &s).await {
+                                                        st.active_commit = Some(detail);
+                                                        st.active_tab = RepoTab::Commits;
+                                                        st.active_patch_num = None;
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "{c.message}"
+                                        }
+                                    }
+                                    span { class: "inline-actions", style: "gap:8px",
+                                        span { class: "mute", "{c.author} · {rel_time(&c.date)}" }
+                                        span { class: "commit-sha", "{short7}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if sub() == "files" {
             div { class: "gbox", style: "margin-bottom:var(--s4)",
                 div { class: "gbox-head",
                     span { class: "inline-actions",
                         Icon { name: "file-diff".to_owned(), size: 15 }
-                        span { "Changed files ({patch.files.len()})" }
+                        span { "Changed files ({effective_files.len()})" }
                     }
                     div { class: "inline-actions",
+                        if selected_diff_file().is_some() {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm",
+                                onclick: move |_| selected_diff_file.set(None),
+                                "All files"
+                            }
+                        }
                         span { class: "nowrap",
                             span { class: "diff-stat-add", "+{total_add}" }
                             " / "
@@ -929,33 +1057,206 @@ fn PatchDetailView(
                         }
                     }
                 }
-            }
-            if patch.files.is_empty() {
-                div { class: "gbox", div { class: "gbox-body empty", "No file diffs attached to this patch." } }
-            } else {
-                for f in &patch.files {
-                    details { class: "diff-card", open: true,
-                        summary { class: "diff-head",
-                            span { class: "inline-actions",
-                                Icon { name: "chevron-down".to_owned(), size: 14, class: "diff-chev".to_owned() }
-                                Icon { name: "file".to_owned(), size: 14 }
-                                code { "{f.path}" }
-                                Badge {
-                                    label: f.status.clone(),
-                                    tone: match f.status.as_str() {
-                                        "added" => StatusTone::Ok,
-                                        "deleted" => StatusTone::Fail,
-                                        _ => StatusTone::None,
-                                    },
+                if !effective_files.is_empty() {
+                    div { class: "gbox-body", style: "display:flex;flex-wrap:wrap;gap:6px",
+                        for f in &effective_files {
+                            {
+                                let fp = f.path.clone();
+                                let is_sel = selected_diff_file().as_deref() == Some(f.path.as_str());
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if is_sel { "gbtn sm primary" } else { "gbtn sm" },
+                                        onclick: move |_| {
+                                            if selected_diff_file().as_deref() == Some(fp.as_str()) {
+                                                selected_diff_file.set(None);
+                                            } else {
+                                                selected_diff_file.set(Some(fp.clone()));
+                                            }
+                                        },
+                                        code { "{f.path}" }
+                                        span { class: "diff-stat-add", "+{f.additions}" }
+                                        span { class: "diff-stat-del", "-{f.deletions}" }
+                                    }
                                 }
                             }
-                            span { class: "nowrap",
-                                span { class: "diff-stat-add", "+{f.additions}" }
-                                " / "
-                                span { class: "diff-stat-del", "-{f.deletions}" }
+                        }
+                    }
+                }
+            }
+            if effective_files.is_empty() {
+                div { class: "gbox", div { class: "gbox-body empty", "No file diffs attached to this patch." } }
+            } else {
+                for f in &effective_files {
+                    if selected_diff_file().as_ref().is_none_or(|sel| sel == &f.path) {
+                        {
+                            let file_reviews: Vec<&PatchReview> = patch
+                                .reviews
+                                .iter()
+                                .filter(|r| r.path.as_deref() == Some(f.path.as_str()))
+                                .collect();
+                            let fp_view = f.path.clone();
+                            let fp_rev = f.path.clone();
+                            let fp_submit = f.path.clone();
+                            let rn_view = repo.full_name.clone();
+                            let rf_view = patch.head_branch.clone();
+                            let c_view = transport.clone();
+                            let is_inline_open = active_inline_file().as_deref() == Some(f.path.as_str());
+                            rsx! {
+                                details { class: "diff-card", open: true,
+                                    summary { class: "diff-head",
+                                        span { class: "inline-actions",
+                                            Icon { name: "chevron-down".to_owned(), size: 14, class: "diff-chev".to_owned() }
+                                            Icon { name: "file".to_owned(), size: 14 }
+                                            code { "{f.path}" }
+                                            Badge {
+                                                label: f.status.clone(),
+                                                tone: match f.status.as_str() {
+                                                    "added" => StatusTone::Ok,
+                                                    "deleted" => StatusTone::Fail,
+                                                    _ => StatusTone::None,
+                                                },
+                                            }
+                                        }
+                                        span { class: "inline-actions", style: "gap:8px",
+                                            span { class: "nowrap",
+                                                span { class: "diff-stat-add", "+{f.additions}" }
+                                                " / "
+                                                span { class: "diff-stat-del", "-{f.deletions}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm",
+                                                onclick: move |_| {
+                                                    let client = c_view.clone();
+                                                    let rname = rn_view.clone();
+                                                    let rref = rf_view.clone();
+                                                    let path = fp_view.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        st.active_tab = RepoTab::Code;
+                                                        st.active_patch_num = None;
+                                                        if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
+                                                            st.blob = Some(b);
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "View file"
+                                            }
+                                            if signed_in {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm",
+                                                    onclick: move |_| {
+                                                        if active_inline_file().as_deref() == Some(fp_rev.as_str()) {
+                                                            active_inline_file.set(None);
+                                                        } else {
+                                                            active_inline_file.set(Some(fp_rev.clone()));
+                                                        }
+                                                    },
+                                                    Icon { name: "comment".to_owned(), size: 13 }
+                                                    span { "Comment" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    {render_diff_table(&f.patch, Some(&f.path), split())}
+                                    if !file_reviews.is_empty() {
+                                        div { class: "gbox-body", style: "border-top:1px solid var(--line);display:grid;gap:8px",
+                                            for r in file_reviews {
+                                                div { class: "tcard", style: "margin:0",
+                                                    div { class: "th",
+                                                        span { class: "inline-actions",
+                                                            b { "{r.author}" }
+                                                            if let Some(ln) = r.line {
+                                                                code { "L{ln}" }
+                                                            }
+                                                            Badge {
+                                                                label: r.verdict.replace('_', " "),
+                                                                tone: match r.verdict.as_str() {
+                                                                    "approved" => StatusTone::Ok,
+                                                                    "changes_requested" => StatusTone::Fail,
+                                                                    _ => StatusTone::None,
+                                                                },
+                                                            }
+                                                        }
+                                                        span { class: "mute", "{rel_time(&r.created_at)}" }
+                                                    }
+                                                    if let Some(html) = &r.body_html {
+                                                        div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                                    } else {
+                                                        div { class: "tb prose", "{r.body}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if signed_in && is_inline_open {
+                                        div { class: "gbox-body", style: "border-top:1px solid var(--line)",
+                                            div { class: "stack",
+                                                div { class: "fields",
+                                                    label { "line number" }
+                                                    input {
+                                                        r#type: "number",
+                                                        placeholder: "1",
+                                                        value: "{inline_line}",
+                                                        oninput: move |e| inline_line.set(e.value()),
+                                                    }
+                                                }
+                                                textarea {
+                                                    placeholder: "Inline comment on {fp_submit} (Markdown supported)…",
+                                                    value: "{inline_body}",
+                                                    oninput: move |e| inline_body.set(e.value()),
+                                                }
+                                                div { class: "actions",
+                                                    {
+                                                        let rn = repo.full_name.clone();
+                                                        let pid = patch_id.clone();
+                                                        let fp_btn = fp_submit.clone();
+                                                        let c = transport.clone();
+                                                        rsx! {
+                                                            button {
+                                                                r#type: "button",
+                                                                onclick: move |_| {
+                                                                    let body = inline_body().trim().to_owned();
+                                                                    if body.is_empty() {
+                                                                        return;
+                                                                    }
+                                                                    let req = ReviewPatchReq {
+                                                                        id: pid.clone(),
+                                                                        verdict: "comment".to_owned(),
+                                                                        body,
+                                                                        path: Some(fp_btn.clone()),
+                                                                        line: inline_line().trim().parse::<u32>().ok().or(Some(1)),
+                                                                    };
+                                                                    let client = c.clone();
+                                                                    let rname = rn.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.review_patch(&client, &rname, req).await {
+                                                                            Ok(r) => {
+                                                                                inline_body.set(String::new());
+                                                                                inline_line.set(String::new());
+                                                                                active_inline_file.set(None);
+                                                                                on_flash.call(Flash::success(r.message));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                },
+                                                                "Post inline comment"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
-                        {render_diff_table(&f.patch, split())}
                     }
                 }
             }
@@ -980,42 +1281,56 @@ fn PatchDetailView(
                             }
                         }
 
-                        for r in &patch.reviews {
-                            div { class: "tcard",
-                                div { class: "th",
-                                    span { class: "inline-actions",
-                                        b { "{r.author}" }
-                                        Badge {
-                                            label: r.verdict.replace('_', " "),
-                                            tone: match r.verdict.as_str() {
-                                                "approved" => StatusTone::Ok,
-                                                "changes_requested" => StatusTone::Fail,
-                                                _ => StatusTone::None,
-                                            },
-                                        }
-                                        if let Some(p) = &r.path {
-                                            {
-                                                let loc = match r.line {
-                                                    Some(l) => format!("{p}:{l}"),
-                                                    None => p.clone(),
-                                                };
-                                                rsx! { code { "{loc}" } }
+                        for entry in timeline {
+                            match entry {
+                                PatchTimelineEntry::Review(r) => rsx! {
+                                    div { class: "tcard",
+                                        div { class: "th",
+                                            span { class: "inline-actions",
+                                                b { "{r.author}" }
+                                                Badge {
+                                                    label: r.verdict.replace('_', " "),
+                                                    tone: match r.verdict.as_str() {
+                                                        "approved" => StatusTone::Ok,
+                                                        "changes_requested" => StatusTone::Fail,
+                                                        _ => StatusTone::None,
+                                                    },
+                                                }
+                                                if let Some(p) = &r.path {
+                                                    {
+                                                        let loc = match r.line {
+                                                            Some(l) => format!("{p}:{l}"),
+                                                            None => p.clone(),
+                                                        };
+                                                        rsx! { code { "{loc}" } }
+                                                    }
+                                                }
                                             }
+                                            span { class: "mute", "{rel_time(&r.created_at)}" }
+                                        }
+                                        if let Some(html) = &r.body_html {
+                                            div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                        } else {
+                                            div { class: "tb prose", "{r.body}" }
                                         }
                                     }
-                                    span { class: "mute", "{rel_time(&r.created_at)}" }
-                                }
-                                div { class: "tb prose", "{r.body}" }
-                            }
-                        }
-
-                        for c in &patch.comments {
-                            div { class: "tcard",
-                                div { class: "th",
-                                    b { "{c.author}" }
-                                    span { class: "mute", "{rel_time(&c.created_at)}" }
-                                }
-                                div { class: "tb prose", "{c.body}" }
+                                },
+                                PatchTimelineEntry::Comment(c) => rsx! {
+                                    div { class: "tcard",
+                                        div { class: "th",
+                                            span { class: "inline-actions",
+                                                b { "{c.author}" }
+                                                span { class: "mute", "commented" }
+                                            }
+                                            span { class: "mute", "{rel_time(&c.created_at)}" }
+                                        }
+                                        if let Some(html) = &c.body_html {
+                                            div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                        } else {
+                                            div { class: "tb prose", "{c.body}" }
+                                        }
+                                    }
+                                },
                             }
                         }
                     }
@@ -1201,7 +1516,7 @@ fn PatchDetailView(
                                             value: "{rev_path}",
                                             onchange: move |e| rev_path.set(e.value()),
                                             option { value: "", "General review (no file)" }
-                                            for f in &patch.files {
+                                            for f in &effective_files {
                                                 option { value: "{f.path}", "{f.path}" }
                                             }
                                         }
@@ -1308,7 +1623,36 @@ fn PatchDetailView(
                                         tone: if patch.mergeable { StatusTone::Ok } else { StatusTone::Warn },
                                     }
                                 }
-                                dt { "Diff" } dd { "{patch.files.len()} files (+{total_add} / -{total_del})" }
+                                dt { "Diff" } dd { "{effective_files.len()} files (+{total_add} / -{total_del})" }
+                            }
+                        }
+                    }
+
+                    if !patch.labels.is_empty() {
+                        div { class: "gbox",
+                            div { class: "gbox-head",
+                                span { class: "inline-actions", Icon { name: "tag".to_owned(), size: 15 } span { "Labels" } }
+                            }
+                            div { class: "gbox-body",
+                                div { class: "tag-list",
+                                    for l in &patch.labels {
+                                        Badge { label: l.clone(), tone: StatusTone::None }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if repo.radicle_published && let Some(rid) = &repo.radicle_rid {
+                        div { class: "gbox",
+                            div { class: "gbox-head",
+                                span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Radicle Bridge" } }
+                            }
+                            div { class: "gbox-body",
+                                dl { class: "kv",
+                                    dt { "RID" } dd { code { "{short_rid(rid)}" } }
+                                    dt { "Patch COB" } dd { code { "{patch_id}" } }
+                                }
                             }
                         }
                     }
@@ -1358,13 +1702,23 @@ fn ReleasesSection(
                     "{repo.tags.len()} Tags"
                 }
             }
-            if signed_in {
-                button {
-                    r#type: "button",
-                    class: "gbtn sm primary",
-                    onclick: move |_| show_new.set(!show_new()),
-                    Icon { name: "plus".to_owned(), size: 14 }
-                    span { "New Release" }
+            div { class: "inline-actions", style: "gap:8px",
+                a {
+                    class: "repo-rss-btn",
+                    href: "{rss_href(&repo.full_name, None)}",
+                    target: "_blank",
+                    rel: "noopener",
+                    title: "Releases RSS feed",
+                    Icon { name: "rss".to_owned(), size: 14 }
+                }
+                if signed_in {
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm primary",
+                        onclick: move |_| show_new.set(!show_new()),
+                        Icon { name: "plus".to_owned(), size: 14 }
+                        span { "New Release" }
+                    }
                 }
             }
         }
@@ -1558,8 +1912,73 @@ fn ReleasesSection(
 }
 
 // ---------------------------------------------------------------------------
-// Wiki / Book View (.repo-book > .repo-book-sidebar + .repo-book-page)
+// Wiki & mdBook View (.repo-book > .repo-book-sidebar + .repo-book-page)
 // ---------------------------------------------------------------------------
+
+fn render_book_items(
+    items: &[BookItem],
+    active_slug: &str,
+    filter: &str,
+    on_open: EventHandler<String>,
+) -> Element {
+    rsx! {
+        ul { class: "repo-book-items",
+            for item in items {
+                match item.kind.as_str() {
+                    "part" => rsx! {
+                        li { class: "repo-book-part", "{item.title}" }
+                    },
+                    "divider" => rsx! {
+                        li { class: "repo-book-divider", aria_hidden: "true" }
+                    },
+                    "draft" => rsx! {
+                        if filter.is_empty() || item.title.to_ascii_lowercase().contains(filter) {
+                            li {
+                                span { class: "repo-book-draft", "{item.title}" }
+                            }
+                        }
+                    },
+                    _ => {
+                        let matches_self = filter.is_empty()
+                            || item.title.to_ascii_lowercase().contains(filter)
+                            || item.slug.to_ascii_lowercase().contains(filter);
+                        let has_matching_child = !item.children.is_empty()
+                            && item.children.iter().any(|c| {
+                                c.title.to_ascii_lowercase().contains(filter)
+                                    || c.slug.to_ascii_lowercase().contains(filter)
+                            });
+                        if matches_self || has_matching_child {
+                            let is_on = !item.slug.is_empty() && item.slug == active_slug;
+                            let sl = item.slug.clone();
+                            let children = item.children.clone();
+                            rsx! {
+                                li {
+                                    a {
+                                        class: if is_on { "repo-book-row on" } else { "repo-book-row" },
+                                        aria_current: is_on.then_some("page"),
+                                        href: "#",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            if !sl.is_empty() {
+                                                on_open.call(sl.clone());
+                                            }
+                                        },
+                                        "{item.title}"
+                                    }
+                                    if !children.is_empty() {
+                                        {render_book_items(&children, active_slug, filter, on_open)}
+                                    }
+                                }
+                            }
+                        } else {
+                            rsx! {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[component]
 fn WikiSection(
@@ -1569,12 +1988,172 @@ fn WikiSection(
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let pages = store.read().wiki.data().cloned().unwrap_or_default();
+    let current = store.read().clone();
+    let pages = current.wiki.data().cloned().unwrap_or_default();
+    let book_opt = current.book.clone();
+    let chapter_opt = current.book_chapter.clone();
+    let mut force_wiki = use_signal(|| false);
+    let mut book_filter = use_signal(String::new);
     let mut active_slug = use_signal(String::new);
     let mut show_edit = use_signal(|| false);
     let mut slug_in = use_signal(|| "home".to_owned());
     let mut title_in = use_signal(|| "Home".to_owned());
     let mut content_in = use_signal(String::new);
+
+    if let Some(book) = book_opt.clone()
+        && !force_wiki()
+    {
+        let active_ch_slug = chapter_opt
+            .as_ref()
+            .map(|c| c.slug.clone())
+            .or_else(|| book.flat.first().map(|e| e.slug.clone()))
+            .unwrap_or_default();
+        let cur_idx = book.flat.iter().position(|e| e.slug == active_ch_slug);
+        let prev_entry = cur_idx
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| book.flat.get(i))
+            .cloned();
+        let next_entry = cur_idx.and_then(|i| book.flat.get(i + 1)).cloned();
+        let f_low = book_filter().trim().to_ascii_lowercase();
+
+        let open_chapter = {
+            let rn = repo.full_name.clone();
+            let rf = current.active_ref.clone();
+            let c = transport.clone();
+            EventHandler::new(move |slug: String| {
+                let client = c.clone();
+                let rname = rn.clone();
+                let rref = rf.clone();
+                spawn(async move {
+                    let mut st = store.read().clone();
+                    if let Err(e) = st
+                        .load_book_chapter(&client, &rname, rref.as_deref(), &slug)
+                        .await
+                    {
+                        on_flash.call(Flash::error(e.message));
+                    }
+                    store.set(st);
+                });
+            })
+        };
+
+        return rsx! {
+            div { class: "repo-book",
+                aside { class: "repo-book-sidebar",
+                    div { class: "repo-book-name",
+                        Icon { name: "book".to_owned(), size: 15 }
+                        span { "{book.title}" }
+                    }
+                    div { style: "padding:0 0 8px",
+                        input {
+                            r#type: "search",
+                            class: "repo-book-filter",
+                            placeholder: "Filter chapters…",
+                            value: "{book_filter}",
+                            oninput: move |e| book_filter.set(e.value()),
+                        }
+                    }
+                    nav { class: "repo-book-chapters",
+                        {render_book_items(&book.items, &active_ch_slug, &f_low, open_chapter)}
+                    }
+                    if !pages.is_empty() || signed_in {
+                        div { style: "margin-top:var(--s3);padding-top:var(--s2);border-top:1px solid var(--line)",
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm ghost",
+                                style: "width:100%;justify-content:flex-start",
+                                onclick: move |_| force_wiki.set(true),
+                                Icon { name: "file-text".to_owned(), size: 13 }
+                                span { "Wiki pages ({pages.len()})" }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "repo-book-page",
+                    if let Some(ch) = chapter_opt {
+                        div { class: "gbox",
+                            div { class: "gbox-head",
+                                span { "{ch.title}" }
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let rf = current.active_ref.clone();
+                                    let cp = ch.path.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm ghost",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let rref = rf.clone();
+                                                let path = cp.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    st.active_tab = RepoTab::Code;
+                                                    if let Ok(b) = st.fetch_blob(&client, &rname, rref.as_deref(), &path).await {
+                                                        st.blob = Some(b);
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            Icon { name: "code".to_owned(), size: 13 }
+                                            code { "{ch.path}" }
+                                        }
+                                    }
+                                }
+                            }
+                            article { class: "gbox-body repo-book-article prose", dangerous_inner_html: "{ch.html}" }
+                        }
+                    } else {
+                        div { class: "gbox", div { class: "gbox-body empty", "Loading chapter…" } }
+                    }
+
+                    if prev_entry.is_some() || next_entry.is_some() {
+                        div { class: "repo-book-pagination",
+                            if let Some(prev) = prev_entry {
+                                {
+                                    let sl = prev.slug.clone();
+                                    rsx! {
+                                        a {
+                                            class: "repo-book-pager prev",
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                open_chapter.call(sl.clone());
+                                            },
+                                            span { class: "mute", "← Previous" }
+                                            strong { "{prev.title}" }
+                                        }
+                                    }
+                                }
+                            } else {
+                                span {}
+                            }
+                            if let Some(next) = next_entry {
+                                {
+                                    let sl = next.slug.clone();
+                                    rsx! {
+                                        a {
+                                            class: "repo-book-pager next",
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                open_chapter.call(sl.clone());
+                                            },
+                                            span { class: "mute", "Next →" }
+                                            strong { "{next.title}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
 
     let selected = pages
         .iter()
@@ -1584,7 +2163,18 @@ fn WikiSection(
 
     rsx! {
         div { class: "toolbar",
-            span { class: "mute", "{pages.len()} wiki page(s)" }
+            div { class: "inline-actions", style: "gap:10px",
+                span { class: "mute", "{pages.len()} wiki page(s)" }
+                if let Some(book) = &book_opt {
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm",
+                        onclick: move |_| force_wiki.set(false),
+                        Icon { name: "book".to_owned(), size: 13 }
+                        span { "Back to {book.title}" }
+                    }
+                }
+            }
             if signed_in {
                 {
                     let sel_edit = selected.clone();
@@ -1683,6 +2273,7 @@ fn WikiSection(
                                         li {
                                             a {
                                                 class: if is_on { "repo-book-row on" } else { "repo-book-row" },
+                                                aria_current: is_on.then_some("page"),
                                                 href: "#",
                                                 onclick: move |e| {
                                                     e.prevent_default();

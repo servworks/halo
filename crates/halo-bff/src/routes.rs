@@ -47,7 +47,7 @@ async fn get_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         is_admin,
         csrf_token,
         login_url: format!("{prefix}/start?rd=/"),
-        sign_out_url: format!("{prefix}/sign_out"),
+        sign_out_url: format!("{prefix}/sign_out?rd=https%3A%2F%2Fgate.bresilla.com%2Fui%2Flogout"),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     };
     (StatusCode::OK, resp_headers, Json(body)).into_response()

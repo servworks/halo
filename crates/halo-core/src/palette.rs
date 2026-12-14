@@ -53,6 +53,7 @@ impl PaletteState {
             });
         }
 
+        let mut seen_targets = BTreeSet::new();
         for plugin in plugins {
             if seen.insert(plugin.id.clone()) {
                 items.push(PaletteItem {
@@ -70,20 +71,26 @@ impl PaletteState {
             }
             if plugin.id == active_id {
                 for cmd in &plugin.commands {
-                    items.push(PaletteItem {
-                        id: cmd.id.clone(),
-                        label: cmd.label.clone(),
-                        description: cmd.description.clone(),
-                        icon: cmd.icon.clone(),
-                        kind: PaletteKind::Route,
-                        target: cmd.target.clone(),
-                        is_current: false,
-                    });
+                    if seen_targets.insert(cmd.target.clone()) {
+                        items.push(PaletteItem {
+                            id: cmd.id.clone(),
+                            label: cmd.label.clone(),
+                            description: cmd.description.clone(),
+                            icon: cmd.icon.clone(),
+                            kind: PaletteKind::Route,
+                            target: cmd.target.clone(),
+                            is_current: false,
+                        });
+                    }
                 }
             }
         }
 
-        items.extend(extra_routes);
+        for extra in extra_routes {
+            if seen_targets.insert(extra.target.clone()) {
+                items.push(extra);
+            }
+        }
         Self {
             open: false,
             query: String::new(),

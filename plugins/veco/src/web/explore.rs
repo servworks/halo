@@ -884,17 +884,24 @@ fn NamespaceMainPane(
 #[component]
 pub fn ProfilePage(
     username: String,
-    initial_sub: String,
+    initial_sub: ReadSignal<String>,
     signed_in: bool,
     transport: BrowserTransport,
     store: Signal<VecoStore>,
     mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut tab = use_signal(|| initial_sub.clone());
+    let mut tab = use_signal(|| initial_sub.peek().clone());
     let mut active_folder = use_signal(String::new);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
+
+    use_effect(move || {
+        let next = initial_sub();
+        if tab.peek().as_str() != next.as_str() {
+            tab.set(next);
+        }
+    });
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -1193,8 +1200,8 @@ pub fn ProfilePage(
 
 #[component]
 pub fn ExplorePage(
-    initial_sub: String,
-    auto_open_new: bool,
+    initial_sub: ReadSignal<String>,
+    auto_open_new: ReadSignal<bool>,
     signed_in: bool,
     current_user: Option<String>,
     transport: BrowserTransport,
@@ -1202,13 +1209,13 @@ pub fn ExplorePage(
     mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut sub = use_signal(|| initial_sub.clone());
+    let mut sub = use_signal(|| initial_sub.peek().clone());
     let mut query = use_signal(String::new);
     let mut kind = use_signal(|| "all".to_owned());
     let mut sort = use_signal(|| "updated".to_owned());
     let mut ns_filter = use_signal(String::new);
-    let mut show_new_repo = use_signal(|| auto_open_new && initial_sub == "repos");
-    let mut show_new_org = use_signal(|| auto_open_new && initial_sub == "orgs");
+    let mut show_new_repo = use_signal(|| auto_open_new() && initial_sub() == "repos");
+    let mut show_new_org = use_signal(|| auto_open_new() && initial_sub() == "orgs");
 
     let mut nr_owner = use_signal(|| current_user.clone().unwrap_or_default());
     let mut nr_folder = use_signal(String::new);
@@ -1219,6 +1226,35 @@ pub fn ExplorePage(
     let mut no_name = use_signal(String::new);
     let mut no_full = use_signal(String::new);
     let mut no_desc = use_signal(String::new);
+
+    use_effect(move || {
+        let next_sub = initial_sub();
+        let auto = auto_open_new();
+        if sub.peek().as_str() != next_sub.as_str() {
+            sub.set(next_sub.clone());
+        }
+        if auto {
+            show_new_repo.set(next_sub == "repos");
+            show_new_org.set(next_sub == "orgs");
+        }
+    });
+
+    let cu_eff = current_user.clone();
+    use_effect(move || {
+        if nr_owner.peek().is_empty() {
+            if let Some(u) = &cu_eff {
+                nr_owner.set(u.clone());
+            } else if let Some(first_org) = store
+                .read()
+                .overview
+                .data()
+                .and_then(|o| o.orgs.first())
+                .map(|o| o.name.clone())
+            {
+                nr_owner.set(first_org);
+            }
+        }
+    });
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -1246,11 +1282,6 @@ pub fn ExplorePage(
         if !owners.contains(&o.name) {
             owners.push(o.name.clone());
         }
-    }
-    if nr_owner().is_empty()
-        && let Some(first) = owners.first()
-    {
-        nr_owner.set(first.clone());
     }
 
     let q_low = query().trim().to_ascii_lowercase();
@@ -1790,7 +1821,21 @@ pub fn OrgDetailPage(
                     }
                 }
             }
-            div { class: "inline-actions",
+            div { class: "inline-actions", style: "gap:8px",
+                if signed_in {
+                    {
+                        let oname_set = org.name.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm",
+                                onclick: move |_| page.set(VecoPage::OrgSettings(oname_set.clone())),
+                                Icon { name: "settings".to_owned(), size: 14 }
+                                span { "Settings" }
+                            }
+                        }
+                    }
+                }
                 button {
                     r#type: "button",
                     class: "gbtn sm ghost",
@@ -2057,50 +2102,161 @@ pub fn OrgDetailPage(
 pub fn GlobalWorkPage(
     is_issues: bool,
     transport: BrowserTransport,
-    store: Signal<VecoStore>,
+    mut store: Signal<VecoStore>,
 ) -> Element {
     let mut query = use_signal(String::new);
+    let mut state_filter = use_signal(|| "open".to_owned());
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
         return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading…" } } };
     };
     let q_low = query().trim().to_ascii_lowercase();
-    let repos_with_work: Vec<&GitRepoSummary> = ov
-        .repos
+
+    if is_issues {
+        let matched: Vec<&crate::protocol::GlobalIssueItem> = ov
+            .issues
+            .iter()
+            .filter(|item| {
+                q_low.is_empty()
+                    || item.repo.to_ascii_lowercase().contains(&q_low)
+                    || item.issue.title.to_ascii_lowercase().contains(&q_low)
+                    || item.issue.author.to_ascii_lowercase().contains(&q_low)
+                    || item
+                        .issue
+                        .labels
+                        .iter()
+                        .any(|l| l.to_ascii_lowercase().contains(&q_low))
+            })
+            .collect();
+        let open_n = matched.iter().filter(|i| i.issue.state == "open").count();
+        let closed_n = matched.iter().filter(|i| i.issue.state != "open").count();
+        let shown: Vec<&crate::protocol::GlobalIssueItem> = matched
+            .into_iter()
+            .filter(|i| {
+                if state_filter() == "closed" {
+                    i.issue.state != "open"
+                } else {
+                    i.issue.state == "open"
+                }
+            })
+            .collect();
+
+        return rsx! {
+            div { class: "toolbar",
+                div { class: "joined",
+                    input {
+                        placeholder: "Filter issues across repositories…",
+                        value: "{query}",
+                        oninput: move |e| query.set(e.value()),
+                    }
+                    button { r#type: "button", class: "ghost", aria_label: "Search",
+                        Icon { name: "search".to_owned(), size: 15 }
+                    }
+                }
+            }
+            div { class: "issue-filter-bar",
+                div { class: "seg", role: "group",
+                    button {
+                        r#type: "button",
+                        class: if state_filter() != "closed" { "on" } else { "" },
+                        onclick: move |_| state_filter.set("open".to_owned()),
+                        Icon { name: "issue".to_owned(), size: 14 }
+                        span { " {open_n} Open" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if state_filter() == "closed" { "on" } else { "" },
+                        onclick: move |_| state_filter.set("closed".to_owned()),
+                        Icon { name: "issue-closed".to_owned(), size: 14 }
+                        span { " {closed_n} Closed" }
+                    }
+                }
+            }
+            div { class: "issue-box",
+                if shown.is_empty() {
+                    div { class: "gbox-body empty", "No matching issues across visible repositories." }
+                } else {
+                    for item in shown {
+                        {
+                            let full = item.repo.clone();
+                            let num = item.issue.number;
+                            let is_open = item.issue.state == "open";
+                            let t = transport.clone();
+                            rsx! {
+                                div { class: "issue-row",
+                                    span { class: if is_open { "issue-icon open" } else { "issue-icon closed" },
+                                        Icon { name: if is_open { "issue".to_owned() } else { "issue-closed".to_owned() }, size: 16 }
+                                    }
+                                    div { class: "issue-main",
+                                        div { class: "issue-title-line",
+                                            span { class: "mute", "{item.repo}" }
+                                            a {
+                                                class: "issue-title",
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    let client = t.clone();
+                                                    let rn = full.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        st.open_repo_issue(&client, rn, num).await;
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "{item.issue.title}"
+                                            }
+                                            span { class: "mute", "#{item.issue.number}" }
+                                            if !item.issue.labels.is_empty() {
+                                                span { class: "tag-list",
+                                                    for l in &item.issue.labels {
+                                                        Badge { label: l.clone(), tone: StatusTone::None }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "issue-sub",
+                                            span { "opened {rel_time(&item.issue.created_at)} by {item.issue.author}" }
+                                        }
+                                    }
+                                    div { class: "issue-meta",
+                                        span { class: "mute inline-actions", style: "gap:4px",
+                                            Icon { name: "comment".to_owned(), size: 14 }
+                                            span { "{item.issue.comments.len()}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    let matched: Vec<&crate::protocol::GlobalPatchItem> = ov
+        .patches
         .iter()
-        .filter(|r| {
-            let has = if is_issues {
-                r.issues_count > 0
-            } else {
-                r.patches_count > 0
-            };
-            has && (q_low.is_empty()
-                || r.full_name.to_ascii_lowercase().contains(&q_low)
-                || r.description.to_ascii_lowercase().contains(&q_low))
+        .filter(|item| {
+            q_low.is_empty()
+                || item.repo.to_ascii_lowercase().contains(&q_low)
+                || item.patch.title.to_ascii_lowercase().contains(&q_low)
+                || item.patch.author.to_ascii_lowercase().contains(&q_low)
+                || item.patch.head_branch.to_ascii_lowercase().contains(&q_low)
         })
         .collect();
-    let total_count: u64 = repos_with_work
-        .iter()
-        .map(|r| {
-            if is_issues {
-                r.issues_count
-            } else {
-                r.patches_count
-            }
-        })
-        .sum();
-
-    let placeholder = if is_issues {
-        "Filter repositories with issues…"
-    } else {
-        "Filter repositories with patches…"
-    };
+    let open_n = matched.iter().filter(|p| p.patch.state == "open").count();
+    let merged_n = matched.iter().filter(|p| p.patch.state == "merged").count();
+    let closed_n = matched.iter().filter(|p| p.patch.state == "closed").count();
+    let shown: Vec<&crate::protocol::GlobalPatchItem> = matched
+        .into_iter()
+        .filter(|p| p.patch.state == state_filter())
+        .collect();
 
     rsx! {
         div { class: "toolbar",
             div { class: "joined",
                 input {
-                    placeholder: "{placeholder}",
+                    placeholder: "Filter patches across repositories…",
                     value: "{query}",
                     oninput: move |e| query.set(e.value()),
                 }
@@ -2110,56 +2266,86 @@ pub fn GlobalWorkPage(
             }
         }
         div { class: "issue-filter-bar",
-            div { class: "seg",
-                button { r#type: "button", class: "on",
-                    Icon { name: if is_issues { "issue".to_owned() } else { "pr".to_owned() }, size: 14 }
-                    " {total_count} Open across {repos_with_work.len()} repositories"
+            div { class: "seg", role: "group",
+                button {
+                    r#type: "button",
+                    class: if state_filter() == "open" { "on" } else { "" },
+                    onclick: move |_| state_filter.set("open".to_owned()),
+                    Icon { name: "pr".to_owned(), size: 14 }
+                    span { " {open_n} Open" }
+                }
+                button {
+                    r#type: "button",
+                    class: if state_filter() == "merged" { "on" } else { "" },
+                    onclick: move |_| state_filter.set("merged".to_owned()),
+                    Icon { name: "pr-merged".to_owned(), size: 14 }
+                    span { " {merged_n} Merged" }
+                }
+                button {
+                    r#type: "button",
+                    class: if state_filter() == "closed" { "on" } else { "" },
+                    onclick: move |_| state_filter.set("closed".to_owned()),
+                    Icon { name: "pr-closed".to_owned(), size: 14 }
+                    span { " {closed_n} Closed" }
                 }
             }
         }
         div { class: "issue-box",
-            if repos_with_work.is_empty() {
-                div { class: "gbox-body empty",
-                    if is_issues { "No open issues across visible repositories." } else { "No open patches across visible repositories." }
-                }
+            if shown.is_empty() {
+                div { class: "gbox-body empty", "No matching patches across visible repositories." }
             } else {
-                for r in repos_with_work {
+                for item in shown {
                     {
-                        let full = r.full_name.clone();
-                        let tab = if is_issues { RepoTab::Issues } else { RepoTab::Patches };
-                        let cnt = if is_issues { r.issues_count } else { r.patches_count };
+                        let full = item.repo.clone();
+                        let num = item.patch.number;
+                        let icon = match item.patch.state.as_str() {
+                            "merged" => "pr-merged",
+                            "closed" => "pr-closed",
+                            _ => "pr",
+                        };
+                        let tone = match item.patch.state.as_str() {
+                            "open" => StatusTone::Ok,
+                            "closed" => StatusTone::Fail,
+                            _ => StatusTone::None,
+                        };
                         let t = transport.clone();
                         rsx! {
                             div { class: "issue-row",
-                                span { class: "issue-icon open",
-                                    Icon { name: if is_issues { "issue".to_owned() } else { "pr".to_owned() }, size: 16 }
+                                span { class: "issue-icon {item.patch.state}",
+                                    Icon { name: icon.to_owned(), size: 16 }
                                 }
                                 div { class: "issue-main",
                                     div { class: "issue-title-line",
+                                        span { class: "mute", "{item.repo}" }
                                         a {
                                             class: "issue-title",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();
-                                                open_repo_action(full.clone(), tab, t.clone(), store);
+                                                let client = t.clone();
+                                                let rn = full.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    st.open_repo_patch(&client, rn, num).await;
+                                                    store.set(st);
+                                                });
                                             },
-                                            "{r.full_name}"
+                                            "{item.patch.title}"
                                         }
-                                        if r.radicle_published {
-                                            Badge { label: "radicle".to_owned(), tone: StatusTone::Ok }
-                                        }
+                                        span { class: "mute", "#{item.patch.number}" }
+                                        Badge { label: item.patch.state.clone(), tone }
                                     }
                                     div { class: "issue-sub",
-                                        if !r.description.is_empty() {
-                                            span { "{r.description} · " }
-                                        }
-                                        span { "updated {rel_time(&r.updated_at)}" }
+                                        code { "{item.patch.head_branch}" }
+                                        " → "
+                                        code { "{item.patch.base_branch}" }
+                                        " · by {item.patch.author} · updated {rel_time(&item.patch.updated_at)}"
                                     }
                                 }
                                 div { class: "issue-meta",
-                                    Badge {
-                                        label: format!("{cnt} {}", if is_issues { "open" } else { "patches" }),
-                                        tone: StatusTone::Ok,
+                                    span { class: "mute inline-actions", style: "gap:4px",
+                                        Icon { name: "comment".to_owned(), size: 14 }
+                                        span { "{item.patch.comments.len() + item.patch.reviews.len()}" }
                                     }
                                 }
                             }
@@ -2228,10 +2414,10 @@ pub fn MirrorsHubPage(
         }
 
         div { class: "kpis",
-            div { class: "kpi", span { class: "k", "Configured links" } b { "{rows.len()}" } }
-            div { class: "kpi", span { class: "k", "Synced" } b { "{ok_n}" } }
-            div { class: "kpi", span { class: "k", "Pending / Diverged" } b { "{warn_n}" } }
-            div { class: "kpi", span { class: "k", "Unreachable" } b { "{err_n}" } }
+            div { class: "kpi", span { class: "label", "Configured links" } span { class: "val", "{rows.len()}" } }
+            div { class: "kpi", span { class: "label", "Synced" } span { class: "val", "{ok_n}" } }
+            div { class: "kpi", span { class: "label", "Pending / Diverged" } span { class: "val", "{warn_n}" } }
+            div { class: "kpi", span { class: "label", "Unreachable" } span { class: "val", "{err_n}" } }
         }
 
         div { class: "gbox",
@@ -2286,13 +2472,33 @@ pub fn MirrorsHubPage(
                                                             store.set(st);
                                                         });
                                                     },
-                                                    Icon { name: "sync".to_owned(), size: 13 }
+                                                    Icon { name: "refresh".to_owned(), size: 13 }
                                                     span { "Sync" }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !ov.known_hosts.is_empty() {
+            div { class: "gbox", style: "margin-top:var(--s4)",
+                div { class: "gbox-head",
+                    span { class: "inline-actions", Icon { name: "shield".to_owned(), size: 15 } span { "Pinned SSH Host Keys ({ov.known_hosts.len()})" } }
+                }
+                table {
+                    thead { tr { th { "Host" } th { "Type" } th { "Fingerprint" } } }
+                    tbody {
+                        for kh in &ov.known_hosts {
+                            tr {
+                                td { b { "{kh.host}" } }
+                                td { code { "{kh.key_type}" } }
+                                td { code { class: "mute", "{kh.fingerprint}" } }
                             }
                         }
                     }
@@ -2344,10 +2550,10 @@ pub fn RadicleHubPage(
         }
 
         div { class: "kpis",
-            div { class: "kpi", span { class: "k", "Node status" } b { if rs.node_online || ov.radicle_online { "Online" } else { "Offline" } } }
-            div { class: "kpi", span { class: "k", "Published repos" } b { "{published.len()}" } }
-            div { class: "kpi", span { class: "k", "Configured seeds" } b { "{rs.seeds.len()}" } }
-            div { class: "kpi", span { class: "k", "Node ID" } b { "{rs.nid.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
+            div { class: "kpi", span { class: "label", "Node status" } span { class: "val", if rs.node_online || ov.radicle_online { "Online" } else { "Offline" } } }
+            div { class: "kpi", span { class: "label", "Published repos" } span { class: "val", "{published.len()}" } }
+            div { class: "kpi", span { class: "label", "Configured seeds" } span { class: "val", "{rs.seeds.len()}" } }
+            div { class: "kpi", span { class: "label", "Node ID" } span { class: "val", "{rs.nid.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
         }
 
         div { class: "gbox",
@@ -2404,6 +2610,47 @@ pub fn RadicleHubPage(
                         }
                     }
                 }
+            }
+        }
+
+        if !rs.seeds.is_empty() {
+            div { class: "gbox", style: "margin-top:var(--s4)",
+                div { class: "gbox-head",
+                    span { class: "inline-actions", Icon { name: "server".to_owned(), size: 15 } span { "Configured Seed Nodes ({rs.seeds.len()})" } }
+                }
+                for seed in &rs.seeds {
+                    div { class: "gbox-row",
+                        code { "{seed}" }
+                        Badge { label: "seed".to_owned(), tone: StatusTone::Ok }
+                    }
+                }
+            }
+        }
+
+        {
+            let linked_users: Vec<&GitUserSummary> = ov
+                .users
+                .iter()
+                .filter(|u| u.radicle_did.is_some())
+                .collect();
+            if !linked_users.is_empty() {
+                rsx! {
+                    div { class: "gbox", style: "margin-top:var(--s4)",
+                        div { class: "gbox-head",
+                            span { class: "inline-actions", Icon { name: "user".to_owned(), size: 15 } span { "Linked Radicle Identities ({linked_users.len()})" } }
+                        }
+                        for u in linked_users {
+                            div { class: "gbox-row",
+                                b { "{u.username}" }
+                                if let Some(did) = &u.radicle_did {
+                                    code { "{short_did(did)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                rsx! {}
             }
         }
     }
