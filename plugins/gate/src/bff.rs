@@ -55,7 +55,7 @@ impl Default for GatePluginConfig {
             kanidm_token_file: None,
             kanidm_insecure_tls: false,
             public_origin: "https://gate.bresilla.com".to_owned(),
-            cache_ttl_secs: 3,
+            cache_ttl_secs: 15,
         }
     }
 }

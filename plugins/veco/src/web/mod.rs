@@ -198,15 +198,18 @@ pub fn VecoView(
                     }
                     _ => return false,
                 };
-                let c = client.clone();
-                spawn(async move {
-                    let mut st = store.read().clone();
+                {
+                    let mut st = store.write();
                     st.active_tab = next;
                     st.blob = None;
                     st.blame = None;
                     st.active_commit = None;
                     st.active_issue_num = None;
                     st.active_patch_num = None;
+                }
+                let c = client.clone();
+                spawn(async move {
+                    let mut st = store.read().clone();
                     st.load_active_tab(&c).await;
                     store.set(st);
                 });
@@ -231,6 +234,7 @@ pub fn VecoView(
                 let target = repo_full.to_owned();
                 let client = t_nav.clone();
                 page.set(VecoPage::Root);
+                store.write().prepare_open_repo(&target, RepoTab::Code);
                 spawn(async move {
                     let mut st = store.read().clone();
                     st.open_repo(&client, target, RepoTab::Code).await;
@@ -1027,15 +1031,18 @@ fn repo_tab_btn(
             r#type: "button",
             class: "{cls}",
             onclick: move |_| {
-                let c = transport.clone();
-                spawn(async move {
-                    let mut st = store.read().clone();
+                {
+                    let mut st = store.write();
                     st.active_tab = tab;
                     st.blob = None;
                     st.blame = None;
                     st.active_commit = None;
                     st.active_issue_num = None;
                     st.active_patch_num = None;
+                }
+                let c = transport.clone();
+                spawn(async move {
+                    let mut st = store.read().clone();
                     st.load_active_tab(&c).await;
                     store.set(st);
                 });

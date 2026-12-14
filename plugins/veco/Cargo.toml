@@ -33,6 +33,7 @@ halo-plugin = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 futures-core = { workspace = true }
+futures-util = { workspace = true }
 
 # Optional BFF dependencies
 ammonia = { version = "4", optional = true }

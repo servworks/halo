@@ -34,6 +34,7 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_core::Stream;
+use futures_util::stream::{self, StreamExt};
 use halo_core::format::{epoch_to_iso, validate_namespace_path};
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
@@ -47,7 +48,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -142,7 +143,7 @@ impl Default for VecoPluginConfig {
             state_dir: None,
             admin_user: "bresilla".to_owned(),
             admin_group: "veco_admin".to_owned(),
-            cache_ttl_secs: 3,
+            cache_ttl_secs: 30,
         }
     }
 }
@@ -225,6 +226,12 @@ impl HaloBffPlugin for VecoPlugin {
     }
 
     fn router(&self, host: Arc<BffHost>) -> anyhow::Result<Router> {
+        let warm_backend = Arc::clone(&self.backend);
+        if !host.mode_is_fixture {
+            tokio::spawn(async move {
+                let _ = warm_backend.overview(&Identity::default()).await;
+            });
+        }
         let state = Arc::new(VecoRouteState {
             host,
             backend: Arc::clone(&self.backend),
@@ -2098,6 +2105,22 @@ pub enum UpstreamAssetResponse {
     Redirect(String),
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct VecoAdminSnapshot {
+    repos: Vec<GitRepoSummary>,
+    star_users: BTreeMap<String, Vec<String>>,
+    watch_users: BTreeMap<String, Vec<String>>,
+    orgs: Vec<GitOrgSummary>,
+    users: Vec<GitUserSummary>,
+    folders: Vec<GitFolder>,
+    issues: Vec<GlobalIssueItem>,
+    patches: Vec<GlobalPatchItem>,
+    known_hosts: Vec<KnownHostEntry>,
+    radicle_online: bool,
+    radicle_status: RadicleGlobalStatus,
+    readyz: ReadyzInfo,
+}
+
 pub struct VecoBackend {
     http: reqwest::Client,
     socket_path: Option<PathBuf>,
@@ -2108,6 +2131,7 @@ pub struct VecoBackend {
     admin_user: String,
     admin_group: String,
     cache: BffCache,
+    seen_users: std::sync::RwLock<HashSet<String>>,
 }
 
 impl VecoBackend {
@@ -2154,6 +2178,7 @@ impl VecoBackend {
             admin_user,
             admin_group,
             cache,
+            seen_users: std::sync::RwLock::new(HashSet::new()),
         }
     }
 
@@ -2256,6 +2281,9 @@ impl VecoBackend {
                 let text = String::from_utf8_lossy(&bytes);
                 return Err(BffError::from_upstream_response(st, &text));
             }
+            if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+                self.cache.invalidate_all();
+            }
             return Ok(bytes);
         }
 
@@ -2301,6 +2329,9 @@ impl VecoBackend {
                 StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
                 &text,
             ));
+        }
+        if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+            self.cache.invalidate_all();
         }
         Ok(bytes)
     }
@@ -2581,17 +2612,27 @@ impl VecoBackend {
                 seen.entry(f.full_path.to_ascii_lowercase()).or_insert(f);
             }
         }
-        for root in roots {
-            let mut queue: Vec<(String, usize)> = vec![(root.clone(), 0)];
-            while let Some((ns, depth)) = queue.pop() {
-                if depth > 4 {
-                    continue;
-                }
-                let q = format!("/api/v1/veco/folders?path={}", encode_segment(&ns));
-                let Ok(val) = self.call_json("GET", &q, caller, None).await else {
-                    continue;
-                };
-                for entry in arr_from(Some(val), "entries") {
+        let mut frontier: Vec<(String, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
+        while !frontier.is_empty() {
+            let batch = std::mem::take(&mut frontier);
+            let fetched: Vec<(usize, Vec<serde_json::Value>)> = stream::iter(batch)
+                .map(|(ns, depth)| async move {
+                    if depth > 4 {
+                        return (depth, Vec::new());
+                    }
+                    let q = format!("/api/v1/veco/folders?path={}", encode_segment(&ns));
+                    let entries = arr_from(
+                        self.call_json("GET", &q, caller, None).await.ok(),
+                        "entries",
+                    );
+                    (depth, entries)
+                })
+                .buffer_unordered(16)
+                .collect()
+                .await;
+
+            for (depth, entries) in fetched {
+                for entry in entries {
                     if s(&entry, "kind") != "folder" {
                         continue;
                     }
@@ -2606,7 +2647,7 @@ impl VecoBackend {
                         }
                     }
                     if pushed_new && !full.is_empty() {
-                        queue.push((full, depth + 1));
+                        frontier.push((full, depth + 1));
                     }
                 }
             }
@@ -2614,37 +2655,22 @@ impl VecoBackend {
         seen.into_values().collect()
     }
 
-    pub async fn overview(&self, caller: &Identity) -> BffResult<VecoOverview> {
-        if caller.user.is_some() {
-            let _ = self
-                .call_json("GET", "/api/v1/veco/whoami", caller, None)
-                .await;
+    async fn load_admin_snapshot(
+        &self,
+        caller: &Identity,
+        admin_id: &Identity,
+    ) -> VecoAdminSnapshot {
+        const KEY: &str = "veco:overview:base";
+        if let Some(cached) = self.cache.get_json::<VecoAdminSnapshot>(KEY).await {
+            return cached;
         }
-        let admin_id = self.service_admin_identity(caller);
-        let signed_in = caller.user.is_some();
 
-        let (health_res, rad_res, repos_res, orgs_res, users_res, tokens_res, trash_res) = tokio::join!(
+        let (health_res, rad_res, repos_res, orgs_res, users_res) = tokio::join!(
             self.call_json("GET", "/api/v1/veco/health", caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/status", &admin_id, None),
-            self.call_json("GET", "/api/v1/veco/repos", &admin_id, None),
-            self.call_json("GET", "/api/v1/veco/orgs", &admin_id, None),
-            self.call_json("GET", "/api/v1/veco/users", &admin_id, None),
-            async {
-                if signed_in {
-                    self.call_json("GET", "/api/v1/veco/tokens", caller, None)
-                        .await
-                } else {
-                    Ok(serde_json::json!([]))
-                }
-            },
-            async {
-                if signed_in {
-                    self.call_json("GET", "/api/v1/veco/trash", caller, None)
-                        .await
-                } else {
-                    Ok(serde_json::json!([]))
-                }
-            },
+            self.call_json("GET", "/api/v1/veco/rad/status", admin_id, None),
+            self.call_json("GET", "/api/v1/veco/repos", admin_id, None),
+            self.call_json("GET", "/api/v1/veco/orgs", admin_id, None),
+            self.call_json("GET", "/api/v1/veco/users", admin_id, None),
         );
 
         let health = health_res.unwrap_or_default();
@@ -2685,19 +2711,208 @@ impl VecoBackend {
             .into_iter()
             .map(parse_org)
             .collect();
-        let raw_users: Vec<GitUserSummary> = arr_from(users_res.ok(), "users")
+        let users: Vec<GitUserSummary> = arr_from(users_res.ok(), "users")
             .into_iter()
             .map(parse_user)
             .collect();
-        let is_admin = self.is_veco_admin(caller, &raw_users);
-
+        let mut star_users: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut watch_users: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut repos: Vec<GitRepoSummary> = arr_from(repos_res.ok(), "repos")
             .into_iter()
-            .map(|r| parse_repo_summary(r, caller.user.as_deref()))
-            .filter(|r| can_read_repo(caller, is_admin, r, &orgs))
+            .map(|r| {
+                let rec = r.get("repo").unwrap_or(&r);
+                let s_list = rec
+                    .get("stars")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let w_list = rec
+                    .get("watchers")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let parsed = parse_repo_summary(r, None);
+                if !s_list.is_empty() {
+                    star_users.insert(parsed.full_name.clone(), s_list);
+                }
+                if !w_list.is_empty() {
+                    watch_users.insert(parsed.full_name.clone(), w_list);
+                }
+                parsed
+            })
             .collect();
 
-        let users: Vec<GitUserSummary> = raw_users
+        let mut root_set: BTreeSet<String> = BTreeSet::new();
+        for u in &users {
+            if !u.username.is_empty() {
+                root_set.insert(u.username.clone());
+            }
+        }
+        for o in &orgs {
+            if !o.name.is_empty() {
+                root_set.insert(o.name.clone());
+            }
+        }
+        for r in &repos {
+            let root = root_owner_of(&r.owner);
+            if !root.is_empty() {
+                root_set.insert(root.to_owned());
+            }
+        }
+        let root_names: Vec<String> = root_set.into_iter().collect();
+        let repo_names: Vec<String> = repos.iter().take(24).map(|r| r.full_name.clone()).collect();
+
+        let (folders, per_repo) = tokio::join!(
+            self.discover_folders(admin_id, &root_names, &repos),
+            stream::iter(repo_names)
+                .map(|rn| async move {
+                    let (i, p) =
+                        tokio::join!(self.issues(admin_id, &rn), self.patches(admin_id, &rn));
+                    (rn, i.unwrap_or_default(), p.unwrap_or_default())
+                })
+                .buffer_unordered(16)
+                .collect::<Vec<_>>(),
+        );
+
+        let mut global_issues: Vec<GlobalIssueItem> = Vec::new();
+        let mut global_patches: Vec<GlobalPatchItem> = Vec::new();
+        for (rn, iss, pat) in per_repo {
+            if let Some(repo_rec) = repos.iter_mut().find(|r| r.full_name == rn) {
+                repo_rec.issues_count = iss.iter().filter(|i| i.state == "open").count() as u64;
+                repo_rec.patches_count = pat
+                    .iter()
+                    .filter(|p| matches!(p.state.as_str(), "open" | "draft"))
+                    .count() as u64;
+            }
+            for issue in iss {
+                global_issues.push(GlobalIssueItem {
+                    repo: rn.clone(),
+                    issue,
+                });
+            }
+            for patch in pat {
+                global_patches.push(GlobalPatchItem {
+                    repo: rn.clone(),
+                    patch,
+                });
+            }
+        }
+        global_issues.sort_by(|a, b| b.issue.updated_at.cmp(&a.issue.updated_at));
+        global_patches.sort_by(|a, b| b.patch.updated_at.cmp(&a.patch.updated_at));
+
+        let known_hosts = self
+            .state_dir
+            .as_ref()
+            .map(|dir| parse_known_hosts_file(&dir.join("mirror").join("known_hosts")))
+            .unwrap_or_default();
+
+        let snap = VecoAdminSnapshot {
+            repos,
+            star_users,
+            watch_users,
+            orgs,
+            users,
+            folders,
+            issues: global_issues,
+            patches: global_patches,
+            known_hosts,
+            radicle_online,
+            radicle_status,
+            readyz,
+        };
+        self.cache.put_json(KEY, &snap).await;
+        snap
+    }
+
+    pub async fn overview(&self, caller: &Identity) -> BffResult<VecoOverview> {
+        let admin_id = self.service_admin_identity(caller);
+        let signed_in = caller.user.is_some();
+        let need_whoami = caller
+            .user
+            .as_deref()
+            .filter(|u| !u.is_empty())
+            .is_some_and(|u| {
+                !self
+                    .seen_users
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(u)
+            });
+
+        let (snap, tokens_res, trash_res, _) = tokio::join!(
+            self.load_admin_snapshot(caller, &admin_id),
+            async {
+                if signed_in {
+                    self.call_json("GET", "/api/v1/veco/tokens", caller, None)
+                        .await
+                } else {
+                    Ok(serde_json::json!([]))
+                }
+            },
+            async {
+                if signed_in {
+                    self.call_json("GET", "/api/v1/veco/trash", caller, None)
+                        .await
+                } else {
+                    Ok(serde_json::json!([]))
+                }
+            },
+            async {
+                if need_whoami
+                    && let Some(u) = caller.user.as_deref()
+                    && self
+                        .call_json("GET", "/api/v1/veco/whoami", caller, None)
+                        .await
+                        .is_ok()
+                {
+                    self.seen_users
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(u.to_owned());
+                }
+            },
+        );
+
+        let is_admin = self.is_veco_admin(caller, &snap.users);
+        let caller_user = caller.user.as_deref();
+        let repos: Vec<GitRepoSummary> = snap
+            .repos
+            .into_iter()
+            .filter(|r| can_read_repo(caller, is_admin, r, &snap.orgs))
+            .map(|mut r| {
+                if let Some(u) = caller_user {
+                    if let Some(list) = snap.star_users.get(&r.full_name) {
+                        r.starred = list.iter().any(|x| x.eq_ignore_ascii_case(u));
+                    }
+                    if let Some(list) = snap.watch_users.get(&r.full_name) {
+                        r.watching = list.iter().any(|x| x.eq_ignore_ascii_case(u));
+                    }
+                }
+                r
+            })
+            .collect();
+        let visible_repos: HashSet<&str> = repos.iter().map(|r| r.full_name.as_str()).collect();
+        let issues: Vec<GlobalIssueItem> = snap
+            .issues
+            .into_iter()
+            .filter(|i| visible_repos.contains(i.repo.as_str()))
+            .collect();
+        let patches: Vec<GlobalPatchItem> = snap
+            .patches
+            .into_iter()
+            .filter(|p| visible_repos.contains(p.repo.as_str()))
+            .collect();
+
+        let users: Vec<GitUserSummary> = snap
+            .users
             .into_iter()
             .map(|mut u| {
                 let is_self = caller
@@ -2728,118 +2943,30 @@ impl VecoBackend {
             .collect();
         let trash = parse_trash_entries(trash_res.ok());
 
-        let mut root_set: BTreeSet<String> = BTreeSet::new();
-        for u in &users {
-            if !u.username.is_empty() {
-                root_set.insert(u.username.clone());
-            }
-        }
-        for o in &orgs {
-            if !o.name.is_empty() {
-                root_set.insert(o.name.clone());
-            }
-        }
-        for r in &repos {
-            let root = root_owner_of(&r.owner);
-            if !root.is_empty() {
-                root_set.insert(root.to_owned());
-            }
-        }
-        let root_names: Vec<String> = root_set.into_iter().collect();
-        let folders = self.discover_folders(&admin_id, &root_names, &repos).await;
-
-        let mut global_issues: Vec<GlobalIssueItem> = Vec::new();
-        let mut global_patches: Vec<GlobalPatchItem> = Vec::new();
-        let repo_names: Vec<String> = repos.iter().take(24).map(|r| r.full_name.clone()).collect();
-        for chunk in repo_names.chunks(4) {
-            let f0 = async {
-                if let Some(rn) = chunk.first() {
-                    let (i, p) =
-                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
-                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
-                } else {
-                    None
-                }
-            };
-            let f1 = async {
-                if let Some(rn) = chunk.get(1) {
-                    let (i, p) =
-                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
-                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
-                } else {
-                    None
-                }
-            };
-            let f2 = async {
-                if let Some(rn) = chunk.get(2) {
-                    let (i, p) =
-                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
-                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
-                } else {
-                    None
-                }
-            };
-            let f3 = async {
-                if let Some(rn) = chunk.get(3) {
-                    let (i, p) =
-                        tokio::join!(self.issues(&admin_id, rn), self.patches(&admin_id, rn),);
-                    Some((rn.clone(), i.unwrap_or_default(), p.unwrap_or_default()))
-                } else {
-                    None
-                }
-            };
-            let (r0, r1, r2, r3) = tokio::join!(f0, f1, f2, f3);
-            for item in [r0, r1, r2, r3].into_iter().flatten() {
-                let (rn, iss, pat) = item;
-                if let Some(repo_rec) = repos.iter_mut().find(|r| r.full_name == rn) {
-                    repo_rec.issues_count = iss.iter().filter(|i| i.state == "open").count() as u64;
-                    repo_rec.patches_count = pat
-                        .iter()
-                        .filter(|p| matches!(p.state.as_str(), "open" | "draft"))
-                        .count() as u64;
-                }
-                for issue in iss {
-                    global_issues.push(GlobalIssueItem {
-                        repo: rn.clone(),
-                        issue,
-                    });
-                }
-                for patch in pat {
-                    global_patches.push(GlobalPatchItem {
-                        repo: rn.clone(),
-                        patch,
-                    });
-                }
-            }
-        }
-        global_issues.sort_by(|a, b| b.issue.updated_at.cmp(&a.issue.updated_at));
-        global_patches.sort_by(|a, b| b.patch.updated_at.cmp(&a.patch.updated_at));
-
-        let known_hosts = self
-            .state_dir
-            .as_ref()
-            .map(|dir| parse_known_hosts_file(&dir.join("mirror").join("known_hosts")))
-            .unwrap_or_default();
-
         Ok(VecoOverview {
             repos,
-            orgs,
+            orgs: snap.orgs,
             users,
-            folders,
+            folders: snap.folders,
             tokens,
             trash,
-            issues: global_issues,
-            patches: global_patches,
-            known_hosts,
-            radicle_online,
-            radicle_status,
-            readyz,
+            issues,
+            patches,
+            known_hosts: snap.known_hosts,
+            radicle_online: snap.radicle_online,
+            radicle_status: snap.radicle_status,
+            readyz: snap.readyz,
         })
     }
 
     pub async fn repo_summary(&self, caller: &Identity, repo: &str) -> BffResult<GitRepoSummary> {
         if !validate_namespace_path(repo) {
             return Err(BffError::bad_request("invalid repository path"));
+        }
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:summary:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<GitRepoSummary>(&cache_key).await {
+            return Ok(cached);
         }
         let enc = encode_path_segments(repo);
         let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
@@ -2893,6 +3020,7 @@ impl VecoBackend {
             .count() as u64;
         summary.releases_count = arr_from(rel_res.ok(), "releases").len() as u64;
         summary.has_book = book_res.ok().flatten().is_some();
+        self.cache.put_json(cache_key, &summary).await;
         Ok(summary)
     }
 
@@ -3481,6 +3609,11 @@ impl VecoBackend {
             return Err(BffError::bad_request("invalid repository path"));
         }
         let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:tree:{actor}:{repo}:{r}:{subpath}");
+        if let Some(cached) = self.cache.get_json::<RepoTreeView>(&cache_key).await {
+            return Ok(cached);
+        }
         let enc = encode_path_segments(repo);
         let mut path = format!("/api/v1/veco/repo/{enc}/-/tree?rev={}", encode_segment(r));
         if !subpath.is_empty() {
@@ -3542,22 +3675,40 @@ impl VecoBackend {
                 )
         });
         let (readme_name, readme_html) = if let Some(readme) = readme_entry {
+            let blob_url = format!(
+                "/api/v1/veco/repo/{enc}/-/blob?rev={}&path={}",
+                encode_segment(r),
+                encode_segment(&readme.path)
+            );
             let html = self
-                .blob(caller, repo, Some(r), &readme.path)
+                .call_json("GET", &blob_url, caller, None)
                 .await
                 .ok()
-                .and_then(|b| {
-                    b.markdown_html.or_else(|| {
-                        b.raw_text
-                            .map(|t| format!("<pre>{}</pre>", html_escape(&t)))
-                    })
+                .and_then(|bv| {
+                    let is_bin = bv
+                        .get("is_binary")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                    if is_bin {
+                        return None;
+                    }
+                    let text = bv
+                        .get("content")
+                        .or_else(|| bv.get("text"))
+                        .and_then(|v| v.as_str())?;
+                    let low = readme.name.to_ascii_lowercase();
+                    if low.ends_with(".md") || low.ends_with(".markdown") {
+                        Some(render_markdown_safe(text))
+                    } else {
+                        Some(format!("<pre>{}</pre>", html_escape(text)))
+                    }
                 });
             (Some(readme.name.clone()), html)
         } else {
             (None, None)
         };
 
-        Ok(RepoTreeView {
+        let view = RepoTreeView {
             repo: repo.to_owned(),
             git_ref: r.to_owned(),
             path: subpath.to_owned(),
@@ -3565,7 +3716,9 @@ impl VecoBackend {
             latest_commit,
             readme_name,
             readme_html,
-        })
+        };
+        self.cache.put_json(cache_key, &view).await;
+        Ok(view)
     }
 
     /// Loads a file blob with caller-scoped cached Markdown rendering or `syntect` highlighting.
@@ -3670,35 +3823,30 @@ impl VecoBackend {
 
         let enc_ref = enc.as_str();
         while !queue.is_empty() && files.len() < max_files {
-            let batch: Vec<(String, usize)> = queue.drain(..queue.len().min(4)).collect();
-            let fetch_dir = |item: Option<(String, usize)>| async move {
-                let Some((dir, depth)) = item else {
-                    return (Vec::new(), 0);
-                };
-                if depth > 10 {
-                    return (Vec::new(), depth);
-                }
-                let mut url = format!(
-                    "/api/v1/veco/repo/{enc_ref}/-/tree?rev={}",
-                    encode_segment(r)
-                );
-                if !dir.is_empty() {
-                    url.push_str("&path=");
-                    url.push_str(&encode_segment(&dir));
-                }
-                let entries = arr_from(
-                    self.call_json("GET", &url, caller, None).await.ok(),
-                    "entries",
-                );
-                (entries, depth)
-            };
-            let (r0, r1, r2, r3) = tokio::join!(
-                fetch_dir(batch.first().cloned()),
-                fetch_dir(batch.get(1).cloned()),
-                fetch_dir(batch.get(2).cloned()),
-                fetch_dir(batch.get(3).cloned()),
-            );
-            for (entries, depth) in [r0, r1, r2, r3] {
+            let batch: Vec<(String, usize)> = queue.drain(..queue.len().min(16)).collect();
+            let fetched: Vec<(Vec<serde_json::Value>, usize)> = stream::iter(batch)
+                .map(|(dir, depth)| async move {
+                    if depth > 10 {
+                        return (Vec::new(), depth);
+                    }
+                    let mut url = format!(
+                        "/api/v1/veco/repo/{enc_ref}/-/tree?rev={}",
+                        encode_segment(r)
+                    );
+                    if !dir.is_empty() {
+                        url.push_str("&path=");
+                        url.push_str(&encode_segment(&dir));
+                    }
+                    let entries = arr_from(
+                        self.call_json("GET", &url, caller, None).await.ok(),
+                        "entries",
+                    );
+                    (entries, depth)
+                })
+                .buffer_unordered(16)
+                .collect()
+                .await;
+            for (entries, depth) in fetched {
                 for e in entries {
                     if files.len() >= max_files {
                         break;
@@ -3828,6 +3976,33 @@ impl VecoBackend {
         Ok(out)
     }
 
+    async fn fetch_blob_text_raw(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: &str,
+        file_path: &str,
+    ) -> Option<String> {
+        let enc = encode_path_segments(repo);
+        let url = format!(
+            "/api/v1/veco/repo/{enc}/-/blob?rev={}&path={}",
+            encode_segment(git_ref),
+            encode_segment(file_path)
+        );
+        let val = self.call_json("GET", &url, caller, None).await.ok()?;
+        if val
+            .get("is_binary")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        val.get("content")
+            .or_else(|| val.get("text"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+    }
+
     pub async fn book(
         &self,
         caller: &Identity,
@@ -3848,12 +4023,15 @@ impl VecoBackend {
             ("docs/docs.toml", "docs"),
             ("wiki/wiki.toml", "wiki"),
         ];
+        let (m0, m1, m2) = tokio::join!(
+            self.fetch_blob_text_raw(caller, repo, r, candidates[0].0),
+            self.fetch_blob_text_raw(caller, repo, r, candidates[1].0),
+            self.fetch_blob_text_raw(caller, repo, r, candidates[2].0),
+        );
         let mut detected: Option<RepoBook> = None;
-        for (manifest_path, default_src) in candidates {
-            let Ok(manifest_blob) = self.blob(caller, repo, Some(r), manifest_path).await else {
-                continue;
-            };
-            let Some(manifest_text) = manifest_blob.raw_text else {
+        for ((manifest_path, default_src), manifest_opt) in candidates.into_iter().zip([m0, m1, m2])
+        {
+            let Some(manifest_text) = manifest_opt else {
                 continue;
             };
             let manifest_dir = manifest_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
@@ -3865,10 +4043,10 @@ impl VecoBackend {
             let summary_name = parse_simple_toml_string(&manifest_text, "summary")
                 .unwrap_or_else(|| "SUMMARY.md".to_owned());
             let summary_path = join_posix(&src_dir, &summary_name);
-            let Ok(summary_blob) = self.blob(caller, repo, Some(r), &summary_path).await else {
-                continue;
-            };
-            let Some(summary_text) = summary_blob.raw_text else {
+            let Some(summary_text) = self
+                .fetch_blob_text_raw(caller, repo, r, &summary_path)
+                .await
+            else {
                 continue;
             };
             let items = parse_summary_md(&summary_text, &src_dir);
@@ -3938,9 +4116,16 @@ impl VecoBackend {
         if !validate_namespace_path(repo) {
             return Err(BffError::bad_request("invalid repository path"));
         }
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:tags:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<Vec<TagInfo>>(&cache_key).await {
+            return Ok(cached);
+        }
         let path = format!("/api/v1/veco/repo/{}/-/tags", encode_path_segments(repo));
         let val = self.call_json("GET", &path, caller, None).await?;
-        Ok(parse_tags(val))
+        let out = parse_tags(val);
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
     }
 
     pub async fn create_tag(
@@ -4079,6 +4264,11 @@ impl VecoBackend {
         if !validate_namespace_path(repo) {
             return Err(BffError::bad_request("invalid repository path"));
         }
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:branches:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<Vec<BranchInfo>>(&cache_key).await {
+            return Ok(cached);
+        }
         let summary = self.repo_summary(caller, repo).await?;
         let def = if summary.default_branch.is_empty() {
             "main".to_owned()
@@ -4114,9 +4304,8 @@ impl VecoBackend {
         }
         let def_set_ref = &def_set;
         let def_commits_ref = &def_commits;
-        for chunk in others.chunks(4) {
-            let load_one = |name: Option<String>| async move {
-                let b = name?;
+        let other_infos: Vec<BranchInfo> = stream::iter(others)
+            .map(|b| async move {
                 let cs = self
                     .commits(caller, repo, Some(&b))
                     .await
@@ -4127,24 +4316,19 @@ impl VecoBackend {
                     .iter()
                     .filter(|c| !b_set.contains(c.sha.as_str()))
                     .count() as u32;
-                Some(BranchInfo {
+                BranchInfo {
                     name: b,
                     is_default: false,
                     ahead,
                     behind,
                     last_commit: cs.into_iter().next(),
-                })
-            };
-            let (b0, b1, b2, b3) = tokio::join!(
-                load_one(chunk.first().cloned()),
-                load_one(chunk.get(1).cloned()),
-                load_one(chunk.get(2).cloned()),
-                load_one(chunk.get(3).cloned()),
-            );
-            for item in [b0, b1, b2, b3].into_iter().flatten() {
-                out.push(item);
-            }
-        }
+                }
+            })
+            .buffer_unordered(12)
+            .collect()
+            .await;
+        out.extend(other_infos);
+        self.cache.put_json(cache_key, &out).await;
         Ok(out)
     }
 
@@ -4169,25 +4353,35 @@ impl VecoBackend {
     ) -> BffResult<Vec<GitCommitItem>> {
         let r = git_ref.unwrap_or("HEAD");
         let lim = limit.unwrap_or(50).clamp(1, 200);
+        let fp_clean = file_path.map(str::trim).filter(|s| !s.is_empty());
+        let sk_val = skip.unwrap_or(0);
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!(
+            "veco:commits:{actor}:{repo}:{r}:{}:{sk_val}:{lim}",
+            fp_clean.unwrap_or("")
+        );
+        if let Some(cached) = self.cache.get_json::<Vec<GitCommitItem>>(&cache_key).await {
+            return Ok(cached);
+        }
         let mut path = format!(
             "/api/v1/veco/repo/{}/-/commits?rev={}&limit={lim}",
             encode_path_segments(repo),
             encode_segment(r)
         );
-        if let Some(fp) = file_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(fp) = fp_clean {
             path.push_str("&path=");
             path.push_str(&encode_segment(fp));
         }
-        if let Some(sk) = skip
-            && sk > 0
-        {
-            path.push_str(&format!("&skip={sk}"));
+        if sk_val > 0 {
+            path.push_str(&format!("&skip={sk_val}"));
         }
         let val = self.call_json("GET", &path, caller, None).await?;
-        Ok(arr_from(Some(val), "commits")
+        let out: Vec<GitCommitItem> = arr_from(Some(val), "commits")
             .into_iter()
             .map(parse_commit)
-            .collect())
+            .collect();
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
     }
 
     pub async fn commit_detail(
@@ -4240,9 +4434,14 @@ impl VecoBackend {
     }
 
     pub async fn issues(&self, caller: &Identity, repo: &str) -> BffResult<Vec<GitIssue>> {
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:issues:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<Vec<GitIssue>>(&cache_key).await {
+            return Ok(cached);
+        }
         let path = format!("/api/v1/veco/repo/{}/-/issues", encode_path_segments(repo));
         let val = self.call_json("GET", &path, caller, None).await?;
-        Ok(arr_from(Some(val), "issues")
+        let out: Vec<GitIssue> = arr_from(Some(val), "issues")
             .into_iter()
             .map(|i| {
                 let body = {
@@ -4286,7 +4485,9 @@ impl VecoBackend {
                     updated_at: s(&i, "updated_at"),
                 }
             })
-            .collect())
+            .collect();
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
     }
 
     pub async fn create_issue(
@@ -4386,19 +4587,28 @@ impl VecoBackend {
     }
 
     pub async fn patches(&self, caller: &Identity, repo: &str) -> BffResult<Vec<GitPatch>> {
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:patches:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<Vec<GitPatch>>(&cache_key).await {
+            return Ok(cached);
+        }
         let enc = encode_path_segments(repo);
         let path = format!("/api/v1/veco/repo/{enc}/-/patches");
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let raw_patches = arr_from(Some(val), "patches");
+        if raw_patches.is_empty() {
+            let empty: Vec<GitPatch> = Vec::new();
+            self.cache.put_json(cache_key, &empty).await;
+            return Ok(empty);
+        }
         let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
-        let (val_res, sum_res) = tokio::join!(
-            self.call_json("GET", &path, caller, None),
-            self.call_json("GET", &sum_path, caller, None),
-        );
-        let val = val_res?;
-        let repo_checks = sum_res
+        let repo_checks = self
+            .call_json("GET", &sum_path, caller, None)
+            .await
             .ok()
             .map(|sv| parse_ci_statuses(&sv))
             .unwrap_or_default();
-        Ok(arr_from(Some(val), "patches")
+        let out: Vec<GitPatch> = raw_patches
             .into_iter()
             .map(|p| {
                 let raw_state = s(&p, "state");
@@ -4568,7 +4778,9 @@ impl VecoBackend {
                     updated_at: ts_field(&p, &["updated_at", "created_at", "timestamp"]),
                 }
             })
-            .collect())
+            .collect();
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
     }
 
     pub async fn create_patch(
@@ -4758,6 +4970,11 @@ impl VecoBackend {
     }
 
     pub async fn releases(&self, caller: &Identity, repo: &str) -> BffResult<Vec<GitRelease>> {
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:releases:{actor}:{repo}");
+        if let Some(cached) = self.cache.get_json::<Vec<GitRelease>>(&cache_key).await {
+            return Ok(cached);
+        }
         let enc = encode_path_segments(repo);
         let path = format!("/api/v1/veco/repo/{enc}/-/releases");
         let links_path = format!("/api/v1/veco/repo/{enc}/-/releases/links");
@@ -4770,7 +4987,7 @@ impl VecoBackend {
             .into_iter()
             .map(parse_release_link)
             .collect();
-        Ok(arr_from(Some(val), "releases")
+        let out: Vec<GitRelease> = arr_from(Some(val), "releases")
             .into_iter()
             .map(|r| {
                 let body = s(&r, "body");
@@ -4847,7 +5064,9 @@ impl VecoBackend {
                     links,
                 }
             })
-            .collect())
+            .collect();
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
     }
 
     pub async fn release_links(

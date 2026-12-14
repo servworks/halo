@@ -121,16 +121,11 @@ impl VecoStore {
         }
     }
 
-    /// Opens a repository by loading its summary and the requested tab.
-    pub async fn open_repo<T: HaloTransport + ?Sized>(
-        &mut self,
-        api: &T,
-        full_name: String,
-        tab: RepoTab,
-    ) {
-        if !validate_namespace_path(&full_name) {
+    /// Prepares store state synchronously for instant optimistic repo switching before network finishes.
+    pub fn prepare_open_repo(&mut self, full_name: &str, tab: RepoTab) -> bool {
+        if !validate_namespace_path(full_name) {
             self.tree = LoadState::Error(UiError::bad_request("invalid repository path"));
-            return;
+            return false;
         }
         let switching_repo = self
             .active_repo
@@ -148,7 +143,7 @@ impl VecoStore {
             self.commits_has_more = false;
             self.root_entries.clear();
             self.all_files.clear();
-            self.tree = LoadState::Idle;
+            self.tree = LoadState::Loading;
             self.commits = LoadState::Idle;
             self.branches_info = LoadState::Idle;
             self.tags_info = LoadState::Idle;
@@ -168,11 +163,94 @@ impl VecoStore {
             self.radicle = LoadState::Idle;
             self.settings = LoadState::Idle;
             self.webhook_deliveries = LoadState::Idle;
+            if let Some(ov_repo) = self
+                .overview
+                .data()
+                .and_then(|ov| ov.repos.iter().find(|r| r.full_name == full_name))
+                .cloned()
+            {
+                if !ov_repo.default_branch.is_empty() {
+                    self.active_ref = Some(ov_repo.default_branch.clone());
+                } else {
+                    self.active_ref = None;
+                }
+                self.active_repo = Some(ov_repo);
+            } else {
+                self.active_ref = None;
+            }
+        }
+        true
+    }
+
+    /// Lazily loads the repository file list for Go-to-file autocomplete.
+    pub async fn load_all_files<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) {
+        let encoded = encode_repo_id(repo);
+        let mut f_url = format!("/bff/v1/veco/repo/{encoded}/files");
+        if let Some(r) = git_ref {
+            f_url.push_str("?ref=");
+            f_url.push_str(&encode_segment(r));
+        }
+        if let Ok(files) = api.get_json::<Vec<String>>(&f_url).await {
+            self.all_files = files;
+        }
+    }
+
+    /// Opens a repository by loading its summary and active tab concurrently when possible.
+    pub async fn open_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        full_name: String,
+        tab: RepoTab,
+    ) {
+        if !self.prepare_open_repo(&full_name, tab) {
+            return;
         }
         let url = format!("/bff/v1/veco/repo/{}/summary", encode_repo_id(&full_name));
+        if self
+            .active_repo
+            .as_ref()
+            .is_some_and(|r| r.full_name == full_name)
+            && self.active_ref.is_some()
+        {
+            let mut tab_copy = self.clone();
+            let (sum_res, ()) = futures_util::future::join(
+                api.get_json::<GitRepoSummary>(&url),
+                tab_copy.load_active_tab(api),
+            )
+            .await;
+            *self = tab_copy;
+            match sum_res {
+                Ok(summary) => {
+                    let branch_changed = self.active_ref.as_deref()
+                        != Some(summary.default_branch.as_str())
+                        && !summary.default_branch.is_empty();
+                    self.active_repo = Some(summary.clone());
+                    if branch_changed && matches!(self.tree, LoadState::Error(_)) {
+                        self.active_ref = Some(summary.default_branch);
+                        self.load_active_tab(api).await;
+                    }
+                }
+                Err(err) => {
+                    if !matches!(self.tree, LoadState::Ready(_)) {
+                        self.tree = LoadState::Error(err);
+                    }
+                }
+            }
+            return;
+        }
         match api.get_json::<GitRepoSummary>(&url).await {
             Ok(summary) => {
-                if switching_repo || self.active_ref.is_none() {
+                if self.active_ref.is_none()
+                    || self
+                        .active_repo
+                        .as_ref()
+                        .is_none_or(|r| r.full_name != full_name)
+                {
                     self.active_ref = Some(summary.default_branch.clone());
                 }
                 self.active_repo = Some(summary);
@@ -232,31 +310,29 @@ impl VecoStore {
                 if !matches!(self.tree, LoadState::Ready(_)) {
                     self.tree = LoadState::Loading;
                 }
-                match self.fetch_tree(api, &repo, git_ref.as_deref(), "").await {
+                let mut c_url = format!("/bff/v1/veco/repo/{encoded}/commits");
+                if let Some(r) = &git_ref {
+                    c_url.push_str("?ref=");
+                    c_url.push_str(&encode_segment(r));
+                }
+                let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
+                let (tree_res, commits_res, rels_res) = futures_util::future::join3(
+                    self.fetch_tree(api, &repo, git_ref.as_deref(), ""),
+                    api.get_json::<Vec<GitCommitItem>>(&c_url),
+                    api.get_json::<Vec<GitRelease>>(&r_url),
+                )
+                .await;
+                match tree_res {
                     Ok(t) => {
                         self.root_entries = t.entries.clone();
                         self.tree = LoadState::Ready(t);
                     }
                     Err(e) => self.tree = LoadState::Error(e),
                 }
-                let mut f_url = format!("/bff/v1/veco/repo/{encoded}/files");
-                if let Some(r) = &git_ref {
-                    f_url.push_str("?ref=");
-                    f_url.push_str(&encode_segment(r));
-                }
-                if let Ok(files) = api.get_json::<Vec<String>>(&f_url).await {
-                    self.all_files = files;
-                }
-                let mut c_url = format!("/bff/v1/veco/repo/{encoded}/commits");
-                if let Some(r) = &git_ref {
-                    c_url.push_str("?ref=");
-                    c_url.push_str(&encode_segment(r));
-                }
-                if let Ok(c) = api.get_json::<Vec<GitCommitItem>>(&c_url).await {
+                if let Ok(c) = commits_res {
                     self.commits = LoadState::Ready(c);
                 }
-                let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
-                if let Ok(rels) = api.get_json::<Vec<GitRelease>>(&r_url).await {
+                if let Ok(rels) = rels_res {
                     self.releases = LoadState::Ready(rels);
                 }
             }
@@ -276,35 +352,61 @@ impl VecoStore {
                     url.push_str("&path=");
                     url.push_str(&encode_segment(fp));
                 }
-                match api.get_json::<Vec<GitCommitItem>>(&url).await {
-                    Ok(c) => {
-                        self.commits_has_more = c.len() >= 50;
-                        self.commits = LoadState::Ready(c);
-                    }
-                    Err(e) => self.commits = LoadState::Error(e),
-                }
                 if self.active_tab == RepoTab::Branches {
                     if !matches!(self.branches_info, LoadState::Ready(_)) {
                         self.branches_info = LoadState::Loading;
                     }
                     let b_url = format!("/bff/v1/veco/repo/{encoded}/branches");
-                    match api.get_json::<Vec<BranchInfo>>(&b_url).await {
+                    let (c_res, b_res) = futures_util::future::join(
+                        api.get_json::<Vec<GitCommitItem>>(&url),
+                        api.get_json::<Vec<BranchInfo>>(&b_url),
+                    )
+                    .await;
+                    match c_res {
+                        Ok(c) => {
+                            self.commits_has_more = c.len() >= 50;
+                            self.commits = LoadState::Ready(c);
+                        }
+                        Err(e) => self.commits = LoadState::Error(e),
+                    }
+                    match b_res {
                         Ok(b) => self.branches_info = LoadState::Ready(b),
                         Err(e) => self.branches_info = LoadState::Error(e),
                     }
-                }
-                if self.active_tab == RepoTab::Activity {
+                } else if self.active_tab == RepoTab::Activity {
                     let i_url = format!("/bff/v1/veco/repo/{encoded}/issues");
-                    if let Ok(i) = api.get_json::<Vec<GitIssue>>(&i_url).await {
+                    let p_url = format!("/bff/v1/veco/repo/{encoded}/patches");
+                    let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
+                    let (c_res, i_res, p_res, r_res) = futures_util::future::join4(
+                        api.get_json::<Vec<GitCommitItem>>(&url),
+                        api.get_json::<Vec<GitIssue>>(&i_url),
+                        api.get_json::<Vec<GitPatch>>(&p_url),
+                        api.get_json::<Vec<GitRelease>>(&r_url),
+                    )
+                    .await;
+                    match c_res {
+                        Ok(c) => {
+                            self.commits_has_more = c.len() >= 50;
+                            self.commits = LoadState::Ready(c);
+                        }
+                        Err(e) => self.commits = LoadState::Error(e),
+                    }
+                    if let Ok(i) = i_res {
                         self.issues = LoadState::Ready(i);
                     }
-                    let p_url = format!("/bff/v1/veco/repo/{encoded}/patches");
-                    if let Ok(p) = api.get_json::<Vec<GitPatch>>(&p_url).await {
+                    if let Ok(p) = p_res {
                         self.patches = LoadState::Ready(p);
                     }
-                    let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
-                    if let Ok(r) = api.get_json::<Vec<GitRelease>>(&r_url).await {
+                    if let Ok(r) = r_res {
                         self.releases = LoadState::Ready(r);
+                    }
+                } else {
+                    match api.get_json::<Vec<GitCommitItem>>(&url).await {
+                        Ok(c) => {
+                            self.commits_has_more = c.len() >= 50;
+                            self.commits = LoadState::Ready(c);
+                        }
+                        Err(e) => self.commits = LoadState::Error(e),
                     }
                 }
             }
@@ -333,18 +435,28 @@ impl VecoStore {
                     self.releases = LoadState::Loading;
                 }
                 let url = format!("/bff/v1/veco/repo/{encoded}/releases");
-                match api.get_json::<Vec<GitRelease>>(&url).await {
-                    Ok(r) => self.releases = LoadState::Ready(r),
-                    Err(e) => self.releases = LoadState::Error(e),
-                }
                 if self.active_tab == RepoTab::Tags {
                     if !matches!(self.tags_info, LoadState::Ready(_)) {
                         self.tags_info = LoadState::Loading;
                     }
                     let t_url = format!("/bff/v1/veco/repo/{encoded}/tags");
-                    match api.get_json::<Vec<TagInfo>>(&t_url).await {
+                    let (r_res, t_res) = futures_util::future::join(
+                        api.get_json::<Vec<GitRelease>>(&url),
+                        api.get_json::<Vec<TagInfo>>(&t_url),
+                    )
+                    .await;
+                    match r_res {
+                        Ok(r) => self.releases = LoadState::Ready(r),
+                        Err(e) => self.releases = LoadState::Error(e),
+                    }
+                    match t_res {
                         Ok(t) => self.tags_info = LoadState::Ready(t),
                         Err(e) => self.tags_info = LoadState::Error(e),
+                    }
+                } else {
+                    match api.get_json::<Vec<GitRelease>>(&url).await {
+                        Ok(r) => self.releases = LoadState::Ready(r),
+                        Err(e) => self.releases = LoadState::Error(e),
                     }
                 }
             }
@@ -353,16 +465,21 @@ impl VecoStore {
                     self.wiki = LoadState::Loading;
                 }
                 let url = format!("/bff/v1/veco/repo/{encoded}/wiki");
-                match api.get_json::<Vec<WikiPage>>(&url).await {
-                    Ok(w) => self.wiki = LoadState::Ready(w),
-                    Err(e) => self.wiki = LoadState::Error(e),
-                }
                 let mut book_url = format!("/bff/v1/veco/repo/{encoded}/book");
                 if let Some(r) = &git_ref {
                     book_url.push_str("?ref=");
                     book_url.push_str(&encode_segment(r));
                 }
-                if let Ok(book_opt) = api.get_json::<Option<RepoBook>>(&book_url).await {
+                let (w_res, book_res) = futures_util::future::join(
+                    api.get_json::<Vec<WikiPage>>(&url),
+                    api.get_json::<Option<RepoBook>>(&book_url),
+                )
+                .await;
+                match w_res {
+                    Ok(w) => self.wiki = LoadState::Ready(w),
+                    Err(e) => self.wiki = LoadState::Error(e),
+                }
+                if let Ok(book_opt) = book_res {
                     let first_slug = book_opt
                         .as_ref()
                         .and_then(|b| b.flat.first())
@@ -402,7 +519,13 @@ impl VecoStore {
                     self.settings = LoadState::Loading;
                 }
                 let url = format!("/bff/v1/veco/repo/{encoded}/settings");
-                match api.get_json::<RepoSettingsView>(&url).await {
+                let d_url = format!("/bff/v1/veco/repo/{encoded}/webhooks/deliveries?limit=50");
+                let (s_res, d_res) = futures_util::future::join(
+                    api.get_json::<RepoSettingsView>(&url),
+                    api.get_json::<Vec<WebhookDelivery>>(&d_url),
+                )
+                .await;
+                match s_res {
                     Ok(s) => {
                         self.mirrors = LoadState::Ready(s.mirrors.clone());
                         self.radicle = LoadState::Ready(s.radicle.clone());
@@ -410,8 +533,7 @@ impl VecoStore {
                     }
                     Err(e) => self.settings = LoadState::Error(e),
                 }
-                let d_url = format!("/bff/v1/veco/repo/{encoded}/webhooks/deliveries?limit=50");
-                if let Ok(dels) = api.get_json::<Vec<WebhookDelivery>>(&d_url).await {
+                if let Ok(dels) = d_res {
                     self.webhook_deliveries = LoadState::Ready(dels);
                 }
             }

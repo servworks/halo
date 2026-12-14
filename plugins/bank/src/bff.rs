@@ -28,6 +28,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
+use futures_util::stream::{self, StreamExt};
 use halo_core::format::{
     parse_iso_to_epoch, split_store_path, validate_cache_name, validate_pin_name,
     validate_store_path,
@@ -1475,34 +1476,44 @@ impl BankBackend {
             storage.free_disk_bytes = free_disk_bytes_for(db_path);
         }
 
-        let mut artifacts = Vec::new();
-        for c in caches.iter().take(8) {
-            let url = format!("{}/{}/artifacts", self.base_url, encode_segment(&c.name));
-            if let Ok(val) = send_json_with_token::<serde_json::Value>(
-                &self.http,
-                &self.token,
-                Method::GET,
-                &url,
-                None,
-                &hdrs,
-            )
-            .await
-                && let Some(arr) = val
-                    .get("artifacts")
-                    .and_then(|v| v.as_array())
-                    .or_else(|| val.as_array())
-            {
-                for a in arr {
-                    artifacts.push(parse_artifact_value(&c.name, a));
+        let cache_names_for_art: Vec<String> =
+            caches.iter().take(8).map(|c| c.name.clone()).collect();
+        let art_batches: Vec<Vec<_>> = stream::iter(cache_names_for_art)
+            .map(|cname| {
+                let hdrs = hdrs.clone();
+                let db_opt = self.server_db.clone();
+                async move {
+                    let url = format!("{}/{}/artifacts", self.base_url, encode_segment(&cname));
+                    if let Ok(val) = send_json_with_token::<serde_json::Value>(
+                        &self.http,
+                        &self.token,
+                        Method::GET,
+                        &url,
+                        None,
+                        &hdrs,
+                    )
+                    .await
+                        && let Some(arr) = val
+                            .get("artifacts")
+                            .and_then(|v| v.as_array())
+                            .or_else(|| val.as_array())
+                    {
+                        arr.iter()
+                            .map(|a| parse_artifact_value(&cname, a))
+                            .collect()
+                    } else if let Some(db_path) = &db_opt
+                        && db_path.is_file()
+                    {
+                        read_artifacts_sqlite(db_path, &cname, None, None, None, None, 100, 0)
+                    } else {
+                        Vec::new()
+                    }
                 }
-            } else if let Some(db_path) = &self.server_db
-                && db_path.is_file()
-            {
-                artifacts.extend(read_artifacts_sqlite(
-                    db_path, &c.name, None, None, None, None, 100, 0,
-                ));
-            }
-        }
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        let artifacts: Vec<_> = art_batches.into_iter().flatten().collect();
 
         let oci_repos = if let Some(db_path) = &self.server_db
             && db_path.is_file()

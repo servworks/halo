@@ -66,7 +66,7 @@ impl Default for CastPluginConfig {
             token_file: None,
             secrets_dir: None,
             default_systems: DEFAULT_SYSTEMS.iter().map(|s| (*s).to_owned()).collect(),
-            cache_ttl_secs: 3,
+            cache_ttl_secs: 15,
         }
     }
 }

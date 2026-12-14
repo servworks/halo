@@ -912,6 +912,35 @@ fn GoToFileBox(
     let mut query = use_signal(String::new);
     let mut open = use_signal(|| false);
     let mut active_idx = use_signal(|| 0usize);
+    let mut files_fetched_key = use_signal(String::new);
+
+    let ensure_files_loaded = {
+        let rn = repo_full.clone();
+        let rf = cur_ref.clone();
+        let c = transport.clone();
+        move || {
+            let key = format!("{rn}@{rf}");
+            if *files_fetched_key.peek() == key || !store.read().all_files.is_empty() {
+                return;
+            }
+            files_fetched_key.set(key);
+            let client = c.clone();
+            let rname = rn.clone();
+            let rref = rf.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_all_files(&client, &rname, Some(&rref)).await;
+                if store
+                    .read()
+                    .active_repo
+                    .as_ref()
+                    .is_some_and(|r| r.full_name == rname)
+                {
+                    store.write().all_files = st.all_files;
+                }
+            });
+        }
+    };
 
     let all_paths: Vec<String> = {
         let st = store.read();
@@ -957,6 +986,9 @@ fn GoToFileBox(
         }
     };
 
+    let mut ensure_on_focus = ensure_files_loaded.clone();
+    let mut ensure_on_input = ensure_files_loaded;
+
     rsx! {
         div { class: "goto-file-box",
             input {
@@ -965,11 +997,15 @@ fn GoToFileBox(
                 placeholder: "Go to file",
                 aria_label: "Go to file",
                 value: "{query}",
-                onfocus: move |_| open.set(true),
+                onfocus: move |_| {
+                    open.set(true);
+                    ensure_on_focus();
+                },
                 oninput: move |e| {
                     query.set(e.value());
                     active_idx.set(0);
                     open.set(true);
+                    ensure_on_input();
                 },
                 onkeydown: {
                     let m_list = matches.clone();

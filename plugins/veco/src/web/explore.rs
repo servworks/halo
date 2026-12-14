@@ -217,6 +217,7 @@ fn open_repo_action(
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
 ) {
+    store.write().prepare_open_repo(&repo_full_name, tab);
     spawn(async move {
         let mut st = store.read().clone();
         st.open_repo(&transport, repo_full_name, tab).await;

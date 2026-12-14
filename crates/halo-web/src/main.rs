@@ -289,8 +289,10 @@ fn App() -> Element {
             let active_id = app_boot.clone();
             let reg = reg_boot.clone();
             spawn(async move {
+                let (sess_res, plugins_res) =
+                    futures_util::future::join(client.session(), client.list_plugins()).await;
                 let mut cur_sess = None;
-                if let Ok(info) = client.session().await {
+                if let Ok(info) = sess_res {
                     client.set_csrf(info.csrf_token.clone());
                     if !user_picked_tab()
                         && let Some(compiled) = reg.get(&active_id)
@@ -304,7 +306,7 @@ fn App() -> Element {
                     cur_sess = Some(info.clone());
                     session.set(Some(info));
                 }
-                if let Ok(resp) = client.list_plugins().await {
+                if let Ok(resp) = plugins_res {
                     let list = resp.plugins;
                     let visible_tabs: Vec<(String, String)> =
                         if let Some(compiled) = reg.get(&active_id) {

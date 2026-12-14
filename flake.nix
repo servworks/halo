@@ -59,9 +59,21 @@
               sqlite
             ];
             postBuild = ''
+              mkdir -p dist
+              for app in info silo bank cast warp gate veco; do
+                cargo build --offline --frozen --profile wasm-release \
+                  --package halo-web --no-default-features --features "plugin-$app" \
+                  --target wasm32-unknown-unknown
+                wasm-bindgen --target web --no-typescript --out-dir dist \
+                  --out-name "halo-web-$app" \
+                  target/wasm32-unknown-unknown/wasm-release/halo-web.wasm
+                wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+                  -o "dist/halo-web-''${app}_bg.wasm.opt" "dist/halo-web-''${app}_bg.wasm"
+                mv "dist/halo-web-''${app}_bg.wasm.opt" "dist/halo-web-''${app}_bg.wasm"
+                brotli -f -q 11 "dist/halo-web-''${app}_bg.wasm" "dist/halo-web-''${app}.js"
+              done
               cargo build --offline --frozen --profile wasm-release \
                 --package halo-web --target wasm32-unknown-unknown
-              mkdir -p dist
               wasm-bindgen --target web --no-typescript --out-dir dist \
                 target/wasm32-unknown-unknown/wasm-release/halo-web.wasm
               wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \

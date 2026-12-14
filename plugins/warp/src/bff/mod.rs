@@ -86,7 +86,7 @@ impl Default for WarpPluginConfig {
             edge_domain: "edge.bresilla.com".to_owned(),
             recordings_dir: None,
             state_dir: None,
-            cache_ttl_secs: 3,
+            cache_ttl_secs: 15,
         }
     }
 }

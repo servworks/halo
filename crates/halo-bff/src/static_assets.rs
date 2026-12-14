@@ -2,16 +2,32 @@
 
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
+use bytes::Bytes;
 use halo_protocol::tokens;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const STRICT_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+#[derive(Deserialize, Default)]
+pub struct AssetQuery {
+    #[serde(default)]
+    pub v: Option<String>,
+}
+
+struct PreloadedAsset {
+    raw: Option<Bytes>,
+    br: Option<Bytes>,
+    etag: String,
+    content_type: &'static str,
+}
 
 pub struct StaticAssets {
     pub dist_dir: Option<PathBuf>,
@@ -19,33 +35,35 @@ pub struct StaticAssets {
     pub css_etag: String,
     pub asset_ver: String,
     pub js_entry: Option<String>,
+    pub wasm_entry: Option<String>,
+    preloaded: HashMap<String, PreloadedAsset>,
 }
 
 impl StaticAssets {
     pub fn load(dist_dir: Option<PathBuf>, app_id: &str) -> Self {
         let css_body = tokens::generate_css_for_app(app_id);
-        let js_entry = dist_dir.as_deref().and_then(discover_js_entry);
+        let (js_entry, wasm_entry) = dist_dir
+            .as_deref()
+            .map(|d| discover_app_bundle(d, app_id))
+            .unwrap_or((None, None));
+        let preloaded = dist_dir
+            .as_deref()
+            .map(preload_dist_assets)
+            .unwrap_or_default();
+
         let mut hasher = Sha256::new();
         hasher.update(css_body.as_bytes());
         hasher.update(INIT_JS.as_bytes());
-        if let (Some(dir), Some(js)) = (&dist_dir, &js_entry) {
+        if let Some(js) = &js_entry {
             hasher.update(js.as_bytes());
-            if let Ok(meta) = std::fs::metadata(dir.join(js)) {
-                hasher.update(meta.len().to_le_bytes());
+            if let Some(asset) = preloaded.get(js) {
+                hasher.update(asset.etag.as_bytes());
             }
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                let mut names: Vec<String> = entries
-                    .filter_map(|e| e.ok())
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".wasm"))
-                    .collect();
-                names.sort();
-                for name in names {
-                    hasher.update(name.as_bytes());
-                    if let Ok(meta) = std::fs::metadata(dir.join(&name)) {
-                        hasher.update(meta.len().to_le_bytes());
-                    }
-                }
+        }
+        if let Some(wasm) = &wasm_entry {
+            hasher.update(wasm.as_bytes());
+            if let Some(asset) = preloaded.get(wasm) {
+                hasher.update(asset.etag.as_bytes());
             }
         }
         let digest = hex::encode(hasher.finalize());
@@ -57,6 +75,8 @@ impl StaticAssets {
             css_etag,
             asset_ver,
             js_entry,
+            wasm_entry,
+            preloaded,
         }
     }
 
@@ -67,6 +87,23 @@ impl StaticAssets {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let mut preload_tags = String::new();
+        if let Some(js) = &self.js_entry {
+            preload_tags.push_str(&format!(
+                r#"<link rel="modulepreload" href="/assets/boot.js?v={ver}">"#
+            ));
+            preload_tags.push('\n');
+            preload_tags.push_str(&format!(
+                r#"<link rel="modulepreload" href="/assets/{js}?v={ver}">"#
+            ));
+            preload_tags.push('\n');
+        }
+        if let Some(wasm) = &self.wasm_entry {
+            preload_tags.push_str(&format!(
+                r#"<link rel="preload" href="/assets/{wasm}?v={ver}" as="fetch" type="application/wasm" crossorigin>"#
+            ));
+            preload_tags.push('\n');
+        }
         let script_tag = if self.js_entry.is_some() {
             format!(r#"<script type="module" src="/assets/boot.js?v={ver}"></script>"#)
         } else {
@@ -84,7 +121,7 @@ impl StaticAssets {
 <link rel="icon" type="image/svg+xml" href="/assets/logo.svg?v={ver}">
 <script src="/assets/init.js?v={ver}"></script>
 <link rel="stylesheet" href="/assets/halo.css?v={ver}">
-</head>
+{preload_tags}</head>
 <body>
 <div id="main"></div>
 {script_tag}
@@ -94,24 +131,106 @@ impl StaticAssets {
             now = now,
             title = title,
             ver = ver,
+            preload_tags = preload_tags,
             script_tag = script_tag,
         )
     }
 }
 
-fn discover_js_entry(dir: &std::path::Path) -> Option<String> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut candidates: Vec<String> = entries
+fn discover_app_bundle(dir: &std::path::Path, app_id: &str) -> (Option<String>, Option<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (None, None);
+    };
+    let mut files: Vec<String> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".js") && !n.ends_with(".br"))
+        .filter(|n| !n.ends_with(".br"))
         .collect();
-    candidates.sort();
-    candidates
+    files.sort();
+
+    let app_js = format!("halo-web-{app_id}.js");
+    let app_wasm = format!("halo-web-{app_id}_bg.wasm");
+    if files.iter().any(|f| f == &app_js) {
+        let wasm = files.iter().find(|f| *f == &app_wasm).cloned().or_else(|| {
+            let prefix = format!("halo-web-{app_id}");
+            files
+                .iter()
+                .find(|f| f.starts_with(&prefix) && f.ends_with(".wasm"))
+                .cloned()
+        });
+        return (Some(app_js), wasm);
+    }
+
+    let js = files
         .iter()
-        .find(|n| n.starts_with("halo-web") || n.starts_with("halo_web"))
-        .cloned()
-        .or_else(|| candidates.into_iter().next())
+        .find(|n| *n == "halo-web.js" || *n == "halo_web.js")
+        .or_else(|| {
+            files.iter().find(|n| {
+                (n.starts_with("halo-web") || n.starts_with("halo_web")) && n.ends_with(".js")
+            })
+        })
+        .or_else(|| files.iter().find(|n| n.ends_with(".js")))
+        .cloned();
+    let wasm = files
+        .iter()
+        .find(|n| *n == "halo-web_bg.wasm" || *n == "halo_web_bg.wasm")
+        .or_else(|| files.iter().find(|n| n.ends_with(".wasm")))
+        .cloned();
+    (js, wasm)
+}
+
+fn preload_dist_assets(dir: &std::path::Path) -> HashMap<String, PreloadedAsset> {
+    let mut map: HashMap<String, PreloadedAsset> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return map;
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+
+    let mut base_names: Vec<String> = Vec::new();
+    for name in &names {
+        let base = name.strip_suffix(".br").unwrap_or(name).to_owned();
+        if !base_names.contains(&base) {
+            base_names.push(base);
+        }
+    }
+
+    for base in base_names {
+        let raw_path = dir.join(&base);
+        let br_path = dir.join(format!("{base}.br"));
+        let raw = std::fs::read(&raw_path).ok().map(Bytes::from);
+        let br = std::fs::read(&br_path).ok().map(Bytes::from);
+        if raw.is_none() && br.is_none() {
+            continue;
+        }
+        let mut h = Sha256::new();
+        if let Some(b) = raw.as_ref().or(br.as_ref()) {
+            h.update(b);
+        }
+        let digest = hex::encode(h.finalize());
+        let etag = format!("\"{}\"", &digest[..16]);
+        map.insert(
+            base.clone(),
+            PreloadedAsset {
+                raw,
+                br,
+                etag,
+                content_type: content_type_for(&base),
+            },
+        );
+    }
+    map
+}
+
+fn cache_control_for(query_v: Option<&str>, asset_ver: &str) -> &'static str {
+    if query_v == Some(asset_ver) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
 }
 
 pub fn apply_security_headers(headers: &mut HeaderMap) {
@@ -130,7 +249,11 @@ pub fn apply_security_headers(headers: &mut HeaderMap) {
     );
 }
 
-pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMap) -> Response {
+pub async fn serve_css(
+    State(state): State<Arc<AppState>>,
+    req_headers: HeaderMap,
+    Query(q): Query<AssetQuery>,
+) -> Response {
     if req_headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -143,7 +266,10 @@ pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMa
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/css; charset=utf-8"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control_for(q.v.as_deref(), &state.assets.asset_ver)),
+    );
     if let Ok(v) = HeaderValue::from_str(&state.assets.css_etag) {
         headers.insert(header::ETAG, v);
     }
@@ -219,18 +345,31 @@ const INIT_JS: &str = r#"(function(){
 pub async fn serve_asset(
     State(state): State<Arc<AppState>>,
     req_headers: HeaderMap,
+    Query(q): Query<AssetQuery>,
     Path(rel): Path<String>,
 ) -> Response {
+    let ver = state.assets.asset_ver.as_str();
+    let cc = cache_control_for(q.v.as_deref(), ver);
     if rel == "halo.css" {
-        return serve_css(State(state), req_headers).await;
+        return serve_css(State(state), req_headers, Query(q)).await;
     }
     if rel == "init.js" {
+        if req_headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|etag| etag == state.assets.css_etag)
+        {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/javascript; charset=utf-8"),
         );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+        if let Ok(v) = HeaderValue::from_str(&state.assets.css_etag) {
+            headers.insert(header::ETAG, v);
+        }
         apply_security_headers(&mut headers);
         return (StatusCode::OK, headers, INIT_JS).into_response();
     }
@@ -242,7 +381,11 @@ pub async fn serve_asset(
         );
         headers.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=86400"),
+            HeaderValue::from_static(if q.v.as_deref() == Some(ver) {
+                "public, max-age=31536000, immutable"
+            } else {
+                "public, max-age=86400"
+            }),
         );
         apply_security_headers(&mut headers);
         return (StatusCode::OK, headers, tokens::BRESILLA_LOGO_SVG).into_response();
@@ -251,30 +394,78 @@ pub async fn serve_asset(
         let Some(js) = &state.assets.js_entry else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let body = format!(
-            "import init from \"/assets/{js}?v={}\";\ninit();\n",
-            state.assets.asset_ver
-        );
+        if req_headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|etag| etag == state.assets.css_etag)
+        {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+        let body = if let Some(wasm) = &state.assets.wasm_entry {
+            format!(
+                "import init from \"/assets/{js}?v={ver}\";\ninit(\"/assets/{wasm}?v={ver}\");\n"
+            )
+        } else {
+            format!("import init from \"/assets/{js}?v={ver}\";\ninit();\n")
+        };
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/javascript; charset=utf-8"),
         );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+        if let Ok(v) = HeaderValue::from_str(&state.assets.css_etag) {
+            headers.insert(header::ETAG, v);
+        }
         apply_security_headers(&mut headers);
         return (StatusCode::OK, headers, body).into_response();
     }
-    let Some(dist) = &state.assets.dist_dir else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     if rel.is_empty() || rel.contains("..") || rel.starts_with('/') || rel.contains('\\') {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let raw_path = dist.join(&rel);
     let accepts_br = req_headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ae| ae.contains("br"));
+
+    if let Some(asset) = state.assets.preloaded.get(&rel) {
+        if req_headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|etag| etag == asset.etag)
+        {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+        let (bytes, is_br) = if accepts_br && let Some(br) = &asset.br {
+            (br.clone(), true)
+        } else if let Some(raw) = &asset.raw {
+            (raw.clone(), false)
+        } else if let Some(br) = &asset.br {
+            (br.clone(), true)
+        } else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(asset.content_type),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if let Ok(v) = HeaderValue::from_str(&asset.etag) {
+            headers.insert(header::ETAG, v);
+        }
+        if is_br {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+        }
+        apply_security_headers(&mut headers);
+        return (StatusCode::OK, headers, bytes).into_response();
+    }
+
+    let Some(dist) = &state.assets.dist_dir else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let raw_path = dist.join(&rel);
     let br_path = PathBuf::from(format!("{}.br", raw_path.display()));
     let (file_path, is_br) = if accepts_br && br_path.is_file() {
         (br_path, true)
@@ -290,7 +481,7 @@ pub async fn serve_asset(
     let mime = content_type_for(&rel);
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     if is_br {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));

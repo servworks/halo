@@ -36,6 +36,7 @@ halo-plugin-gate = { path = "../../plugins/gate", features = ["web"], optional =
 halo-plugin-veco = { path = "../../plugins/veco", features = ["web"], optional = true }
 
 dioxus = { version = "0.7", features = ["web"] }
+futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = "=0.2.130"

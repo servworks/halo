@@ -60,7 +60,7 @@ impl HaloConfig {
             mode: RunMode::Live,
             assets_dir: None,
             alias_origins: Vec::new(),
-            cache_ttl_secs: 3,
+            cache_ttl_secs: 15,
             dev_user: None,
             dev_roles: Vec::new(),
             trust_proxy_headers: false,
