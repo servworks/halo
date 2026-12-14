@@ -1,0 +1,1128 @@
+//! Visual & ecosystem views for Veco: Interactive SVG Commit DAG (jj revsets), Language Treemap,
+//! 52-week Contribution Heatmap & Pulse, Nix Flake / Cast CI / Bank Pin cards, and Radicle P2P Topology.
+
+use crate::protocol::{
+    DailyCount, GitRepoSummary, GraphCommitItem, RadicleGlobalStatus, RepoEcosystemView, RepoPulse,
+    RepoTab, TreemapNode,
+};
+use crate::state::{LoadState, VecoStore};
+use crate::web::{rel_time, render_jj_badges, short_rid};
+use dioxus::prelude::*;
+use halo_core::format::format_bytes;
+use halo_plugin::{
+    kit::{Badge, CopyButton, Icon, SparkPoint, Sparkline},
+    web::BrowserTransport,
+};
+use halo_protocol::{Flash, StatusTone};
+use std::collections::HashMap;
+
+const LANE_COLORS: &[&str] = &[
+    "var(--accent)",
+    "#10b981",
+    "#f59e0b",
+    "#ec4899",
+    "#8b5cf6",
+    "#06b6d4",
+    "#ef4444",
+    "#84cc16",
+];
+
+// ---------------------------------------------------------------------------
+// Interactive SVG Commit DAG (Metro Graph) + Jujutsu Revset Query Bar
+// ---------------------------------------------------------------------------
+
+struct GraphRowLayout {
+    lane: usize,
+    color: &'static str,
+    /// `(from_lane, to_lane, color)` segments drawn from this row to the next row.
+    edges_down: Vec<(usize, usize, &'static str)>,
+    /// Active pass-through rails `(lane, color)` at this row.
+    rails: Vec<(usize, &'static str)>,
+}
+
+fn layout_commit_dag(commits: &[GraphCommitItem]) -> (Vec<GraphRowLayout>, usize) {
+    let mut active_lanes: Vec<Option<String>> = Vec::new();
+    let mut layouts = Vec::with_capacity(commits.len());
+    let mut max_lanes = 1usize;
+
+    for c in commits {
+        let lane = if let Some(pos) = active_lanes
+            .iter()
+            .position(|slot| slot.as_deref() == Some(c.sha.as_str()))
+        {
+            pos
+        } else if let Some(empty) = active_lanes.iter().position(Option::is_none) {
+            active_lanes[empty] = Some(c.sha.clone());
+            empty
+        } else {
+            active_lanes.push(Some(c.sha.clone()));
+            active_lanes.len() - 1
+        };
+
+        let color = LANE_COLORS[lane % LANE_COLORS.len()];
+        let rails: Vec<(usize, &'static str)> = active_lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|_| (i, LANE_COLORS[i % LANE_COLORS.len()])))
+            .collect();
+
+        // Replace current commit slot with first parent (or clear if root/already tracked).
+        let mut edges_down: Vec<(usize, usize, &'static str)> = Vec::new();
+        active_lanes[lane] = None;
+
+        // Also clear any duplicate lanes pointing to the same commit (merge convergence).
+        for (idx, slot) in active_lanes.iter_mut().enumerate() {
+            if slot.as_deref() == Some(c.sha.as_str()) {
+                *slot = None;
+                edges_down.push((idx, lane, LANE_COLORS[idx % LANE_COLORS.len()]));
+            }
+        }
+
+        for (pi, parent) in c.parents.iter().enumerate() {
+            let target_lane = if let Some(existing) = active_lanes
+                .iter()
+                .position(|s| s.as_deref() == Some(parent.as_str()))
+            {
+                existing
+            } else if pi == 0 && active_lanes[lane].is_none() {
+                active_lanes[lane] = Some(parent.clone());
+                lane
+            } else if let Some(empty) = active_lanes.iter().position(Option::is_none) {
+                active_lanes[empty] = Some(parent.clone());
+                empty
+            } else {
+                active_lanes.push(Some(parent.clone()));
+                active_lanes.len() - 1
+            };
+            let ec = if pi == 0 {
+                color
+            } else {
+                LANE_COLORS[target_lane % LANE_COLORS.len()]
+            };
+            edges_down.push((lane, target_lane, ec));
+        }
+
+        while active_lanes.last().is_some_and(Option::is_none) {
+            active_lanes.pop();
+        }
+        max_lanes = max_lanes.max(active_lanes.len().max(lane + 1));
+        layouts.push(GraphRowLayout {
+            lane,
+            color,
+            edges_down,
+            rails,
+        });
+    }
+    (layouts, max_lanes.min(12))
+}
+
+#[component]
+pub fn CommitGraphView(
+    repo: GitRepoSummary,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let current = store.read().clone();
+    let cur_ref = current
+        .active_ref
+        .clone()
+        .unwrap_or_else(|| repo.default_branch.clone());
+    let mut revset_in = use_signal(|| current.graph_revset.clone());
+    let mut selected_sha = use_signal(|| Option::<String>::None);
+    let mut compare_base_sha = use_signal(|| Option::<String>::None);
+
+    let run_revset = {
+        let rn = repo.full_name.clone();
+        let rf = cur_ref.clone();
+        let c = transport.clone();
+        move |expr: String| {
+            revset_in.set(expr.clone());
+            let client = c.clone();
+            let rname = rn.clone();
+            let rref = rf.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_graph(&client, &rname, Some(&rref), Some(&expr))
+                    .await;
+                store.set(st);
+            });
+        }
+    };
+
+    let presets = [
+        ("All", ""),
+        ("No merges", "~merges()"),
+        ("Bookmarks", "bookmarks()"),
+        ("Tags", "tags()"),
+        ("Empty", "empty()"),
+        ("Conflicts", "conflicts()"),
+    ];
+
+    let commits = current.graph.data().cloned().unwrap_or_default();
+    let has_jj = commits.iter().any(|c| c.change_id.is_some());
+    let (layouts, max_lanes) = layout_commit_dag(&commits);
+    let row_h: f64 = 38.0;
+    let lane_w: f64 = 16.0;
+    let svg_w: f64 = (max_lanes as f64 * lane_w + 18.0).max(40.0);
+
+    rsx! {
+        div { class: "gbox",
+            div { class: "gbox-head graph-toolbar",
+                div { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "branch".to_owned(), size: 15 }
+                    strong { "Commit DAG" }
+                    if has_jj {
+                        Badge { label: "Jujutsu".to_owned(), tone: StatusTone::Ok }
+                    }
+                    span { class: "mute", "{commits.len()} commits" }
+                }
+                form {
+                    class: "revset-form",
+                    onsubmit: {
+                        let mut rr = run_revset.clone();
+                        move |e| {
+                            e.prevent_default();
+                            rr(revset_in());
+                        }
+                    },
+                    input {
+                        class: "revset-input",
+                        placeholder: "jj revset: author(name) & ~merges() | bookmarks()",
+                        value: "{revset_in}",
+                        oninput: move |e| revset_in.set(e.value()),
+                    }
+                    button { r#type: "submit", class: "gbtn sm primary", "Filter" }
+                }
+            }
+            div { class: "revset-chips",
+                for (lbl, expr) in presets {
+                    {
+                        let ex = expr.to_owned();
+                        let active = current.graph_revset == expr;
+                        let mut rr = run_revset.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: if active { "gbtn sm primary" } else { "gbtn sm ghost" },
+                                onclick: move |_| rr(ex.clone()),
+                                "{lbl}"
+                            }
+                        }
+                    }
+                }
+                if let Some(base_sha) = compare_base_sha() {
+                    span { class: "mute", style: "margin-left:auto",
+                        "Compare base: "
+                        code { "{&base_sha[..base_sha.len().min(8)]}" }
+                        " (click another commit's Compare button)"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| compare_base_sha.set(None),
+                        "Clear"
+                    }
+                }
+            }
+
+            match &current.graph {
+                LoadState::Loading | LoadState::Idle => rsx! {
+                    div { class: "gbox-body empty", "Building commit DAG…" }
+                },
+                LoadState::Error(e) => rsx! {
+                    div { class: "gbox-body empty", "{e.message}" }
+                },
+                LoadState::Ready(_) if commits.is_empty() => rsx! {
+                    div { class: "gbox-body empty", "No commits match this revset." }
+                },
+                LoadState::Ready(_) => rsx! {
+                    div { class: "dag-list",
+                        for (idx, (c, lay)) in commits.iter().zip(layouts.iter()).enumerate() {
+                            {
+                                let is_sel = selected_sha().as_deref() == Some(c.sha.as_str());
+                                let sha_open = c.sha.clone();
+                                let sha_cmp = c.sha.clone();
+                                let rn_open = repo.full_name.clone();
+                                let rn_cmp = repo.full_name.clone();
+                                let c_open = transport.clone();
+                                let c_cmp = transport.clone();
+                                let cx = 10.0 + (lay.lane as f64) * lane_w;
+                                let cy = row_h / 2.0;
+                                let is_merge = c.parents.len() > 1;
+                                rsx! {
+                                    div {
+                                        class: if is_sel { "dag-row on" } else { "dag-row" },
+                                        key: "{c.sha}-{idx}",
+                                        svg {
+                                            class: "dag-svg",
+                                            width: "{svg_w:.0}",
+                                            height: "{row_h:.0}",
+                                            view_box: "0 0 {svg_w:.0} {row_h:.0}",
+                                            // Pass-through rails from top to bottom.
+                                            for (rl, rc) in &lay.rails {
+                                                {
+                                                    let rx = 10.0 + (*rl as f64) * lane_w;
+                                                    if *rl == lay.lane {
+                                                        rsx! {
+                                                            if idx > 0 {
+                                                                line {
+                                                                    x1: "{rx:.1}", y1: "0", x2: "{rx:.1}", y2: "{cy:.1}",
+                                                                    stroke: "{rc}", stroke_width: "2",
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        rsx! {
+                                                            line {
+                                                                x1: "{rx:.1}", y1: "0", x2: "{rx:.1}", y2: "{row_h:.1}",
+                                                                stroke: "{rc}", stroke_width: "1.8", opacity: "0.75",
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Edges from this commit down to parent lanes.
+                                            for (fl, tl, ec) in &lay.edges_down {
+                                                {
+                                                    let x1 = 10.0 + (*fl as f64) * lane_w;
+                                                    let x2 = 10.0 + (*tl as f64) * lane_w;
+                                                    if fl == tl {
+                                                        rsx! {
+                                                            line {
+                                                                x1: "{x1:.1}", y1: "{cy:.1}", x2: "{x2:.1}", y2: "{row_h:.1}",
+                                                                stroke: "{ec}", stroke_width: "2",
+                                                            }
+                                                        }
+                                                    } else {
+                                                        let d = format!(
+                                                            "M {x1:.1} {cy:.1} C {x1:.1} {row_h:.1}, {x2:.1} {cy:.1}, {x2:.1} {row_h:.1}"
+                                                        );
+                                                        rsx! {
+                                                            path {
+                                                                d: "{d}",
+                                                                fill: "none",
+                                                                stroke: "{ec}",
+                                                                stroke_width: "1.8",
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            circle {
+                                                cx: "{cx:.1}",
+                                                cy: "{cy:.1}",
+                                                r: if is_merge { "5" } else { "4.2" },
+                                                fill: if c.is_empty { "var(--bg)" } else { "{lay.color}" },
+                                                stroke: "{lay.color}",
+                                                stroke_width: "2",
+                                            }
+                                        }
+                                        div { class: "dag-main",
+                                            div { class: "dag-title-line",
+                                                for rf in &c.refs {
+                                                    {
+                                                        let cls = match rf.kind.as_str() {
+                                                            "tag" => "dag-ref tag",
+                                                            "head" => "dag-ref head",
+                                                            _ => "dag-ref branch",
+                                                        };
+                                                        rsx! { span { class: "{cls}", "{rf.name}" } }
+                                                    }
+                                                }
+                                                a {
+                                                    class: "dag-msg",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        selected_sha.set(Some(sha_open.clone()));
+                                                        let client = c_open.clone();
+                                                        let rname = rn_open.clone();
+                                                        let s = sha_open.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &s).await {
+                                                                st.active_commit = Some(detail);
+                                                                st.active_tab = RepoTab::Commits;
+                                                                store.set(st);
+                                                            }
+                                                        });
+                                                    },
+                                                    "{c.message}"
+                                                }
+                                            }
+                                            div { class: "dag-meta",
+                                                span { "{c.author}" }
+                                                span { class: "mute", "· {rel_time(&c.date)}" }
+                                            }
+                                        }
+                                        div { class: "dag-right",
+                                            {render_jj_badges(c.change_id.as_deref(), c.change_id_prefix_len, c.is_empty, c.has_conflict)}
+                                            code { class: "sha-pill", "{c.short_sha}" }
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                title: "Select base/head to compare two commits",
+                                                onclick: move |_| {
+                                                    if let Some(base) = compare_base_sha() {
+                                                        compare_base_sha.set(None);
+                                                        let client = c_cmp.clone();
+                                                        let rname = rn_cmp.clone();
+                                                        let head = sha_cmp.clone();
+                                                        store.write().active_tab = RepoTab::Compare;
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            let _ = st.load_compare(&client, &rname, &base, &head).await;
+                                                            store.set(st);
+                                                        });
+                                                    } else {
+                                                        compare_base_sha.set(Some(sha_cmp.clone()));
+                                                    }
+                                                },
+                                                if compare_base_sha().is_some() { "Diff" } else { "Base" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Squarified SVG Codebase Treemap
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct LayoutTile {
+    name: String,
+    path: String,
+    kind: String,
+    bytes: u64,
+    language: String,
+    color: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn find_treemap_node<'a>(root: &'a TreemapNode, path: &str) -> &'a TreemapNode {
+    if path.is_empty() {
+        return root;
+    }
+    let mut cur = root;
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        if let Some(next) = cur.children.iter().find(|c| c.name == seg) {
+            cur = next;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn slice_and_dice_treemap(
+    children: &[TreemapNode],
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Vec<LayoutTile> {
+    let mut items: Vec<&TreemapNode> = children.iter().filter(|c| c.bytes > 0).collect();
+    items.sort_by_key(|a| std::cmp::Reverse(a.bytes));
+    let total: u64 = items.iter().map(|i| i.bytes).sum();
+    if total == 0 || items.is_empty() || w <= 2.0 || h <= 2.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(items.len());
+    partition_tiles(&items, total as f64, x, y, w, h, &mut out);
+    out
+}
+
+fn partition_tiles(
+    items: &[&TreemapNode],
+    total: f64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    out: &mut Vec<LayoutTile>,
+) {
+    if items.is_empty() || total <= 0.0 {
+        return;
+    }
+    if items.len() == 1 {
+        let n = items[0];
+        let color = n.color.clone().unwrap_or_else(|| {
+            if n.kind == "dir" {
+                "#3b82f6".to_owned()
+            } else {
+                "#6b7280".to_owned()
+            }
+        });
+        out.push(LayoutTile {
+            name: n.name.clone(),
+            path: n.path.clone(),
+            kind: n.kind.clone(),
+            bytes: n.bytes,
+            language: n.language.clone().unwrap_or_else(|| {
+                if n.kind == "dir" {
+                    "Directory".to_owned()
+                } else {
+                    "File".to_owned()
+                }
+            }),
+            color,
+            x,
+            y,
+            w,
+            h,
+        });
+        return;
+    }
+    // Split into two balanced halves along the longer axis for clean squarified proportions.
+    let half = total / 2.0;
+    let mut acc = 0.0;
+    let mut split = 1usize;
+    for (idx, it) in items.iter().enumerate() {
+        acc += it.bytes as f64;
+        if acc >= half || idx + 1 == items.len() {
+            split = (idx + 1).min(items.len() - 1).max(1);
+            break;
+        }
+    }
+    let left_sum: f64 = items[..split].iter().map(|i| i.bytes as f64).sum();
+    let right_sum = (total - left_sum).max(0.0);
+    let ratio = (left_sum / total).clamp(0.05, 0.95);
+    if w >= h {
+        let lw = w * ratio;
+        partition_tiles(&items[..split], left_sum, x, y, lw, h, out);
+        partition_tiles(&items[split..], right_sum, x + lw, y, w - lw, h, out);
+    } else {
+        let lh = h * ratio;
+        partition_tiles(&items[..split], left_sum, x, y, w, lh, out);
+        partition_tiles(&items[split..], right_sum, x, y + lh, w, h - lh, out);
+    }
+}
+
+#[component]
+pub fn CodebaseTreemapView(
+    repo: GitRepoSummary,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+) -> Element {
+    let current = store.read().clone();
+    let cur_ref = current
+        .active_ref
+        .clone()
+        .unwrap_or_else(|| repo.default_branch.clone());
+    let mut zoom_path = use_signal(String::new);
+
+    match &current.treemap {
+        LoadState::Loading | LoadState::Idle => rsx! {
+            div { class: "gbox", div { class: "gbox-body empty", "Computing repository treemap…" } }
+        },
+        LoadState::Error(e) => rsx! {
+            div { class: "gbox", div { class: "gbox-body empty", "{e.message}" } }
+        },
+        LoadState::Ready(tm) => {
+            let cur_zoom = zoom_path();
+            let active_node = find_treemap_node(&tm.root, &cur_zoom);
+            let tiles = slice_and_dice_treemap(&active_node.children, 0.0, 0.0, 960.0, 420.0);
+            let crumbs: Vec<String> = cur_zoom
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+
+            rsx! {
+                div { class: "gbox",
+                    div { class: "gbox-head",
+                        div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                            Icon { name: "folder".to_owned(), size: 15 }
+                            a {
+                                href: "#",
+                                onclick: move |e| {
+                                    e.prevent_default();
+                                    zoom_path.set(String::new());
+                                },
+                                strong { "{repo.name}" }
+                            }
+                            for (i, seg) in crumbs.iter().enumerate() {
+                                {
+                                    let target = crumbs[..=i].join("/");
+                                    rsx! {
+                                        span { class: "mute", "/" }
+                                        a {
+                                            href: "#",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                zoom_path.set(target.clone());
+                                            },
+                                            "{seg}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        span { class: "mute",
+                            "{tm.file_count} files · {format_bytes(active_node.bytes)} in view"
+                        }
+                    }
+                    div { class: "gbox-body",
+                        if tiles.is_empty() {
+                            div { class: "empty", "No files in this directory." }
+                        } else {
+                            div { class: "treemap-wrap",
+                                svg {
+                                    class: "treemap-svg",
+                                    view_box: "0 0 960 420",
+                                    width: "100%",
+                                    role: "img",
+                                    for tile in &tiles {
+                                        {
+                                            let is_dir = tile.kind == "dir";
+                                            let p = tile.path.clone();
+                                            let rn = repo.full_name.clone();
+                                            let rf = cur_ref.clone();
+                                            let c = transport.clone();
+                                            let show_name = tile.w > 54.0 && tile.h > 22.0;
+                                            let show_size = tile.w > 70.0 && tile.h > 38.0;
+                                            let max_chars = ((tile.w - 10.0) / 7.2).max(3.0) as usize;
+                                            let short_name: String = if tile.name.chars().count() > max_chars {
+                                                format!("{}…", tile.name.chars().take(max_chars.saturating_sub(1)).collect::<String>())
+                                            } else {
+                                                tile.name.clone()
+                                            };
+                                            let label_text = if is_dir { format!("{short_name}/") } else { short_name };
+                                            let sz = format_bytes(tile.bytes);
+                                            rsx! {
+                                                g {
+                                                    class: "treemap-tile",
+                                                    onclick: move |_| {
+                                                        if is_dir {
+                                                            zoom_path.set(p.clone());
+                                                        } else {
+                                                            let client = c.clone();
+                                                            let rname = rn.clone();
+                                                            let rref = rf.clone();
+                                                            let path = p.clone();
+                                                            store.write().active_tab = RepoTab::Code;
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
+                                                                    st.blob = Some(b);
+                                                                    st.load_symbols(&client, &rname, Some(&rref), &path).await;
+                                                                    store.set(st);
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    title { "{tile.path} ({tile.language}) — {sz}" }
+                                                    rect {
+                                                        x: "{tile.x + 1.5:.1}",
+                                                        y: "{tile.y + 1.5:.1}",
+                                                        width: "{(tile.w - 3.0).max(1.0):.1}",
+                                                        height: "{(tile.h - 3.0).max(1.0):.1}",
+                                                        rx: "4",
+                                                        fill: "{tile.color}",
+                                                        fill_opacity: if is_dir { "0.35" } else { "0.68" },
+                                                        stroke: "var(--bg)",
+                                                        stroke_width: "1.5",
+                                                    }
+                                                    if show_name {
+                                                        text {
+                                                            x: "{tile.x + 8.0:.1}",
+                                                            y: "{tile.y + 18.0:.1}",
+                                                            fill: "var(--fg)",
+                                                            font_size: "11.5",
+                                                            font_weight: if is_dir { "650" } else { "500" },
+                                                            "{label_text}"
+                                                        }
+                                                    }
+                                                    if show_size {
+                                                        text {
+                                                            x: "{tile.x + 8.0:.1}",
+                                                            y: "{tile.y + 32.0:.1}",
+                                                            fill: "var(--mute)",
+                                                            font_size: "10",
+                                                            "{sz}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 52-Week SVG Contribution Heatmap + Repo Pulse (Sparkline + Punchcard)
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn ContributionHeatmapCard(
+    title: String,
+    daily: Vec<DailyCount>,
+    total_commits: Option<u32>,
+    current_streak: Option<u32>,
+    longest_streak: Option<u32>,
+) -> Element {
+    let max_c = daily.iter().map(|d| d.count).max().unwrap_or(1).max(1);
+    let total = total_commits.unwrap_or_else(|| daily.iter().map(|d| d.count).sum());
+    // Pad or slice to 364 days (52 weeks x 7 days).
+    let count_map: HashMap<&str, u32> = daily.iter().map(|d| (d.date.as_str(), d.count)).collect();
+    let _ = count_map;
+    let slice: Vec<DailyCount> = if daily.len() > 364 {
+        daily[daily.len() - 364..].to_vec()
+    } else {
+        daily
+    };
+    let weeks = slice.len().div_ceil(7).max(1);
+    let cell = 11.0;
+    let gap = 3.0;
+    let step = cell + gap;
+    let svg_w = (weeks as f64) * step + 4.0;
+    let svg_h = 7.0 * step + 4.0;
+
+    rsx! {
+        div { class: "gbox heatmap-card",
+            div { class: "gbox-head",
+                div { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "activity".to_owned(), size: 15 }
+                    strong { "{title}" }
+                    span { class: "mute", "{total} commits" }
+                }
+                div { class: "inline-actions mute", style: "gap:10px;font-size:12px",
+                    if let Some(cs) = current_streak {
+                        span { "Streak: {cs}d" }
+                    }
+                    if let Some(ls) = longest_streak {
+                        span { "Best: {ls}d" }
+                    }
+                }
+            }
+            div { class: "gbox-body",
+                if slice.is_empty() {
+                    div { class: "empty", "No contribution activity recorded in the last year." }
+                } else {
+                    div { class: "heatmap-scroll",
+                        svg {
+                            class: "heatmap-svg",
+                            width: "{svg_w:.0}",
+                            height: "{svg_h:.0}",
+                            view_box: "0 0 {svg_w:.0} {svg_h:.0}",
+                            role: "img",
+                            for (i, d) in slice.iter().enumerate() {
+                                {
+                                    let col = i / 7;
+                                    let row = i % 7;
+                                    let x = 2.0 + (col as f64) * step;
+                                    let y = 2.0 + (row as f64) * step;
+                                    let lvl = if d.count == 0 {
+                                        0
+                                    } else {
+                                        let ratio = (d.count as f64) / (max_c as f64);
+                                        if ratio > 0.75 { 4 } else if ratio > 0.45 { 3 } else if ratio > 0.2 { 2 } else { 1 }
+                                    };
+                                    rsx! {
+                                        rect {
+                                            class: "hm-cell lvl-{lvl}",
+                                            x: "{x:.1}",
+                                            y: "{y:.1}",
+                                            width: "{cell:.1}",
+                                            height: "{cell:.1}",
+                                            rx: "2.2",
+                                            title { "{d.date}: {d.count} commit(s)" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn RepoPulsePanel(pulse: RepoPulse) -> Element {
+    let weekly_pts: Vec<SparkPoint> = pulse
+        .weekly
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| SparkPoint {
+            label: format!("W{}", i + 1),
+            value: n as f64,
+            display: format!("{n} commits"),
+        })
+        .collect();
+    let max_punch = pulse
+        .punchcard
+        .iter()
+        .map(|c| c.count)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let max_author = pulse
+        .authors
+        .iter()
+        .map(|a| a.commits)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+    rsx! {
+        div { class: "pulse-grid",
+            ContributionHeatmapCard {
+                title: "Contribution Calendar".to_owned(),
+                daily: pulse.daily.clone(),
+                total_commits: Some(pulse.total_commits),
+                current_streak: Some(pulse.current_streak),
+                longest_streak: Some(pulse.longest_streak),
+            }
+
+            div { class: "pulse-row",
+                div { class: "gbox",
+                    div { class: "gbox-head",
+                        strong { "Weekly Commit Velocity" }
+                        span { class: "mute", "{pulse.active_days} active days" }
+                    }
+                    div { class: "gbox-body",
+                        if weekly_pts.len() < 2 {
+                            div { class: "empty", "No weekly velocity data yet." }
+                        } else {
+                            Sparkline {
+                                points: weekly_pts,
+                                width: 420,
+                                height: 72,
+                            }
+                        }
+                    }
+                }
+
+                div { class: "gbox",
+                    div { class: "gbox-head",
+                        strong { "Top Contributors" }
+                        span { class: "mute", "{pulse.authors.len()} author(s)" }
+                    }
+                    div { class: "gbox-body",
+                        if pulse.authors.is_empty() {
+                            div { class: "empty", "No contributors yet." }
+                        } else {
+                            div { class: "pulse-authors",
+                                for a in pulse.authors.iter().take(8) {
+                                    {
+                                        let pct = ((a.commits as f64) / (max_author as f64) * 100.0).clamp(4.0, 100.0);
+                                        rsx! {
+                                            div { class: "pulse-author-row",
+                                                div { class: "pulse-author-head",
+                                                    strong { "{a.name}" }
+                                                    span { class: "mute", "{a.commits} commits" }
+                                                }
+                                                div { class: "pulse-author-bar",
+                                                    div { class: "pulse-author-fill", style: "width:{pct:.1}%" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !pulse.punchcard.is_empty() {
+                div { class: "gbox",
+                    div { class: "gbox-head",
+                        strong { "Commit Punchcard (Day × Hour UTC)" }
+                        span { class: "mute", "Peak: {max_punch} commits" }
+                    }
+                    div { class: "gbox-body",
+                        svg {
+                            class: "punchcard-svg",
+                            view_box: "0 0 680 185",
+                            width: "100%",
+                            role: "img",
+                            for (di, dname) in day_names.iter().enumerate() {
+                                text {
+                                    x: "4",
+                                    y: "{24 + di * 22}",
+                                    fill: "var(--mute)",
+                                    font_size: "10.5",
+                                    "{dname}"
+                                }
+                            }
+                            for h in (0..24).step_by(3) {
+                                text {
+                                    x: "{48 + h * 26}",
+                                    y: "178",
+                                    fill: "var(--mute)",
+                                    font_size: "10",
+                                    text_anchor: "middle",
+                                    "{h:02}h"
+                                }
+                            }
+                            for cell in &pulse.punchcard {
+                                {
+                                    let cx = 48.0 + (cell.hour as f64) * 26.0;
+                                    let cy = 20.0 + (cell.day as f64) * 22.0;
+                                    let r = 2.0 + ((cell.count as f64) / (max_punch as f64)).sqrt() * 8.0;
+                                    let dn = day_names.get(cell.day as usize).copied().unwrap_or("");
+                                    rsx! {
+                                        circle {
+                                            cx: "{cx:.1}",
+                                            cy: "{cy:.1}",
+                                            r: "{r:.1}",
+                                            fill: "var(--accent)",
+                                            fill_opacity: "0.78",
+                                            title { "{dn} {cell.hour:02}:00 — {cell.count} commits" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 4: Nix Flake Inspector + Cast CI Matrix + Bank Pins Sidebar Cards
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn EcosystemSidebarCards(
+    repo: GitRepoSummary,
+    ecosystem: LoadState<RepoEcosystemView>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let _ = on_flash;
+    let Some(eco) = ecosystem.data() else {
+        return rsx! {};
+    };
+    let flake_ref = format!("git+https://veco.bresilla.com/{}", repo.full_name);
+    let nix_run_cmd = format!("nix run {flake_ref}");
+
+    rsx! {
+        if let Some(fl) = &eco.flake {
+            div { class: "side-section eco-card",
+                h3 {
+                    Icon { name: "package".to_owned(), size: 14 }
+                    " Nix Flake"
+                }
+                if !fl.description.is_empty() {
+                    p { class: "side-desc", "{fl.description}" }
+                }
+                div { class: "eco-cmd-row",
+                    code { "{nix_run_cmd}" }
+                    CopyButton {
+                        text: nix_run_cmd,
+                        title: "Copy nix run command".to_owned(),
+                    }
+                }
+                if !fl.inputs.is_empty() {
+                    div { class: "eco-inputs",
+                        for inp in fl.inputs.iter().take(8) {
+                            div { class: "eco-input-row",
+                                strong { "{inp.name}" }
+                                span { class: "mute", "{inp.source}" }
+                                if !inp.rev.is_empty() {
+                                    code { "{inp.rev}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !eco.cast_runs.is_empty() {
+            div { class: "side-section eco-card",
+                h3 {
+                    Icon { name: "activity".to_owned(), size: 14 }
+                    " Cast CI Builds"
+                }
+                div { class: "eco-list",
+                    for run in eco.cast_runs.iter().take(4) {
+                        {
+                            let tone = match run.status.as_str() {
+                                "succeeded" | "success" | "ok" => StatusTone::Ok,
+                                "failed" | "error" => StatusTone::Fail,
+                                "building" | "running" | "queued" => StatusTone::Warn,
+                                _ => StatusTone::None,
+                            };
+                            let short_c: String = run.commit.chars().take(7).collect();
+                            rsx! {
+                                a {
+                                    class: "eco-run-row",
+                                    href: "{run.url}",
+                                    target: "_blank",
+                                    rel: "noopener",
+                                    Badge { label: run.status.clone(), tone }
+                                    code { "{short_c}" }
+                                    if !run.ref_name.is_empty() {
+                                        span { class: "mute", "{run.ref_name}" }
+                                    }
+                                    span { class: "mute", style: "margin-left:auto", "{rel_time(&run.started_at)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !eco.bank_pins.is_empty() {
+            div { class: "side-section eco-card",
+                h3 {
+                    Icon { name: "database".to_owned(), size: 14 }
+                    " Bank Store Pins"
+                }
+                div { class: "eco-list",
+                    for pin in eco.bank_pins.iter().take(4) {
+                        div { class: "eco-pin-row",
+                            strong { "{pin.name}" }
+                            if !pin.system.is_empty() {
+                                Badge { label: pin.system.clone(), tone: StatusTone::None }
+                            }
+                            if !pin.store_path.is_empty() {
+                                CopyButton {
+                                    text: pin.store_path.clone(),
+                                    title: "Copy Nix store path".to_owned(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 4: Interactive Radicle P2P Topology SVG Graph
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn RadicleTopologySvg(
+    status: RadicleGlobalStatus,
+    published_repos: Vec<GitRepoSummary>,
+) -> Element {
+    let cx = 300.0;
+    let cy = 150.0;
+    let seeds = &status.seeds;
+    let repos_shown: Vec<&GitRepoSummary> = published_repos.iter().take(10).collect();
+
+    rsx! {
+        div { class: "gbox",
+            div { class: "gbox-head",
+                div { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "radicle".to_owned(), size: 15 }
+                    strong { "Radicle P2P Topology" }
+                    Badge {
+                        label: if status.node_online { "online".to_owned() } else { "offline".to_owned() },
+                        tone: if status.node_online { StatusTone::Ok } else { StatusTone::Warn },
+                    }
+                }
+                span { class: "mute",
+                    "{seeds.len()} seed(s) · {published_repos.len()} seeded repo(s)"
+                }
+            }
+            div { class: "gbox-body",
+                svg {
+                    class: "rad-topo-svg",
+                    view_box: "0 0 600 300",
+                    width: "100%",
+                    role: "img",
+                    // Seed nodes on left arc.
+                    for (i, seed) in seeds.iter().enumerate() {
+                        {
+                            let total = seeds.len().max(1) as f64;
+                            let angle = std::f64::consts::PI * (0.7 + 0.6 * ((i as f64 + 0.5) / total));
+                            let sx = cx + 195.0 * angle.cos();
+                            let sy = cy + 110.0 * angle.sin();
+                            let label: String = seed.chars().take(22).collect();
+                            rsx! {
+                                line {
+                                    x1: "{cx:.1}", y1: "{cy:.1}", x2: "{sx:.1}", y2: "{sy:.1}",
+                                    stroke: "var(--accent)", stroke_width: "1.6", stroke_dasharray: "4 3",
+                                }
+                                circle {
+                                    cx: "{sx:.1}", cy: "{sy:.1}", r: "16",
+                                    fill: "var(--panel)", stroke: "var(--accent)", stroke_width: "1.6",
+                                }
+                                text {
+                                    x: "{sx:.1}", y: "{sy + 28.0:.1}",
+                                    text_anchor: "middle", font_size: "10.5", fill: "var(--mute)",
+                                    "{label}"
+                                }
+                            }
+                        }
+                    }
+                    // Published repos on right arc.
+                    for (i, r) in repos_shown.iter().enumerate() {
+                        {
+                            let total = repos_shown.len().max(1) as f64;
+                            let angle = -0.75 + 1.5 * ((i as f64 + 0.5) / total);
+                            let rx = cx + 195.0 * angle.cos();
+                            let ry = cy + 115.0 * angle.sin();
+                            let rid_short = r.radicle_rid.as_deref().map(short_rid).unwrap_or_default();
+                            rsx! {
+                                line {
+                                    x1: "{cx:.1}", y1: "{cy:.1}", x2: "{rx:.1}", y2: "{ry:.1}",
+                                    stroke: "var(--line-strong)", stroke_width: "1.3",
+                                }
+                                circle {
+                                    cx: "{rx:.1}", cy: "{ry:.1}", r: "11",
+                                    fill: "var(--panel)", stroke: "var(--ok)", stroke_width: "1.6",
+                                    title { "{r.full_name} ({rid_short})" }
+                                }
+                                text {
+                                    x: "{rx + 16.0:.1}", y: "{ry + 4.0:.1}",
+                                    font_size: "11", fill: "var(--fg)",
+                                    "{r.name}"
+                                }
+                            }
+                        }
+                    }
+                    // Central local node.
+                    circle {
+                        cx: "{cx:.1}", cy: "{cy:.1}", r: "34",
+                        fill: "var(--raised)",
+                        stroke: if status.node_online { "var(--ok)" } else { "var(--warn)" },
+                        stroke_width: "2.5",
+                    }
+                    text {
+                        x: "{cx:.1}", y: "{cy - 2.0:.1}",
+                        text_anchor: "middle", font_size: "12", font_weight: "650", fill: "var(--fg)",
+                        "veco node"
+                    }
+                    if let Some(nid) = &status.nid {
+                        text {
+                            x: "{cx:.1}", y: "{cy + 13.0:.1}",
+                            text_anchor: "middle", font_size: "9.5", fill: "var(--mute)",
+                            "{short_rid(nid)}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

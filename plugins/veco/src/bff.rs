@@ -1,26 +1,33 @@
 //! Veco BFF plugin: Unix-socket/HTTP client matching upstream `veco` API, Markdown sanitization, and syntect highlighting.
 
 use crate::highlight::{highlight_code, html_escape};
+pub use crate::markdown::render_markdown_safe;
+use crate::markdown::{
+    MarkdownRenderCtx, normalize_relative_path, parse_include_directive, render_markdown_rich,
+    slice_included_lines,
+};
 use crate::protocol::{
     AccessTokenSummary, AclAuditEntry, AclAuditFilter, AclCheckDecision, AclCheckReq,
-    AclPolicyResponse, AclTraceStep, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine,
-    BookFlatEntry, BookItem, BranchInfo, BranchProtection, BranchProtectionReq, CiCheck,
-    CollaboratorReq, CommentIssueReq, CommitSignature, CompareResult, CreateBranchReq,
-    CreateFolderReq, CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq,
-    CreatePatReq, CreatePatchReq, CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq,
-    CreateTagReq, CreateTeamReq, CreateUserReq, CreatedPat, DeleteFileReq, DoctorReport,
+    AclPolicyResponse, AclTraceStep, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BankPinSummary,
+    BlameLine, BookFlatEntry, BookItem, BookSearchHit, BranchInfo, BranchProtection,
+    BranchProtectionReq, CastRunSummary, CiCheck, CollaboratorReq, CommentIssueReq,
+    CommitSignature, CompareResult, CreateBranchReq, CreateFolderReq, CreateIssueReq,
+    CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
+    CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq,
+    CreateUserReq, CreatedPat, DailyCount, DeleteFileReq, DoctorReport, FlakeInfo, FlakeInputInfo,
     ForkRepoReq, GitCommitItem, GitFolder, GitIssue, GitOrgSummary, GitPatch, GitRelease,
-    GitRepoSummary, GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem, IssueComment,
-    KnownHostEntry, MergePatchReq, MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq,
-    OrgMemberReq, OrgTeam, PatchFileDiff, PatchMergeability, PatchReview, PatchRevision,
-    ProbeMirrorReq, RadicleDelegateReq, RadicleGlobalStatus, RadicleRepoState, ReleaseAsset,
-    ReleaseLink, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter,
-    RepoCollaborator, RepoLabel, RepoMilestone, RepoSettingsView, RepoTreeView, RepoWebhook,
-    RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
-    SearchOptions, SetRadicleReq, SetStateReq, TagInfo, TeamMemberReq, ToggleBoolReq, TrashEntry,
-    TreeEntry, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq,
-    UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
-    compute_language_shares,
+    GitRepoSummary, GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem, GraphCommitItem,
+    GraphRef, IssueComment, KnownHostEntry, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq,
+    MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam,
+    PatchFileDiff, PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq,
+    RadicleDelegateReq, RadicleGlobalStatus, RadicleRepoState, ReleaseAsset, ReleaseLink,
+    RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
+    RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTreeView,
+    RepoWebhook, RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq,
+    SearchHit, SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq,
+    ToggleBoolReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
+    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq, UpdateRepoReq,
+    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage, compute_language_shares,
 };
 use axum::{
     Json, Router,
@@ -47,9 +54,8 @@ use halo_protocol::{
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -58,60 +64,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
-
-/// Renders Markdown to sanitized HTML with theme-aware `.hl-*` code block highlighting.
-pub fn render_markdown_safe(src: &str) -> String {
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TASKLISTS);
-    opts.insert(Options::ENABLE_HEADING_ATTRIBUTES);
-    let parser = Parser::new_ext(src, opts);
-
-    let mut events: Vec<Event<'_>> = Vec::new();
-    let mut in_code_block = false;
-    let mut code_lang = String::new();
-    let mut code_buf = String::new();
-
-    for ev in parser {
-        match ev {
-            Event::Start(Tag::CodeBlock(kind)) => {
-                in_code_block = true;
-                code_buf.clear();
-                code_lang = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or("").to_owned()
-                    }
-                    CodeBlockKind::Indented => String::new(),
-                };
-            }
-            Event::End(TagEnd::CodeBlock) if in_code_block => {
-                in_code_block = false;
-                let highlighted = highlight_code(&code_buf, &code_lang);
-                let block = format!(
-                    r#"<div class="md-code-wrap"><pre><code>{highlighted}</code></pre></div>"#
-                );
-                events.push(Event::Html(block.into()));
-            }
-            Event::Text(t) if in_code_block => {
-                code_buf.push_str(&t);
-            }
-            other => events.push(other),
-        }
-    }
-
-    let mut raw_html = String::with_capacity(src.len() + 64);
-    html::push_html(&mut raw_html, events.into_iter());
-    let mut cleaner = ammonia::Builder::default();
-    cleaner.add_allowed_classes(
-        "span",
-        &[
-            "hl-kw", "hl-str", "hl-com", "hl-num", "hl-ty", "hl-fn", "hl-attr", "hl-op", "hl-punct",
-        ],
-    );
-    cleaner.add_allowed_classes("div", &["md-code-wrap", "md-alert", "md-alert-title"]);
-    cleaner.clean(&raw_html).to_string()
-}
 
 /// Highlights source code into `.hl-*` spans based on filename extension.
 pub fn highlight_code_html(filename: &str, code: &str) -> String {
@@ -286,6 +238,17 @@ impl HaloBffPlugin for VecoPlugin {
                 "/bff/v1/veco/repo/{repo}/book/chapter",
                 get(veco_book_chapter),
             )
+            .route(
+                "/bff/v1/veco/repo/{repo}/book/search",
+                get(veco_book_search),
+            )
+            .route("/bff/v1/veco/repo/{repo}/graph", get(veco_graph))
+            .route("/bff/v1/veco/repo/{repo}/symbols", get(veco_symbols))
+            .route("/bff/v1/veco/repo/{repo}/treemap", get(veco_treemap))
+            .route("/bff/v1/veco/repo/{repo}/pulse", get(veco_pulse))
+            .route("/bff/v1/veco/repo/{repo}/ecosystem", get(veco_ecosystem))
+            .route("/bff/v1/veco/activity/heatmap", get(veco_activity_heatmap))
+            .route("/bff/v1/veco/markdown/preview", post(veco_markdown_preview))
             .route("/bff/v1/veco/repo/{repo}/compare", get(veco_compare))
             .route("/bff/v1/veco/repo/{repo}/diff", get(veco_diff))
             .route("/bff/v1/veco/repo/{repo}/ci/trigger", post(veco_trigger_ci))
@@ -987,6 +950,39 @@ async fn veco_book(
     ))
 }
 
+#[derive(Deserialize)]
+struct BookSearchQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    q: String,
+}
+
+#[derive(Deserialize)]
+struct GraphQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    revset: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PulseQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct HeatmapQuery {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
 async fn veco_book_chapter(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -999,6 +995,131 @@ async fn veco_book_chapter(
         state
             .backend
             .book_chapter(&id, &repo, q.git_ref.as_deref(), &q.slug)
+            .await?,
+    ))
+}
+
+async fn veco_book_search(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<BookSearchQuery>,
+) -> BffResult<Json<Vec<BookSearchHit>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .book_search(&id, &repo, q.git_ref.as_deref(), &q.q)
+            .await?,
+    ))
+}
+
+async fn veco_markdown_preview(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<MarkdownPreviewReq>,
+) -> BffResult<Json<MarkdownPreviewResp>> {
+    let id = state.host.identity(&headers);
+    Ok(Json(state.backend.markdown_preview(&id, &req).await?))
+}
+
+async fn veco_graph(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<GraphQuery>,
+) -> BffResult<Json<Vec<GraphCommitItem>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .graph(
+                &id,
+                &repo,
+                q.git_ref.as_deref(),
+                q.limit,
+                q.revset.as_deref(),
+            )
+            .await?,
+    ))
+}
+
+async fn veco_symbols(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Json<Vec<SymbolItem>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .symbols(&id, &repo, q.git_ref.as_deref(), &q.path)
+            .await?,
+    ))
+}
+
+async fn veco_treemap(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Json<TreemapResponse>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .treemap(&id, &repo, q.git_ref.as_deref())
+            .await?,
+    ))
+}
+
+async fn veco_pulse(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<PulseQuery>,
+) -> BffResult<Json<RepoPulse>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .pulse(&id, &repo, q.git_ref.as_deref(), q.days)
+            .await?,
+    ))
+}
+
+async fn veco_ecosystem(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> BffResult<Json<RepoEcosystemView>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .ecosystem(&id, &repo, q.git_ref.as_deref())
+            .await?,
+    ))
+}
+
+async fn veco_activity_heatmap(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<HeatmapQuery>,
+) -> BffResult<Json<Vec<DailyCount>>> {
+    let id = state.host.identity(&headers);
+    Ok(Json(
+        state
+            .backend
+            .activity_heatmap(&id, q.owner.as_deref(), q.days)
             .await?,
     ))
 }
@@ -3698,7 +3819,13 @@ impl VecoBackend {
                         .and_then(|v| v.as_str())?;
                     let low = readme.name.to_ascii_lowercase();
                     if low.ends_with(".md") || low.ends_with(".markdown") {
-                        Some(render_markdown_safe(text))
+                        let ctx = MarkdownRenderCtx {
+                            repo: Some(repo),
+                            git_ref: Some(r),
+                            current_dir: subpath,
+                            ..Default::default()
+                        };
+                        Some(render_markdown_rich(text, &ctx).html)
                     } else {
                         Some(format!("<pre>{}</pre>", html_escape(text)))
                     }
@@ -3775,8 +3902,15 @@ impl VecoBackend {
         let (markdown_html, highlighted_html) = if !is_binary && let Some(ref text) = raw_text {
             let low = file_path.to_ascii_lowercase();
             if low.ends_with(".md") || low.ends_with(".markdown") {
+                let cur_dir = file_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                let ctx = MarkdownRenderCtx {
+                    repo: Some(repo),
+                    git_ref: Some(r),
+                    current_dir: cur_dir,
+                    ..Default::default()
+                };
                 (
-                    Some(render_markdown_safe(text)),
+                    Some(render_markdown_rich(text, &ctx).html),
                     Some(highlight_code_html(file_path, text)),
                 )
             } else {
@@ -4003,6 +4137,57 @@ impl VecoBackend {
             .map(str::to_owned)
     }
 
+    async fn expand_book_includes(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: &str,
+        chapter_dir: &str,
+        src: &str,
+    ) -> String {
+        let mut include_targets: Vec<(usize, String, Option<usize>, Option<usize>)> = Vec::new();
+        let lines: Vec<&str> = src.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if include_targets.len() >= 12 {
+                break;
+            }
+            if let Some((rel, start, end)) = parse_include_directive(line) {
+                let resolved = normalize_relative_path(chapter_dir, &rel);
+                if !resolved.is_empty() {
+                    include_targets.push((idx, resolved, start, end));
+                }
+            }
+        }
+        if include_targets.is_empty() {
+            return src.to_owned();
+        }
+        let fetched: Vec<(usize, Option<String>)> = stream::iter(include_targets)
+            .map(|(idx, resolved, start, end)| async move {
+                let text = self
+                    .fetch_blob_text_raw(caller, repo, git_ref, &resolved)
+                    .await
+                    .map(|raw| slice_included_lines(&raw, start, end));
+                (idx, text)
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        let replacements: HashMap<usize, String> = fetched
+            .into_iter()
+            .filter_map(|(i, t)| t.map(|s| (i, s)))
+            .collect();
+        let mut out = String::with_capacity(src.len() + 256);
+        for (idx, line) in lines.iter().enumerate() {
+            if let Some(rep) = replacements.get(&idx) {
+                out.push_str(rep);
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     pub async fn book(
         &self,
         caller: &Identity,
@@ -4018,18 +4203,23 @@ impl VecoBackend {
         if let Some(cached) = self.cache.get_json::<Option<RepoBook>>(&cache_key).await {
             return Ok(cached);
         }
-        let candidates = [
-            ("book/book.toml", "book/src"),
-            ("docs/docs.toml", "docs"),
-            ("wiki/wiki.toml", "wiki"),
+        let manifest_candidates = [
+            ("book/book.toml", "book/src", "mdbook"),
+            ("book.toml", "src", "mdbook"),
+            ("docs/book.toml", "docs/src", "mdbook"),
+            ("docs/docs.toml", "docs", "docs"),
+            ("wiki/wiki.toml", "wiki", "wiki"),
         ];
-        let (m0, m1, m2) = tokio::join!(
-            self.fetch_blob_text_raw(caller, repo, r, candidates[0].0),
-            self.fetch_blob_text_raw(caller, repo, r, candidates[1].0),
-            self.fetch_blob_text_raw(caller, repo, r, candidates[2].0),
+        let (m0, m1, m2, m3, m4) = tokio::join!(
+            self.fetch_blob_text_raw(caller, repo, r, manifest_candidates[0].0),
+            self.fetch_blob_text_raw(caller, repo, r, manifest_candidates[1].0),
+            self.fetch_blob_text_raw(caller, repo, r, manifest_candidates[2].0),
+            self.fetch_blob_text_raw(caller, repo, r, manifest_candidates[3].0),
+            self.fetch_blob_text_raw(caller, repo, r, manifest_candidates[4].0),
         );
         let mut detected: Option<RepoBook> = None;
-        for ((manifest_path, default_src), manifest_opt) in candidates.into_iter().zip([m0, m1, m2])
+        for ((manifest_path, default_src, kind), manifest_opt) in
+            manifest_candidates.into_iter().zip([m0, m1, m2, m3, m4])
         {
             let Some(manifest_text) = manifest_opt else {
                 continue;
@@ -4037,32 +4227,93 @@ impl VecoBackend {
             let manifest_dir = manifest_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             let title = parse_simple_toml_string(&manifest_text, "title")
                 .unwrap_or_else(|| "Documentation".to_owned());
+            let description =
+                parse_simple_toml_string(&manifest_text, "description").unwrap_or_default();
+            let authors = parse_simple_toml_string_array(&manifest_text, "authors");
+            let language = parse_simple_toml_string(&manifest_text, "language")
+                .unwrap_or_else(|| "en".to_owned());
             let src_dir = parse_simple_toml_string(&manifest_text, "src")
                 .map(|s| join_posix(manifest_dir, &s))
                 .unwrap_or_else(|| default_src.to_owned());
             let summary_name = parse_simple_toml_string(&manifest_text, "summary")
                 .unwrap_or_else(|| "SUMMARY.md".to_owned());
-            let summary_path = join_posix(&src_dir, &summary_name);
-            let Some(summary_text) = self
-                .fetch_blob_text_raw(caller, repo, r, &summary_path)
+            let primary_summary = join_posix(&src_dir, &summary_name);
+            let fallback_summary = join_posix(manifest_dir, &summary_name);
+
+            let (resolved_src, summary_text) = if let Some(txt) = self
+                .fetch_blob_text_raw(caller, repo, r, &primary_summary)
                 .await
-            else {
+            {
+                (src_dir, txt)
+            } else if fallback_summary != primary_summary
+                && let Some(txt) = self
+                    .fetch_blob_text_raw(caller, repo, r, &fallback_summary)
+                    .await
+            {
+                (manifest_dir.to_owned(), txt)
+            } else {
                 continue;
             };
-            let items = parse_summary_md(&summary_text, &src_dir);
+
+            let items = parse_summary_md(&summary_text, &resolved_src);
             let mut flat = Vec::new();
             flatten_book_items(&items, 0, &mut flat);
             if !items.is_empty() && !flat.is_empty() {
                 detected = Some(RepoBook {
                     title,
+                    description,
+                    authors,
+                    language,
+                    source_kind: kind.to_owned(),
                     manifest_path: manifest_path.to_owned(),
-                    src_dir,
+                    src_dir: resolved_src,
                     items,
                     flat,
                 });
                 break;
             }
         }
+
+        if detected.is_none() {
+            let summary_fallbacks = [
+                ("book/src/SUMMARY.md", "book/src", "mdbook"),
+                ("book/SUMMARY.md", "book", "mdbook"),
+                ("docs/SUMMARY.md", "docs", "docs"),
+                ("wiki/SUMMARY.md", "wiki", "wiki"),
+            ];
+            let (s0, s1, s2, s3) = tokio::join!(
+                self.fetch_blob_text_raw(caller, repo, r, summary_fallbacks[0].0),
+                self.fetch_blob_text_raw(caller, repo, r, summary_fallbacks[1].0),
+                self.fetch_blob_text_raw(caller, repo, r, summary_fallbacks[2].0),
+                self.fetch_blob_text_raw(caller, repo, r, summary_fallbacks[3].0),
+            );
+            for ((sum_path, src_dir, kind), txt_opt) in
+                summary_fallbacks.into_iter().zip([s0, s1, s2, s3])
+            {
+                let Some(summary_text) = txt_opt else {
+                    continue;
+                };
+                let items = parse_summary_md(&summary_text, src_dir);
+                let mut flat = Vec::new();
+                flatten_book_items(&items, 0, &mut flat);
+                if !items.is_empty() && !flat.is_empty() {
+                    let repo_leaf = repo.rsplit('/').next().unwrap_or("Documentation");
+                    detected = Some(RepoBook {
+                        title: format!("{repo_leaf} Docs"),
+                        description: String::new(),
+                        authors: Vec::new(),
+                        language: "en".to_owned(),
+                        source_kind: kind.to_owned(),
+                        manifest_path: sum_path.to_owned(),
+                        src_dir: src_dir.to_owned(),
+                        items,
+                        flat,
+                    });
+                    break;
+                }
+            }
+        }
+
         self.cache.put_json(cache_key, &detected).await;
         Ok(detected)
     }
@@ -4074,6 +4325,12 @@ impl VecoBackend {
         git_ref: Option<&str>,
         slug: &str,
     ) -> BffResult<RepoBookChapter> {
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:bookch:{actor}:{repo}:{r}:{slug}");
+        if let Some(cached) = self.cache.get_json::<RepoBookChapter>(&cache_key).await {
+            return Ok(cached);
+        }
         let book = self
             .book(caller, repo, git_ref)
             .await?
@@ -4084,17 +4341,450 @@ impl VecoBackend {
             .find(|e| e.slug == slug)
             .or_else(|| book.flat.first())
             .ok_or_else(|| BffError::not_found("book chapter not found"))?;
-        let blob = self.blob(caller, repo, git_ref, &entry.path).await?;
-        let html = blob
-            .markdown_html
-            .or_else(|| blob.raw_text.map(|t| render_markdown_safe(&t)))
-            .unwrap_or_default();
-        Ok(RepoBookChapter {
+        let raw_text = self
+            .fetch_blob_text_raw(caller, repo, r, &entry.path)
+            .await
+            .ok_or_else(|| BffError::not_found("book chapter file not found"))?;
+        let chapter_dir = entry.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let expanded = self
+            .expand_book_includes(caller, repo, r, chapter_dir, &raw_text)
+            .await;
+        let book_paths: HashMap<String, String> = book
+            .flat
+            .iter()
+            .map(|e| (e.path.to_ascii_lowercase(), e.slug.clone()))
+            .collect();
+        let ctx = MarkdownRenderCtx {
+            repo: Some(repo),
+            git_ref: Some(r),
+            current_dir: chapter_dir,
+            book_paths: &book_paths,
+        };
+        let rendered = render_markdown_rich(&expanded, &ctx);
+        let breadcrumbs = find_book_breadcrumbs(&book.items, &entry.slug);
+        let ch = RepoBookChapter {
             slug: entry.slug.clone(),
             title: entry.title.clone(),
             path: entry.path.clone(),
-            html,
+            html: rendered.html,
+            headings: rendered.headings,
+            breadcrumbs,
+            reading_mins: rendered.reading_mins,
+            word_count: rendered.word_count,
+            raw_markdown: raw_text,
+        };
+        self.cache.put_json(cache_key, &ch).await;
+        Ok(ch)
+    }
+
+    pub async fn book_search(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        query: &str,
+    ) -> BffResult<Vec<BookSearchHit>> {
+        let q = query.trim();
+        if q.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let Some(book) = self.book(caller, repo, git_ref).await? else {
+            return Ok(Vec::new());
+        };
+        let q_low = q.to_ascii_lowercase();
+        let entries: Vec<BookFlatEntry> = book.flat.into_iter().take(60).collect();
+        let matches: Vec<Option<BookSearchHit>> = stream::iter(entries)
+            .map(|entry| {
+                let q_low = q_low.clone();
+                async move {
+                    let text = self
+                        .fetch_blob_text_raw(caller, repo, r, &entry.path)
+                        .await
+                        .unwrap_or_default();
+                    let title_hit = entry.title.to_ascii_lowercase().contains(&q_low);
+                    let mut best_heading: Option<String> = None;
+                    let mut current_heading: Option<String> = None;
+                    let mut snippet: Option<String> = None;
+                    for line in text.lines() {
+                        let t = line.trim();
+                        if t.starts_with('#') {
+                            let htxt = t.trim_start_matches('#').trim();
+                            let hid = crate::markdown::slugify_heading(htxt);
+                            current_heading = Some(hid.clone());
+                            if htxt.to_ascii_lowercase().contains(&q_low) && snippet.is_none() {
+                                best_heading = Some(hid);
+                                snippet = Some(htxt.chars().take(160).collect());
+                            }
+                        } else if snippet.is_none() && t.to_ascii_lowercase().contains(&q_low) {
+                            best_heading = current_heading.clone();
+                            snippet = Some(t.chars().take(180).collect());
+                        }
+                    }
+                    if title_hit || snippet.is_some() {
+                        let snip = snippet.unwrap_or_else(|| {
+                            text.lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                                .unwrap_or(&entry.path)
+                                .chars()
+                                .take(160)
+                                .collect()
+                        });
+                        Some(BookSearchHit {
+                            slug: entry.slug,
+                            title: entry.title,
+                            path: entry.path,
+                            snippet: snip,
+                            heading_id: best_heading,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            })
+            .buffer_unordered(16)
+            .collect()
+            .await;
+        Ok(matches.into_iter().flatten().take(25).collect())
+    }
+
+    pub async fn markdown_preview(
+        &self,
+        _caller: &Identity,
+        req: &MarkdownPreviewReq,
+    ) -> BffResult<MarkdownPreviewResp> {
+        let empty = HashMap::new();
+        let ctx = MarkdownRenderCtx {
+            repo: req.repo.as_deref(),
+            git_ref: req.git_ref.as_deref(),
+            current_dir: req.current_dir.as_deref().unwrap_or(""),
+            book_paths: &empty,
+        };
+        let rendered = render_markdown_rich(&req.content, &ctx);
+        Ok(MarkdownPreviewResp {
+            html: rendered.html,
+            headings: rendered.headings,
+            word_count: rendered.word_count,
+            reading_mins: rendered.reading_mins,
         })
+    }
+
+    pub async fn graph(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        limit: Option<usize>,
+        revset: Option<&str>,
+    ) -> BffResult<Vec<GraphCommitItem>> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let lim = limit.unwrap_or(100).clamp(1, 300);
+        let rs_clean = revset.map(str::trim).filter(|s| !s.is_empty());
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!(
+            "veco:graph:{actor}:{repo}:{}:{lim}:{}",
+            git_ref.unwrap_or(""),
+            rs_clean.unwrap_or("")
+        );
+        if let Some(cached) = self
+            .cache
+            .get_json::<Vec<GraphCommitItem>>(&cache_key)
+            .await
+        {
+            return Ok(cached);
+        }
+        let enc = encode_path_segments(repo);
+        let mut path = format!("/api/v1/veco/repo/{enc}/-/graph?limit={lim}");
+        if let Some(r) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&rev=");
+            path.push_str(&encode_segment(r));
+        }
+        if let Some(rs) = rs_clean {
+            path.push_str("&revset=");
+            path.push_str(&encode_segment(rs));
+        }
+        let out: Vec<GraphCommitItem> = match self.call_json("GET", &path, caller, None).await {
+            Ok(val) => arr_from(Some(val), "commits")
+                .into_iter()
+                .map(parse_graph_commit)
+                .collect(),
+            Err(_) => self
+                .commits_filtered(caller, repo, git_ref, None, None, Some(lim))
+                .await?
+                .into_iter()
+                .map(|c| GraphCommitItem {
+                    sha: c.sha,
+                    short_sha: c.short_sha,
+                    message: c.message,
+                    author: c.author,
+                    email: String::new(),
+                    date: c.date,
+                    parents: c.parents,
+                    refs: Vec::new(),
+                    change_id: c.change_id,
+                    change_id_prefix_len: c.change_id_prefix_len,
+                    is_empty: c.is_empty,
+                    has_conflict: c.has_conflict,
+                })
+                .collect(),
+        };
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
+    }
+
+    pub async fn symbols(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        file_path: &str,
+    ) -> BffResult<Vec<SymbolItem>> {
+        if !validate_namespace_path(repo) || file_path.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:sym:{actor}:{repo}:{r}:{file_path}");
+        if let Some(cached) = self.cache.get_json::<Vec<SymbolItem>>(&cache_key).await {
+            return Ok(cached);
+        }
+        let enc = encode_path_segments(repo);
+        let path = format!(
+            "/api/v1/veco/repo/{enc}/-/symbols?rev={}&path={}",
+            encode_segment(r),
+            encode_segment(file_path)
+        );
+        let Ok(val) = self.call_json("GET", &path, caller, None).await else {
+            return Ok(Vec::new());
+        };
+        let out: Vec<SymbolItem> = arr_from(Some(val), "symbols")
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
+        self.cache.put_json(cache_key, &out).await;
+        Ok(out)
+    }
+
+    pub async fn treemap(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<TreemapResponse> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:treemap:{actor}:{repo}:{r}");
+        if let Some(cached) = self.cache.get_json::<TreemapResponse>(&cache_key).await {
+            return Ok(cached);
+        }
+        let enc = encode_path_segments(repo);
+        let path = format!(
+            "/api/v1/veco/repo/{enc}/-/treemap?rev={}",
+            encode_segment(r)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let resp: TreemapResponse = serde_json::from_value(val).unwrap_or_default();
+        self.cache.put_json(cache_key, &resp).await;
+        Ok(resp)
+    }
+
+    pub async fn pulse(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+        days: Option<u32>,
+    ) -> BffResult<RepoPulse> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let d = days.unwrap_or(365).clamp(7, 365);
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:pulse:{actor}:{repo}:{r}:{d}");
+        if let Some(cached) = self.cache.get_json::<RepoPulse>(&cache_key).await {
+            return Ok(cached);
+        }
+        let enc = encode_path_segments(repo);
+        let path = format!(
+            "/api/v1/veco/repo/{enc}/-/pulse?rev={}&days={d}",
+            encode_segment(r)
+        );
+        let Ok(val) = self.call_json("GET", &path, caller, None).await else {
+            return Ok(RepoPulse::default());
+        };
+        let resp: RepoPulse = serde_json::from_value(val).unwrap_or_default();
+        self.cache.put_json(cache_key, &resp).await;
+        Ok(resp)
+    }
+
+    pub async fn activity_heatmap(
+        &self,
+        caller: &Identity,
+        owner: Option<&str>,
+        days: Option<u32>,
+    ) -> BffResult<Vec<DailyCount>> {
+        let d = days.unwrap_or(365).clamp(7, 365);
+        let ow = owner.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:heatmap:{actor}:{ow}:{d}");
+        if let Some(cached) = self.cache.get_json::<Vec<DailyCount>>(&cache_key).await {
+            return Ok(cached);
+        }
+        let mut path = format!("/api/v1/veco/activity/heatmap?days={d}");
+        if !ow.is_empty() {
+            path.push_str("&owner=");
+            path.push_str(&encode_segment(ow));
+        }
+        let Ok(val) = self.call_json("GET", &path, caller, None).await else {
+            return Ok(Vec::new());
+        };
+        let daily: Vec<DailyCount> = arr_from(Some(val), "daily")
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
+        self.cache.put_json(cache_key, &daily).await;
+        Ok(daily)
+    }
+
+    pub async fn ecosystem(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<RepoEcosystemView> {
+        if !validate_namespace_path(repo) {
+            return Err(BffError::bad_request("invalid repository path"));
+        }
+        let r = git_ref.unwrap_or("HEAD");
+        let actor = caller.user.as_deref().unwrap_or("anon");
+        let cache_key = format!("veco:eco:{actor}:{repo}:{r}");
+        if let Some(cached) = self.cache.get_json::<RepoEcosystemView>(&cache_key).await {
+            return Ok(cached);
+        }
+        let (fnix_opt, flock_opt, cast_runs, bank_pins) = tokio::join!(
+            self.fetch_blob_text_raw(caller, repo, r, "flake.nix"),
+            self.fetch_blob_text_raw(caller, repo, r, "flake.lock"),
+            self.fetch_cast_runs_for_repo(repo),
+            self.fetch_bank_pins_for_repo(repo),
+        );
+        let flake = if fnix_opt.is_some() || flock_opt.is_some() {
+            Some(parse_flake_info(fnix_opt.as_deref(), flock_opt.as_deref()))
+        } else {
+            None
+        };
+        let view = RepoEcosystemView {
+            flake,
+            cast_runs,
+            bank_pins,
+        };
+        self.cache.put_json(cache_key, &view).await;
+        Ok(view)
+    }
+
+    async fn fetch_cast_runs_for_repo(&self, repo: &str) -> Vec<CastRunSummary> {
+        let base =
+            env_str("VECO_CAST_URL").unwrap_or_else(|| "https://cast.bresilla.com".to_owned());
+        let base = base.trim_end_matches('/');
+        let cache_key = "veco:ext:cast_overview";
+        let raw_val = if let Some(v) = self.cache.get_json::<serde_json::Value>(cache_key).await {
+            v
+        } else {
+            let url = format!("{base}/bff/v1/cast/overview");
+            let Ok(resp) = self
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            else {
+                return Vec::new();
+            };
+            let Ok(v) = resp.json::<serde_json::Value>().await else {
+                return Vec::new();
+            };
+            self.cache.put_json(cache_key, &v).await;
+            v
+        };
+        let repo_leaf = repo.rsplit('/').next().unwrap_or(repo);
+        arr_from(Some(raw_val), "runs")
+            .into_iter()
+            .filter(|run| {
+                let rr = s(run, "repo");
+                rr.eq_ignore_ascii_case(repo)
+                    || rr
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|leaf| leaf.eq_ignore_ascii_case(repo_leaf))
+            })
+            .take(6)
+            .map(|run| {
+                let id = s(&run, "id");
+                CastRunSummary {
+                    url: format!("{base}/#run={id}"),
+                    id,
+                    status: s(&run, "status"),
+                    commit: s(&run, "commit"),
+                    ref_name: s(&run, "ref_name"),
+                    started_at: s(&run, "started_at"),
+                    duration_secs: run
+                        .get("duration_secs")
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(0),
+                }
+            })
+            .collect()
+    }
+
+    async fn fetch_bank_pins_for_repo(&self, repo: &str) -> Vec<BankPinSummary> {
+        let base =
+            env_str("VECO_BANK_URL").unwrap_or_else(|| "https://bank.bresilla.com".to_owned());
+        let base = base.trim_end_matches('/');
+        let cache_key = "veco:ext:bank_overview";
+        let raw_val = if let Some(v) = self.cache.get_json::<serde_json::Value>(cache_key).await {
+            v
+        } else {
+            let url = format!("{base}/bff/v1/bank/overview");
+            let Ok(resp) = self
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            else {
+                return Vec::new();
+            };
+            let Ok(v) = resp.json::<serde_json::Value>().await else {
+                return Vec::new();
+            };
+            self.cache.put_json(cache_key, &v).await;
+            v
+        };
+        let repo_leaf = repo.rsplit('/').next().unwrap_or(repo).to_ascii_lowercase();
+        let prefix = format!("{repo_leaf}-");
+        arr_from(Some(raw_val), "pins")
+            .into_iter()
+            .filter(|pin| {
+                let name = s(pin, "name").to_ascii_lowercase();
+                name == repo_leaf || name.starts_with(&prefix)
+            })
+            .take(8)
+            .map(|pin| BankPinSummary {
+                name: s(&pin, "name"),
+                cache: s(&pin, "cache"),
+                system: s(&pin, "system"),
+                store_path: {
+                    let sp = s(&pin, "store_path");
+                    if sp.is_empty() { s(&pin, "path") } else { sp }
+                },
+            })
+            .collect()
     }
 
     pub async fn badge_svg(&self, caller: &Identity, repo: &str, kind: &str) -> BffResult<Bytes> {
@@ -4776,6 +5466,21 @@ impl VecoBackend {
                         .unwrap_or_default(),
                     created_at: ts_field(&p, &["created_at", "timestamp"]),
                     updated_at: ts_field(&p, &["updated_at", "created_at", "timestamp"]),
+                    change_id: p
+                        .get("change_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_owned),
+                    stack_id: p
+                        .get("stack_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_owned),
+                    stack_parent_change_id: p
+                        .get("stack_parent_change_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_owned),
                 }
             })
             .collect();
@@ -5286,10 +5991,14 @@ impl VecoBackend {
                     t
                 }
             };
+            let rendered = render_markdown_rich(&content, &MarkdownRenderCtx::default());
             pages.push(WikiPage {
                 slug,
                 title,
-                html: Some(render_markdown_safe(&content)),
+                html: Some(rendered.html),
+                headings: rendered.headings,
+                reading_mins: rendered.reading_mins,
+                word_count: rendered.word_count,
                 content,
                 updated_by: s(&w, "updated_by"),
                 updated_at: s(&w, "updated_at"),
@@ -7341,6 +8050,216 @@ fn parse_commit(v: serde_json::Value) -> GitCommitItem {
         deletions: v.get("deletions").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         files: Vec::new(),
         diff: v.get("diff").and_then(|x| x.as_str()).map(str::to_owned),
+        parents: s_arr(v.get("parents")),
+        change_id: v
+            .get("change_id")
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
+        change_id_prefix_len: v
+            .get("change_id_prefix_len")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize),
+        is_empty: v.get("is_empty").and_then(|b| b.as_bool()).unwrap_or(false),
+        has_conflict: v
+            .get("has_conflict")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+    }
+}
+
+fn parse_graph_commit(v: serde_json::Value) -> GraphCommitItem {
+    let sha = {
+        let a = s(&v, "sha");
+        if a.is_empty() { s(&v, "oid") } else { a }
+    };
+    let short_sha = {
+        let ss = s(&v, "short_sha");
+        if ss.is_empty() {
+            sha.chars().take(10).collect()
+        } else {
+            ss
+        }
+    };
+    let subject = {
+        let m = s(&v, "subject");
+        if !m.is_empty() {
+            m
+        } else {
+            s(&v, "message").lines().next().unwrap_or("").to_owned()
+        }
+    };
+    let refs: Vec<GraphRef> = v
+        .get("refs")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|r| GraphRef {
+                    name: s(r, "name"),
+                    kind: s(r, "kind"),
+                })
+                .filter(|r| !r.name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    GraphCommitItem {
+        sha,
+        short_sha,
+        message: subject,
+        author: {
+            let a = s(&v, "author");
+            if a.is_empty() {
+                s(&v, "author_name")
+            } else {
+                a
+            }
+        },
+        email: s(&v, "email"),
+        date: ts_field(&v, &["date", "authored_at", "timestamp"]),
+        parents: s_arr(v.get("parents")),
+        refs,
+        change_id: v
+            .get("change_id")
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
+        change_id_prefix_len: v
+            .get("change_id_prefix_len")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize),
+        is_empty: v.get("is_empty").and_then(|b| b.as_bool()).unwrap_or(false),
+        has_conflict: v
+            .get("has_conflict")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+    }
+}
+
+fn parse_simple_toml_string_array(toml_src: &str, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in toml_src.lines() {
+        let trimmed = line.trim();
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() != key {
+            continue;
+        }
+        let body = rhs.trim().trim_start_matches('[').trim_end_matches(']');
+        for item in body.split(',') {
+            let clean = item.trim().trim_matches('"').trim_matches('\'').trim();
+            if !clean.is_empty() {
+                out.push(clean.to_owned());
+            }
+        }
+        break;
+    }
+    out
+}
+
+fn find_book_breadcrumbs(items: &[BookItem], target_slug: &str) -> Vec<String> {
+    fn walk(items: &[BookItem], target: &str, acc: &mut Vec<String>) -> bool {
+        for item in items {
+            if item.slug == target && !target.is_empty() {
+                acc.push(item.title.clone());
+                return true;
+            }
+            if !item.children.is_empty() {
+                acc.push(item.title.clone());
+                if walk(&item.children, target, acc) {
+                    return true;
+                }
+                acc.pop();
+            }
+        }
+        false
+    }
+    let mut out = Vec::new();
+    walk(items, target_slug, &mut out);
+    out
+}
+
+fn parse_flake_info(flake_nix: Option<&str>, flake_lock: Option<&str>) -> FlakeInfo {
+    let mut description = String::new();
+    if let Some(nix_src) = flake_nix {
+        for line in nix_src.lines().take(25) {
+            let t = line.trim();
+            let candidate = t.strip_prefix('{').map(str::trim).unwrap_or(t);
+            if let Some(rest) = candidate.strip_prefix("description")
+                && let Some((_, val)) = rest.split_once('=')
+                && let Some(after_q) = val.trim_start().strip_prefix('"')
+                && let Some((clean, _)) = after_q.split_once('"')
+                && !clean.is_empty()
+            {
+                description = clean.to_owned();
+                break;
+            }
+        }
+    }
+    let mut inputs: Vec<FlakeInputInfo> = Vec::new();
+    if let Some(lock_src) = flake_lock
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(lock_src)
+        && let Some(nodes) = val.get("nodes").and_then(|n| n.as_object())
+    {
+        let root_inputs = nodes
+            .get("root")
+            .and_then(|r| r.get("inputs"))
+            .and_then(|i| i.as_object());
+        if let Some(ri) = root_inputs {
+            for (input_name, node_ref) in ri {
+                let Some(node_key) = node_ref.as_str() else {
+                    continue;
+                };
+                let Some(node) = nodes.get(node_key) else {
+                    continue;
+                };
+                let locked = node.get("locked");
+                let kind = locked
+                    .and_then(|l| l.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("flake")
+                    .to_owned();
+                let source = if let Some(l) = locked {
+                    if let (Some(o), Some(r)) = (
+                        l.get("owner").and_then(|v| v.as_str()),
+                        l.get("repo").and_then(|v| v.as_str()),
+                    ) {
+                        format!("{o}/{r}")
+                    } else if let Some(u) = l.get("url").and_then(|v| v.as_str()) {
+                        u.to_owned()
+                    } else {
+                        node_key.to_owned()
+                    }
+                } else {
+                    node_key.to_owned()
+                };
+                let rev = locked
+                    .and_then(|l| l.get("rev"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(10)
+                    .collect();
+                let last_modified = locked
+                    .and_then(|l| l.get("lastModified"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                inputs.push(FlakeInputInfo {
+                    name: input_name.clone(),
+                    kind,
+                    source,
+                    rev,
+                    last_modified,
+                });
+            }
+        }
+    }
+    inputs.sort_by(|a, b| a.name.cmp(&b.name));
+    FlakeInfo {
+        has_flake_nix: flake_nix.is_some(),
+        has_flake_lock: flake_lock.is_some(),
+        description,
+        inputs,
     }
 }
 
@@ -7729,10 +8648,15 @@ fn parse_summary_md(summary: &str, src_dir: &str) -> Vec<BookItem> {
             }
         }
         let rest = &raw_line[rest_idx..];
-        let Some(after_bullet) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) else {
-            continue;
-        };
-        let after_bullet = after_bullet.trim_start();
+        let after_bullet =
+            if let Some(b) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
+                b.trim_start()
+            } else if indent == 0 && rest.starts_with('[') && rest.contains("](") {
+                // Unbulleted mdBook prefix/suffix chapter (e.g. `[Introduction](introduction.md)`).
+                rest
+            } else {
+                continue;
+            };
         let Some(after_lb) = after_bullet.strip_prefix('[') else {
             continue;
         };
@@ -8203,5 +9127,48 @@ mod tests {
         assert_eq!(dec.requirements, vec!["signed_commits", "ci_pass"]);
         assert_eq!(dec.trace.len(), 2);
         assert_eq!(dec.trace[1].outcome, "deny");
+    }
+
+    #[test]
+    fn parses_unbulleted_prefix_summary_and_flake_metadata() {
+        let md = r#"
+# Summary
+
+[Introduction](introduction.md)
+
+# Architecture
+
+- [Storage](arch/storage.md)
+  - [Blocks](arch/blocks.md)
+"#;
+        let items = parse_summary_md(md, "docs");
+        let mut flat = Vec::new();
+        flatten_book_items(&items, 0, &mut flat);
+        assert_eq!(flat.len(), 3);
+        assert_eq!(flat[0].slug, "introduction");
+        assert_eq!(flat[0].path, "docs/introduction.md");
+        assert_eq!(flat[1].slug, "arch/storage");
+        assert_eq!(flat[2].slug, "arch/blocks");
+        assert_eq!(flat[2].depth, 1);
+
+        let flake_nix = r#"{ description = "Artifact store"; inputs = {}; }"#;
+        let flake_lock = r#"{
+            "nodes": {
+                "root": { "inputs": { "nixpkgs": "nixpkgs" } },
+                "nixpkgs": {
+                    "locked": {
+                        "type": "github",
+                        "owner": "NixOS",
+                        "repo": "nixpkgs",
+                        "rev": "abcdef1234567890"
+                    }
+                }
+            }
+        }"#;
+        let info = parse_flake_info(Some(flake_nix), Some(flake_lock));
+        assert_eq!(info.description, "Artifact store");
+        assert_eq!(info.inputs.len(), 1);
+        assert_eq!(info.inputs[0].name, "nixpkgs");
+        assert_eq!(info.inputs[0].rev, "abcdef1234");
     }
 }

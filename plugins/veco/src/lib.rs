@@ -6,6 +6,10 @@ pub mod state;
 
 #[cfg(feature = "bff")]
 pub mod bff;
+#[cfg(feature = "bff")]
+pub mod markdown;
+#[cfg(feature = "bff")]
+pub mod mermaid;
 
 #[cfg(feature = "web")]
 pub mod web;

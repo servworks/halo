@@ -165,6 +165,7 @@ pub fn InfoView(
     let mut paused = use_signal(|| false);
     let mut countdown = use_signal(|| POLL_INTERVAL_SECS);
     let mut refreshing = use_signal(|| false);
+    let mut refresh_tick = use_signal(|| 0u64);
 
     let (section_key, deep_subtab) = parse_route_tab(&active_tab);
     let section = section_key.to_owned();
@@ -249,27 +250,48 @@ pub fn InfoView(
                 }
             });
 
-            let key_client = t_init.clone();
             halo_plugin::kit::bind_window_keydown(move |key| {
-                if key == "r" && !refreshing() {
-                    let c = key_client.clone();
-                    spawn(async move {
-                        refreshing.set(true);
-                        countdown.set(POLL_INTERVAL_SECS);
-                        let mut st = store.read().clone();
-                        st.refresh(&c).await;
-                        st.refresh_probes(&c).await;
-                        if let Some(snap) = st.snapshot.data() {
-                            push_dynamic_palette(snap);
-                        }
-                        store.set(st);
-                        refreshing.set(false);
-                    });
+                if key != "r" {
+                    return false;
+                }
+                let busy = match refreshing.try_peek() {
+                    Ok(v) => *v,
+                    Err(_) => return false,
+                };
+                if busy {
+                    return false;
+                }
+                let next = refresh_tick.try_peek().ok().map(|v| *v + 1);
+                if let Some(next) = next {
+                    refresh_tick.set(next);
                     return true;
                 }
                 false
             });
         }
+    });
+
+    let t_key = transport.clone();
+    use_effect(move || {
+        if refresh_tick() == 0 {
+            return;
+        }
+        if *refreshing.peek() {
+            return;
+        }
+        refreshing.set(true);
+        countdown.set(POLL_INTERVAL_SECS);
+        let c = t_key.clone();
+        spawn(async move {
+            let mut st = store.read().clone();
+            st.refresh(&c).await;
+            st.refresh_probes(&c).await;
+            if let Some(snap) = st.snapshot.data() {
+                push_dynamic_palette(snap);
+            }
+            store.set(st);
+            refreshing.set(false);
+        });
     });
 
     let current = store.read().clone();

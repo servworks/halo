@@ -729,7 +729,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
     assert_eq!(patch_body["attrs"]["displayname"][0], "Alice");
 
     let md_html = render_markdown_safe("# Hello\n\n<script>alert(1)</script>\n\nSafe **text**");
-    assert!(md_html.contains("<h1>Hello</h1>"));
+    assert!(md_html.contains("<h1 id=\"hello\">Hello"));
     assert!(md_html.contains("<strong>text</strong>"));
     assert!(!md_html.contains("<script>"));
     let code_html = highlight_code_html("main.rs", "fn main() { println!(\"hi\"); }\n");

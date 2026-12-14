@@ -7,7 +7,7 @@ use crate::protocol::{
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
     VecoPage, file_icon, fmt_when, folder_subpath_of, mirror_badge, rel_time, root_owner_of,
-    short_did, short_rid,
+    short_did, short_rid, visuals,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
@@ -924,6 +924,7 @@ pub fn ProfilePage(
     let mut active_folder = use_signal(String::new);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
+    let mut hm_loaded_for = use_signal(String::new);
 
     use_effect(move || {
         let next = initial_sub();
@@ -931,6 +932,25 @@ pub fn ProfilePage(
             tab.set(next);
         }
     });
+
+    {
+        let uname_hm = username.clone();
+        let tr_hm = transport.clone();
+        let mut st_hm = store;
+        use_effect(move || {
+            if hm_loaded_for.peek().as_str() == uname_hm.as_str() {
+                return;
+            }
+            hm_loaded_for.set(uname_hm.clone());
+            let client = tr_hm.clone();
+            let owner = uname_hm.clone();
+            spawn(async move {
+                let mut st = st_hm.read().clone();
+                st.load_global_heatmap(&client, Some(&owner)).await;
+                st_hm.set(st);
+            });
+        });
+    }
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -1163,6 +1183,15 @@ pub fn ProfilePage(
                         }
                     }
                 } else if tab() == "activity" {
+                    if let Some(daily) = current.global_heatmap.data() {
+                        visuals::ContributionHeatmapCard {
+                            title: format!("{}'s contributions (last 52 weeks)", user.username),
+                            daily: daily.clone(),
+                            total_commits: None,
+                            current_streak: None,
+                            longest_streak: None,
+                        }
+                    }
                     div { class: "gbox",
                         div { class: "gbox-head",
                             span { class: "inline-actions",
@@ -2620,7 +2649,12 @@ pub fn RadicleHubPage(
             div { class: "kpi", span { class: "label", "Node ID" } span { class: "val", "{rs.nid.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
         }
 
-        div { class: "gbox",
+        visuals::RadicleTopologySvg {
+            status: rs.clone(),
+            published_repos: published.iter().map(|r| (*r).clone()).collect(),
+        }
+
+        div { class: "gbox", style: "margin-top:var(--s4)",
             div { class: "gbox-head",
                 span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Published Repositories" } }
             }

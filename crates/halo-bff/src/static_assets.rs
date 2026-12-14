@@ -315,6 +315,40 @@ const INIT_JS: &str = r#"(function(){
       if(!pops[i].contains(e.target))pops[i].removeAttribute("open");
       else if(e.target.closest("button.item, a.item"))pops[i].removeAttribute("open");
     }
+    var t=e.target;
+    if(t&&!t.closest)t=t.parentElement;
+    if(!t||!t.closest)return;
+    var copyBtn=t.closest(".md-code-copy");
+    if(copyBtn){
+      var wrap=copyBtn.closest(".md-code-wrap");
+      var code=wrap&&wrap.querySelector("pre code");
+      if(code&&navigator.clipboard&&navigator.clipboard.writeText){
+        if(!copyBtn._prevNodes)copyBtn._prevNodes=Array.prototype.slice.call(copyBtn.childNodes);
+        navigator.clipboard.writeText(code.textContent||"").then(function(){
+          copyBtn.classList.add("copied");
+          copyBtn.textContent="Copied";
+          clearTimeout(copyBtn._copyTimer);
+          copyBtn._copyTimer=setTimeout(function(){
+            copyBtn.classList.remove("copied");
+            copyBtn.textContent="";
+            for(var j=0;j<copyBtn._prevNodes.length;j++)copyBtn.appendChild(copyBtn._prevNodes[j]);
+          },1500);
+        },function(){});
+      }
+      return;
+    }
+    var anchor=t.closest("a.md-anchor[href^='#'], .repo-book-toc a[href^='#'], .prose a[href^='#']");
+    if(anchor){
+      var rawHash=anchor.getAttribute("href")||"";
+      var id=rawHash.slice(1);
+      try{id=decodeURIComponent(id);}catch(_){}
+      var el=id&&document.getElementById(id);
+      if(el){
+        e.preventDefault();
+        el.scrollIntoView({behavior:"smooth",block:"start"});
+        if(history.replaceState)try{history.replaceState(null,"",rawHash);}catch(_){}
+      }
+    }
   });
   document.addEventListener("keydown",function(e){
     if(e.key==="Escape"){

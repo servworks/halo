@@ -415,14 +415,16 @@ pub fn open_log_stream(
                 && let Ok(parsed) = serde_json::from_str::<LogStreamEvent>(&text)
             {
                 let is_done = matches!(parsed, LogStreamEvent::Done | LogStreamEvent::Error { .. });
-                store.write().apply_log_event(parsed);
+                if let Ok(mut w) = store.try_write() {
+                    w.apply_log_event(parsed);
+                    if is_done {
+                        w.log_streaming = false;
+                    }
+                }
                 if let Some(doc) = web_sys::window().and_then(|w| w.document())
                     && let Some(el) = doc.get_element_by_id("build-log")
                 {
                     el.set_scroll_top(el.scroll_height());
-                }
-                if is_done {
-                    store.write().log_streaming = false;
                 }
             }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
@@ -543,6 +545,7 @@ pub fn CastView(
     let mut queues_loaded = use_signal(|| false);
     let mut admin_loaded = use_signal(|| false);
     let live_enabled = use_signal(|| true);
+    let mut feed_tick = use_signal(|| 0u64);
     let mut route = use_signal(|| RepoRoute::Home);
     let mut local_tab_override = use_signal(|| Option::<String>::None);
     let mut last_nav_seq = use_signal(|| nav_seq);
@@ -675,7 +678,6 @@ pub fn CastView(
     });
 
     // Live `/api/v1/feed` SSE auto-refresh bridge.
-    let t_feed = transport.clone();
     let feed_slot = feed_stream.clone();
     use_effect(move || {
         if !live_enabled() {
@@ -686,7 +688,6 @@ pub fn CastView(
             return;
         }
         if let Ok(es) = web_sys::EventSource::new("/bff/v1/cast/feed/stream") {
-            let client = t_feed.clone();
             let on_feed = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
                 let should_refresh = ev
                     .data()
@@ -696,27 +697,10 @@ pub fn CastView(
                 if !should_refresh {
                     return;
                 }
-                let c = client.clone();
-                let cur_route = route();
-                spawn(async move {
-                    let mut st = store.read().clone();
-                    st.refresh(&c).await;
-                    match cur_route {
-                        RepoRoute::Build { ref run_id, .. } => {
-                            st.load_run(&c, run_id.clone()).await;
-                        }
-                        RepoRoute::Repo {
-                            ref owner,
-                            ref name,
-                            ..
-                        } => {
-                            let full = format!("{owner}/{name}");
-                            st.load_repo_runs(&c, &full, None).await;
-                        }
-                        _ => {}
-                    }
-                    store.set(st);
-                });
+                let next = feed_tick.try_peek().ok().map(|v| *v + 1);
+                if let Some(next) = next {
+                    feed_tick.set(next);
+                }
             }) as Box<dyn FnMut(web_sys::MessageEvent)>);
             let _ = es.add_event_listener_with_callback("feed", on_feed.as_ref().unchecked_ref());
             *feed_slot.0.borrow_mut() = Some(ActiveFeedStream {
@@ -724,6 +708,34 @@ pub fn CastView(
                 _on_feed: on_feed,
             });
         }
+    });
+
+    let t_feed = transport.clone();
+    use_effect(move || {
+        if feed_tick() == 0 {
+            return;
+        }
+        let c = t_feed.clone();
+        let cur_route = route.peek().clone();
+        spawn(async move {
+            let mut st = store.read().clone();
+            st.refresh(&c).await;
+            match cur_route {
+                RepoRoute::Build { ref run_id, .. } => {
+                    st.load_run(&c, run_id.clone()).await;
+                }
+                RepoRoute::Repo {
+                    ref owner,
+                    ref name,
+                    ..
+                } => {
+                    let full = format!("{owner}/{name}");
+                    st.load_repo_runs(&c, &full, None).await;
+                }
+                _ => {}
+            }
+            store.set(st);
+        });
     });
 
     let t_q = transport.clone();

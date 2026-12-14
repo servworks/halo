@@ -2,19 +2,21 @@
 
 use crate::protocol::{
     AclAuditEntry, AclAuditFilter, AclCheckDecision, AclCheckReq, AclPolicyResponse,
-    AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine, BranchInfo, BranchProtectionReq,
-    CollaboratorReq, CommentIssueReq, CompareResult, CreateBranchReq, CreateFolderReq,
-    CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
-    CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq,
-    CreateUserReq, CreatedPat, DeleteFileReq, DoctorReport, ForkRepoReq, GitCommitItem, GitIssue,
-    GitPatch, GitRelease, GitRepoSummary, MergePatchReq, MirrorLink, MirrorNamespaceReq,
-    MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability, ProbeMirrorReq,
-    RadicleDelegateReq, RadicleRepoState, RenameFolderReq, ReplayWebhookReq, RepoBlobView,
-    RepoBook, RepoBookChapter, RepoSettingsView, RepoTab, RepoTreeView, RestoreTrashReq,
-    ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions,
-    SetRadicleReq, SetStateReq, TagInfo, TeamMemberReq, ToggleBoolReq, TriggerCiReq,
-    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq,
-    UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
+    AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine, BookSearchHit, BranchInfo,
+    BranchProtectionReq, CollaboratorReq, CommentIssueReq, CompareResult, CreateBranchReq,
+    CreateFolderReq, CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq,
+    CreatePatReq, CreatePatchReq, CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq,
+    CreateTagReq, CreateTeamReq, CreateUserReq, CreatedPat, DailyCount, DeleteFileReq,
+    DoctorReport, ForkRepoReq, GitCommitItem, GitIssue, GitPatch, GitRelease, GitRepoSummary,
+    GraphCommitItem, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
+    MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability,
+    ProbeMirrorReq, RadicleDelegateReq, RadicleRepoState, RenameFolderReq, ReplayWebhookReq,
+    RepoBlobView, RepoBook, RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView,
+    RepoTab, RepoTreeView, RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq,
+    SaveWikiReq, SearchHit, SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo,
+    TeamMemberReq, ToggleBoolReq, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
+    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq, UpdateRepoReq,
+    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -54,8 +56,15 @@ pub struct VecoStore {
     pub root_entries: Vec<crate::protocol::TreeEntry>,
     pub all_files: Vec<String>,
     pub blob: Option<RepoBlobView>,
+    pub blob_symbols: Vec<SymbolItem>,
     pub pending_line: Option<usize>,
     pub commits: LoadState<Vec<GitCommitItem>>,
+    pub graph: LoadState<Vec<GraphCommitItem>>,
+    pub graph_revset: String,
+    pub treemap: LoadState<TreemapResponse>,
+    pub pulse: LoadState<RepoPulse>,
+    pub ecosystem: LoadState<RepoEcosystemView>,
+    pub global_heatmap: LoadState<Vec<DailyCount>>,
     pub commits_path_filter: Option<String>,
     pub commits_has_more: bool,
     pub active_commit: Option<GitCommitItem>,
@@ -76,6 +85,7 @@ pub struct VecoStore {
     pub wiki: LoadState<Vec<WikiPage>>,
     pub book: Option<RepoBook>,
     pub book_chapter: Option<RepoBookChapter>,
+    pub book_search_hits: Vec<BookSearchHit>,
     pub mirrors: LoadState<Vec<MirrorLink>>,
     pub last_probe: Option<MirrorProbeResult>,
     pub radicle: LoadState<RadicleRepoState>,
@@ -143,8 +153,14 @@ impl VecoStore {
             self.commits_has_more = false;
             self.root_entries.clear();
             self.all_files.clear();
+            self.blob_symbols.clear();
             self.tree = LoadState::Loading;
             self.commits = LoadState::Idle;
+            self.graph = LoadState::Idle;
+            self.graph_revset.clear();
+            self.treemap = LoadState::Idle;
+            self.pulse = LoadState::Idle;
+            self.ecosystem = LoadState::Idle;
             self.branches_info = LoadState::Idle;
             self.tags_info = LoadState::Idle;
             self.compare = LoadState::Idle;
@@ -159,6 +175,7 @@ impl VecoStore {
             self.wiki = LoadState::Idle;
             self.book = None;
             self.book_chapter = None;
+            self.book_search_hits.clear();
             self.mirrors = LoadState::Idle;
             self.radicle = LoadState::Idle;
             self.settings = LoadState::Idle;
@@ -311,15 +328,19 @@ impl VecoStore {
                     self.tree = LoadState::Loading;
                 }
                 let mut c_url = format!("/bff/v1/veco/repo/{encoded}/commits");
+                let mut e_url = format!("/bff/v1/veco/repo/{encoded}/ecosystem");
                 if let Some(r) = &git_ref {
                     c_url.push_str("?ref=");
                     c_url.push_str(&encode_segment(r));
+                    e_url.push_str("?ref=");
+                    e_url.push_str(&encode_segment(r));
                 }
                 let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
-                let (tree_res, commits_res, rels_res) = futures_util::future::join3(
+                let (tree_res, commits_res, rels_res, eco_res) = futures_util::future::join4(
                     self.fetch_tree(api, &repo, git_ref.as_deref(), ""),
                     api.get_json::<Vec<GitCommitItem>>(&c_url),
                     api.get_json::<Vec<GitRelease>>(&r_url),
+                    api.get_json::<RepoEcosystemView>(&e_url),
                 )
                 .await;
                 match tree_res {
@@ -335,6 +356,17 @@ impl VecoStore {
                 if let Ok(rels) = rels_res {
                     self.releases = LoadState::Ready(rels);
                 }
+                if let Ok(eco) = eco_res {
+                    self.ecosystem = LoadState::Ready(eco);
+                }
+            }
+            RepoTab::Graph => {
+                let rs = self.graph_revset.clone();
+                self.load_graph(api, &repo, git_ref.as_deref(), Some(&rs))
+                    .await;
+            }
+            RepoTab::Treemap => {
+                self.load_treemap(api, &repo, git_ref.as_deref()).await;
             }
             RepoTab::Commits | RepoTab::Branches | RepoTab::Compare | RepoTab::Activity => {
                 if !matches!(self.commits, LoadState::Ready(_)) {
@@ -377,11 +409,17 @@ impl VecoStore {
                     let i_url = format!("/bff/v1/veco/repo/{encoded}/issues");
                     let p_url = format!("/bff/v1/veco/repo/{encoded}/patches");
                     let r_url = format!("/bff/v1/veco/repo/{encoded}/releases");
-                    let (c_res, i_res, p_res, r_res) = futures_util::future::join4(
+                    let mut pulse_url = format!("/bff/v1/veco/repo/{encoded}/pulse?days=365");
+                    if let Some(r) = &git_ref {
+                        pulse_url.push_str("&ref=");
+                        pulse_url.push_str(&encode_segment(r));
+                    }
+                    let (c_res, i_res, p_res, r_res, pulse_res) = futures_util::future::join5(
                         api.get_json::<Vec<GitCommitItem>>(&url),
                         api.get_json::<Vec<GitIssue>>(&i_url),
                         api.get_json::<Vec<GitPatch>>(&p_url),
                         api.get_json::<Vec<GitRelease>>(&r_url),
+                        api.get_json::<RepoPulse>(&pulse_url),
                     )
                     .await;
                     match c_res {
@@ -399,6 +437,9 @@ impl VecoStore {
                     }
                     if let Ok(r) = r_res {
                         self.releases = LoadState::Ready(r);
+                    }
+                    if let Ok(pu) = pulse_res {
+                        self.pulse = LoadState::Ready(pu);
                     }
                 } else {
                     match api.get_json::<Vec<GitCommitItem>>(&url).await {
@@ -559,6 +600,127 @@ impl VecoStore {
         let ch: RepoBookChapter = api.get_json(&url).await?;
         self.book_chapter = Some(ch.clone());
         Ok(ch)
+    }
+
+    pub async fn search_book<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+        query: &str,
+    ) {
+        let q = query.trim();
+        if q.len() < 2 {
+            self.book_search_hits.clear();
+            return;
+        }
+        let mut url = format!(
+            "/bff/v1/veco/repo/{}/book/search?q={}",
+            encode_repo_id(repo),
+            encode_segment(q)
+        );
+        if let Some(r) = git_ref {
+            url.push_str("&ref=");
+            url.push_str(&encode_segment(r));
+        }
+        if let Ok(hits) = api.get_json::<Vec<BookSearchHit>>(&url).await {
+            self.book_search_hits = hits;
+        }
+    }
+
+    pub async fn preview_markdown<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        req: &MarkdownPreviewReq,
+    ) -> Result<MarkdownPreviewResp, UiError> {
+        api.post_json("/bff/v1/veco/markdown/preview", req).await
+    }
+
+    pub async fn load_graph<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+        revset: Option<&str>,
+    ) {
+        if !matches!(self.graph, LoadState::Ready(_)) {
+            self.graph = LoadState::Loading;
+        }
+        let mut url = format!("/bff/v1/veco/repo/{}/graph?limit=120", encode_repo_id(repo));
+        if let Some(r) = git_ref
+            && !r.is_empty()
+        {
+            url.push_str("&ref=");
+            url.push_str(&encode_segment(r));
+        }
+        if let Some(rs) = revset.map(str::trim).filter(|s| !s.is_empty()) {
+            self.graph_revset = rs.to_owned();
+            url.push_str("&revset=");
+            url.push_str(&encode_segment(rs));
+        } else {
+            self.graph_revset.clear();
+        }
+        match api.get_json::<Vec<GraphCommitItem>>(&url).await {
+            Ok(g) => self.graph = LoadState::Ready(g),
+            Err(e) => self.graph = LoadState::Error(e),
+        }
+    }
+
+    pub async fn load_symbols<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+        path: &str,
+    ) {
+        let mut url = format!(
+            "/bff/v1/veco/repo/{}/symbols?path={}",
+            encode_repo_id(repo),
+            encode_segment(path)
+        );
+        if let Some(r) = git_ref {
+            url.push_str("&ref=");
+            url.push_str(&encode_segment(r));
+        }
+        match api.get_json::<Vec<SymbolItem>>(&url).await {
+            Ok(syms) => self.blob_symbols = syms,
+            Err(_) => self.blob_symbols.clear(),
+        }
+    }
+
+    pub async fn load_treemap<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) {
+        if !matches!(self.treemap, LoadState::Ready(_)) {
+            self.treemap = LoadState::Loading;
+        }
+        let mut url = format!("/bff/v1/veco/repo/{}/treemap", encode_repo_id(repo));
+        if let Some(r) = git_ref {
+            url.push_str("?ref=");
+            url.push_str(&encode_segment(r));
+        }
+        match api.get_json::<TreemapResponse>(&url).await {
+            Ok(tm) => self.treemap = LoadState::Ready(tm),
+            Err(e) => self.treemap = LoadState::Error(e),
+        }
+    }
+
+    pub async fn load_global_heatmap<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        owner: Option<&str>,
+    ) {
+        let mut url = "/bff/v1/veco/activity/heatmap?days=365".to_owned();
+        if let Some(o) = owner.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("&owner=");
+            url.push_str(&encode_segment(o));
+        }
+        if let Ok(days) = api.get_json::<Vec<DailyCount>>(&url).await {
+            self.global_heatmap = LoadState::Ready(days);
+        }
     }
 
     pub async fn load_compare<T: HaloTransport + ?Sized>(

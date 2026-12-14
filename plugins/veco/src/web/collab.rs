@@ -2,14 +2,14 @@
 
 use crate::protocol::{
     BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseLinkReq,
-    CreateReleaseReq, GitIssue, GitPatch, GitRepoSummary, IssueComment, MergePatchReq, PatchReview,
-    RepoTab, ReviewPatchReq, SaveWikiReq, SetStateReq, TriggerCiReq, UpdateIssueMetaReq,
-    UpdatePatchReq,
+    CreateReleaseReq, GitIssue, GitPatch, GitRepoSummary, IssueComment, MarkdownPreviewReq,
+    MergePatchReq, PatchReview, RepoTab, ReviewPatchReq, SaveFileReq, SaveWikiReq, SetStateReq,
+    TriggerCiReq, UpdateIssueMetaReq, UpdatePatchReq,
 };
 use crate::state::VecoStore;
 use crate::web::{
-    archive_href, fmt_when, mini_avatar, rel_time, render_diff_table,
-    render_diff_table_interactive, rss_href, short_rid,
+    BookKeyNav, archive_href, fmt_when, mini_avatar, rel_time, render_diff_table,
+    render_diff_table_interactive, render_jj_badges, rss_href, short_rid,
 };
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
@@ -793,6 +793,10 @@ fn PatchesSection(
                                             if patch.is_draft && patch.state != "draft" {
                                                 Badge { label: "draft".to_owned(), tone: StatusTone::Warn }
                                             }
+                                            {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty())}
+                                            if patch.stack_id.is_some() {
+                                                Badge { label: "stacked".to_owned(), tone: StatusTone::Ok }
+                                            }
                                             for l in &patch.labels {
                                                 Badge { label: l.clone(), tone: StatusTone::None }
                                             }
@@ -984,6 +988,7 @@ fn PatchDetailView(
                 if !patch.revisions.is_empty() {
                     Badge { label: format!("Rev {}", patch.revisions.len()), tone: StatusTone::None }
                 }
+                {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty())}
                 span {
                     code { "{patch.head_branch}" }
                     " → "
@@ -996,6 +1001,64 @@ fn PatchDetailView(
                     span { class: "diff-stat-add", "+{total_add}" }
                     " / "
                     span { class: "diff-stat-del", "-{total_del}" }
+                }
+            }
+        }
+
+        if let Some(sid) = patch.stack_id.clone() {
+            {
+                let mut stack_items: Vec<GitPatch> = store
+                    .read()
+                    .patches
+                    .data()
+                    .map(|all| {
+                        all.iter()
+                            .filter(|p| p.stack_id.as_deref() == Some(sid.as_str()))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                stack_items.sort_by_key(|p| p.number);
+                let total = stack_items.len();
+                rsx! {
+                    if total > 1 {
+                        div { class: "jj-stack-card",
+                            div { class: "jj-stack-head",
+                                Icon { name: "branch".to_owned(), size: 14 }
+                                strong { "Jujutsu Patch Stack" }
+                                span { class: "mute", "{total} linked changes" }
+                            }
+                            ol { class: "jj-stack-list",
+                                for (idx, sp) in stack_items.iter().enumerate() {
+                                    {
+                                        let is_cur = sp.number == patch.number;
+                                        let sp_num = sp.number;
+                                        let sp_tone = match sp.state.as_str() {
+                                            "merged" | "accepted" => StatusTone::Ok,
+                                            "closed" => StatusTone::Fail,
+                                            "draft" => StatusTone::Warn,
+                                            _ => StatusTone::None,
+                                        };
+                                        rsx! {
+                                            li { class: if is_cur { "jj-stack-item on" } else { "jj-stack-item" },
+                                                span { class: "jj-stack-idx", "{idx + 1}/{total}" }
+                                                a {
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        store.write().active_patch_num = Some(sp_num);
+                                                    },
+                                                    "#{sp.number} {sp.title}"
+                                                }
+                                                {render_jj_badges(sp.change_id.as_deref(), None, false, !sp.conflicts.is_empty())}
+                                                Badge { label: sp.state.clone(), tone: sp_tone }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2554,15 +2617,30 @@ fn ReleasesSection(
 }
 
 // ---------------------------------------------------------------------------
-// Wiki & mdBook View (.repo-book > .repo-book-sidebar + .repo-book-page)
+// Wiki & mdBook Documentation Reader (.repo-book-v2: Sidebar + Prose + TOC)
 // ---------------------------------------------------------------------------
+
+fn book_item_matches(item: &BookItem, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    if item.title.to_ascii_lowercase().contains(filter)
+        || item.slug.to_ascii_lowercase().contains(filter)
+    {
+        return true;
+    }
+    item.children.iter().any(|c| book_item_matches(c, filter))
+}
 
 fn render_book_items(
     items: &[BookItem],
     active_slug: &str,
     filter: &str,
+    prefix: &str,
+    collapsed: Signal<BTreeSet<String>>,
     on_open: EventHandler<String>,
 ) -> Element {
+    let mut chapter_idx = 0usize;
     rsx! {
         ul { class: "repo-book-items",
             for item in items {
@@ -2581,34 +2659,58 @@ fn render_book_items(
                         }
                     },
                     _ => {
-                        let matches_self = filter.is_empty()
-                            || item.title.to_ascii_lowercase().contains(filter)
-                            || item.slug.to_ascii_lowercase().contains(filter);
-                        let has_matching_child = !item.children.is_empty()
-                            && item.children.iter().any(|c| {
-                                c.title.to_ascii_lowercase().contains(filter)
-                                    || c.slug.to_ascii_lowercase().contains(filter)
-                            });
-                        if matches_self || has_matching_child {
+                        chapter_idx += 1;
+                        let num_label = if prefix.is_empty() {
+                            format!("{chapter_idx}.")
+                        } else {
+                            format!("{prefix}{chapter_idx}.")
+                        };
+                        if book_item_matches(item, filter) {
                             let is_on = !item.slug.is_empty() && item.slug == active_slug;
                             let sl = item.slug.clone();
                             let children = item.children.clone();
+                            let has_children = !children.is_empty();
+                            let toggle_key = if sl.is_empty() { item.title.clone() } else { sl.clone() };
+                            let is_collapsed =
+                                filter.is_empty() && collapsed.read().contains(&toggle_key);
+                            let mut col_sig = collapsed;
+                            let tk = toggle_key.clone();
+                            let next_prefix = num_label.clone();
                             rsx! {
                                 li {
-                                    a {
-                                        class: if is_on { "repo-book-row on" } else { "repo-book-row" },
-                                        aria_current: is_on.then_some("page"),
-                                        href: "#",
-                                        onclick: move |e| {
-                                            e.prevent_default();
-                                            if !sl.is_empty() {
-                                                on_open.call(sl.clone());
+                                    div { class: "repo-book-row-wrap",
+                                        if has_children {
+                                            button {
+                                                r#type: "button",
+                                                class: "repo-book-toggle",
+                                                aria_label: if is_collapsed { "Expand section" } else { "Collapse section" },
+                                                onclick: move |_| {
+                                                    let mut set = col_sig.write();
+                                                    if set.contains(&tk) {
+                                                        set.remove(&tk);
+                                                    } else {
+                                                        set.insert(tk.clone());
+                                                    }
+                                                },
+                                                if is_collapsed { "▸" } else { "▾" }
                                             }
-                                        },
-                                        "{item.title}"
+                                        }
+                                        a {
+                                            class: if is_on { "repo-book-row on" } else { "repo-book-row" },
+                                            aria_current: is_on.then_some("page"),
+                                            href: "#book/{sl}",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                if !sl.is_empty() {
+                                                    on_open.call(sl.clone());
+                                                }
+                                            },
+                                            span { class: "repo-book-num", "{num_label}" }
+                                            span { "{item.title}" }
+                                        }
                                     }
-                                    if !children.is_empty() {
-                                        {render_book_items(&children, active_slug, filter, on_open)}
+                                    if has_children && !is_collapsed {
+                                        {render_book_items(&children, active_slug, filter, &next_prefix, collapsed, on_open)}
                                     }
                                 }
                             }
@@ -2620,6 +2722,10 @@ fn render_book_items(
             }
         }
     }
+}
+
+fn scroll_to_anchor_or_top(anchor: Option<&str>) {
+    halo_plugin::kit::scroll_to_element_or_top(anchor);
 }
 
 #[component]
@@ -2634,13 +2740,138 @@ fn WikiSection(
     let pages = current.wiki.data().cloned().unwrap_or_default();
     let book_opt = current.book.clone();
     let chapter_opt = current.book_chapter.clone();
+    let search_hits = current.book_search_hits.clone();
     let mut force_wiki = use_signal(|| false);
     let mut book_filter = use_signal(String::new);
+    let collapsed = use_signal(BTreeSet::<String>::new);
     let mut active_slug = use_signal(String::new);
     let mut show_edit = use_signal(|| false);
+    let mut edit_preview_tab = use_signal(|| false);
+    let mut preview_html = use_signal(String::new);
     let mut slug_in = use_signal(|| "home".to_owned());
     let mut title_in = use_signal(|| "Home".to_owned());
     let mut content_in = use_signal(String::new);
+    let mut chapter_editing = use_signal(|| false);
+    let mut chapter_draft = use_signal(String::new);
+    let mut chapter_commit_msg = use_signal(String::new);
+    let mut chapter_preview_tab = use_signal(|| false);
+    let mut chapter_preview_html = use_signal(String::new);
+
+    // CSP-safe interception for relative chapter links (`data-book-slug`) and blob links (`data-repo-blob`).
+    let mut link_nav_req = use_signal(|| Option::<(String, String)>::None);
+    let mut blob_nav_req = use_signal(|| Option::<String>::None);
+    let mut link_bound = use_signal(|| false);
+    use_effect(move || {
+        if link_bound() {
+            return;
+        }
+        link_bound.set(true);
+        halo_plugin::kit::bind_book_link_clicks(move |kind, target, frag| {
+            if kind == "book" {
+                link_nav_req.set(Some((target.to_owned(), frag.to_owned())));
+            } else if kind == "blob" {
+                blob_nav_req.set(Some(target.to_owned()));
+            }
+        });
+    });
+
+    // Execute in-app relative chapter link navigation inside Dioxus scope.
+    let rn_link = repo.full_name.clone();
+    let c_link = transport.clone();
+    use_effect(move || {
+        let req = link_nav_req.read().clone();
+        if let Some((slug, frag)) = req {
+            link_nav_req.set(None);
+            let client = c_link.clone();
+            let rname = rn_link.clone();
+            let rref = store.read().active_ref.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                if let Err(e) = st
+                    .load_book_chapter(&client, &rname, rref.as_deref(), &slug)
+                    .await
+                {
+                    on_flash.call(Flash::error(e.message));
+                } else {
+                    store.set(st);
+                    scroll_to_anchor_or_top((!frag.is_empty()).then_some(frag.as_str()));
+                }
+            });
+        }
+    });
+
+    // Execute in-app relative blob link navigation inside Dioxus scope.
+    let rn_blob = repo.full_name.clone();
+    let c_blob = transport.clone();
+    use_effect(move || {
+        let req = blob_nav_req.read().clone();
+        if let Some(path) = req {
+            blob_nav_req.set(None);
+            let client = c_blob.clone();
+            let rname = rn_blob.clone();
+            let rref = store.read().active_ref.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.active_tab = RepoTab::Code;
+                if let Ok(b) = st.fetch_blob(&client, &rname, rref.as_deref(), &path).await {
+                    st.blob = Some(b);
+                }
+                store.set(st);
+            });
+        }
+    });
+
+    // Handle Left / Right keyboard navigation between Prev and Next book chapters.
+    let rn_key = repo.full_name.clone();
+    let c_key = transport.clone();
+    use_effect(move || {
+        let Some(mut nav_ctx) = try_consume_context::<BookKeyNav>() else {
+            return;
+        };
+        let dir = *nav_ctx.0.read();
+        if dir == 0 {
+            return;
+        }
+        nav_ctx.0.set(0);
+        if force_wiki() || chapter_editing() {
+            return;
+        }
+        let target_slug = {
+            let st = store.read();
+            let Some(book) = &st.book else {
+                return;
+            };
+            let cur = st
+                .book_chapter
+                .as_ref()
+                .map(|c| c.slug.as_str())
+                .unwrap_or("");
+            let idx = book.flat.iter().position(|e| e.slug == cur).unwrap_or(0);
+            if dir < 0 {
+                idx.checked_sub(1)
+                    .and_then(|i| book.flat.get(i))
+                    .map(|e| e.slug.clone())
+            } else {
+                book.flat.get(idx + 1).map(|e| e.slug.clone())
+            }
+        };
+        if let Some(slug) = target_slug {
+            let client = c_key.clone();
+            let rname = rn_key.clone();
+            let rref = store.read().active_ref.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                if st
+                    .load_book_chapter(&client, &rname, rref.as_deref(), &slug)
+                    .await
+                    .is_ok()
+                {
+                    store.set(st);
+                    scroll_to_anchor_or_top(None);
+                }
+            });
+        }
+    });
 
     if let Some(book) = book_opt.clone()
         && !force_wiki()
@@ -2657,12 +2888,16 @@ fn WikiSection(
             .cloned();
         let next_entry = cur_idx.and_then(|i| book.flat.get(i + 1)).cloned();
         let f_low = book_filter().trim().to_ascii_lowercase();
+        let has_toc = chapter_opt
+            .as_ref()
+            .is_some_and(|ch| ch.headings.len() >= 2);
 
         let open_chapter = {
             let rn = repo.full_name.clone();
             let rf = current.active_ref.clone();
             let c = transport.clone();
             EventHandler::new(move |slug: String| {
+                chapter_editing.set(false);
                 let client = c.clone();
                 let rname = rn.clone();
                 let rref = rf.clone();
@@ -2673,30 +2908,85 @@ fn WikiSection(
                         .await
                     {
                         on_flash.call(Flash::error(e.message));
+                    } else {
+                        store.set(st);
+                        scroll_to_anchor_or_top(None);
                     }
-                    store.set(st);
                 });
             })
         };
 
+        let book_cls = if has_toc {
+            "repo-book repo-book-v2 has-toc"
+        } else {
+            "repo-book repo-book-v2"
+        };
+
         return rsx! {
-            div { class: "repo-book",
+            div { class: "{book_cls}",
                 aside { class: "repo-book-sidebar",
                     div { class: "repo-book-name",
                         Icon { name: "book".to_owned(), size: 15 }
                         span { "{book.title}" }
+                        if !book.source_kind.is_empty() {
+                            Badge { label: book.source_kind.clone(), tone: StatusTone::None }
+                        }
                     }
-                    div { style: "padding:0 0 8px",
-                        input {
-                            r#type: "search",
-                            class: "repo-book-filter",
-                            placeholder: "Filter chapters…",
-                            value: "{book_filter}",
-                            oninput: move |e| book_filter.set(e.value()),
+                    if !book.description.is_empty() {
+                        p { class: "repo-book-desc", "{book.description}" }
+                    }
+                    div { class: "repo-book-search-box",
+                        {
+                            let rn_s = repo.full_name.clone();
+                            let rf_s = current.active_ref.clone();
+                            let c_s = transport.clone();
+                            rsx! {
+                                input {
+                                    r#type: "search",
+                                    class: "repo-book-filter",
+                                    placeholder: "Search chapters & content…",
+                                    value: "{book_filter}",
+                                    oninput: move |e| {
+                                        let v = e.value();
+                                        book_filter.set(v.clone());
+                                        let client = c_s.clone();
+                                        let rname = rn_s.clone();
+                                        let rref = rf_s.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.search_book(&client, &rname, rref.as_deref(), &v).await;
+                                            store.write().book_search_hits = st.book_search_hits;
+                                        });
+                                    },
+                                }
+                            }
+                        }
+                    }
+                    if f_low.len() >= 2 && !search_hits.is_empty() {
+                        div { class: "repo-book-hits",
+                            div { class: "repo-book-hits-head", "{search_hits.len()} content matches" }
+                            for hit in search_hits.iter().take(10) {
+                                {
+                                    let sl = hit.slug.clone();
+                                    let hid = hit.heading_id.clone().unwrap_or_default();
+                                    rsx! {
+                                        a {
+                                            class: "repo-book-hit",
+                                            href: "#book/{sl}",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                link_nav_req.set(Some((sl.clone(), hid.clone())));
+                                            },
+                                            strong { "{hit.title}" }
+                                            span { class: "mute", "{hit.snippet}" }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     nav { class: "repo-book-chapters",
-                        {render_book_items(&book.items, &active_ch_slug, &f_low, open_chapter)}
+                        {render_book_items(&book.items, &active_ch_slug, &f_low, "", collapsed, open_chapter)}
                     }
                     if !pages.is_empty() || signed_in {
                         div { style: "margin-top:var(--s3);padding-top:var(--s2);border-top:1px solid var(--line)",
@@ -2713,40 +3003,196 @@ fn WikiSection(
                 }
 
                 div { class: "repo-book-page",
-                    if let Some(ch) = chapter_opt {
+                    if let Some(ch) = chapter_opt.clone() {
                         div { class: "gbox",
-                            div { class: "gbox-head",
-                                span { "{ch.title}" }
-                                {
-                                    let rn = repo.full_name.clone();
-                                    let rf = current.active_ref.clone();
-                                    let cp = ch.path.clone();
-                                    let c = transport.clone();
-                                    rsx! {
-                                        button {
-                                            r#type: "button",
-                                            class: "gbtn sm ghost",
-                                            onclick: move |_| {
-                                                let client = c.clone();
-                                                let rname = rn.clone();
-                                                let rref = rf.clone();
-                                                let path = cp.clone();
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    st.active_tab = RepoTab::Code;
-                                                    if let Ok(b) = st.fetch_blob(&client, &rname, rref.as_deref(), &path).await {
-                                                        st.blob = Some(b);
-                                                    }
-                                                    store.set(st);
-                                                });
-                                            },
-                                            Icon { name: "code".to_owned(), size: 13 }
-                                            code { "{ch.path}" }
+                            div { class: "gbox-head repo-book-head",
+                                div { class: "repo-book-crumbs",
+                                    if ch.breadcrumbs.len() > 1 {
+                                        for (bi, crumb) in ch.breadcrumbs.iter().enumerate() {
+                                            if bi > 0 {
+                                                span { class: "mute", " / " }
+                                            }
+                                            if bi + 1 == ch.breadcrumbs.len() {
+                                                strong { "{crumb}" }
+                                            } else {
+                                                span { class: "mute", "{crumb}" }
+                                            }
+                                        }
+                                    } else {
+                                        strong { "{ch.title}" }
+                                    }
+                                    span { class: "repo-book-meta mute",
+                                        "{ch.reading_mins} min read · {ch.word_count} words"
+                                    }
+                                }
+                                div { class: "inline-actions", style: "gap:6px",
+                                    if signed_in {
+                                        {
+                                            let raw_md = ch.raw_markdown.clone();
+                                            let ch_title = ch.title.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if chapter_editing() { "gbtn sm primary" } else { "gbtn sm" },
+                                                    onclick: move |_| {
+                                                        if !chapter_editing() {
+                                                            chapter_draft.set(raw_md.clone());
+                                                            chapter_commit_msg.set(format!("docs: update {ch_title}"));
+                                                            chapter_preview_tab.set(false);
+                                                            chapter_editing.set(true);
+                                                        } else {
+                                                            chapter_editing.set(false);
+                                                        }
+                                                    },
+                                                    Icon { name: "edit".to_owned(), size: 13 }
+                                                    span { if chapter_editing() { "Close editor" } else { "Edit" } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    {
+                                        let rn = repo.full_name.clone();
+                                        let rf = current.active_ref.clone();
+                                        let cp = ch.path.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    let rname = rn.clone();
+                                                    let rref = rf.clone();
+                                                    let path = cp.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        st.active_tab = RepoTab::Code;
+                                                        if let Ok(b) = st.fetch_blob(&client, &rname, rref.as_deref(), &path).await {
+                                                            st.blob = Some(b);
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                Icon { name: "code".to_owned(), size: 13 }
+                                                code { "{ch.path}" }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            article { class: "gbox-body repo-book-article prose", dangerous_inner_html: "{ch.html}" }
+
+                            if signed_in && chapter_editing() {
+                                div { class: "gbox-body repo-book-editor",
+                                    div { class: "editor-mode-bar",
+                                        button {
+                                            r#type: "button",
+                                            class: if !chapter_preview_tab() { "gbtn sm primary" } else { "gbtn sm ghost" },
+                                            onclick: move |_| chapter_preview_tab.set(false),
+                                            "Write"
+                                        }
+                                        {
+                                            let c_prev = transport.clone();
+                                            let rn_prev = repo.full_name.clone();
+                                            let rf_prev = current.active_ref.clone();
+                                            let cdir = ch.path.rsplit_once('/').map(|(d, _)| d.to_owned());
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if chapter_preview_tab() { "gbtn sm primary" } else { "gbtn sm ghost" },
+                                                    onclick: move |_| {
+                                                        chapter_preview_tab.set(true);
+                                                        let client = c_prev.clone();
+                                                        let req = MarkdownPreviewReq {
+                                                            content: chapter_draft(),
+                                                            repo: Some(rn_prev.clone()),
+                                                            git_ref: rf_prev.clone(),
+                                                            current_dir: cdir.clone(),
+                                                        };
+                                                        spawn(async move {
+                                                            let st = store.read().clone();
+                                                            if let Ok(resp) = st.preview_markdown(&client, &req).await {
+                                                                chapter_preview_html.set(resp.html);
+                                                            }
+                                                        });
+                                                    },
+                                                    "Preview"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if chapter_preview_tab() {
+                                        article {
+                                            class: "prose repo-book-article",
+                                            dangerous_inner_html: "{chapter_preview_html}"
+                                        }
+                                    } else {
+                                        textarea {
+                                            rows: 18,
+                                            class: "md-editor-area",
+                                            value: "{chapter_draft}",
+                                            oninput: move |e| chapter_draft.set(e.value()),
+                                        }
+                                    }
+                                    div { class: "editor-commit-row",
+                                        input {
+                                            placeholder: "Commit message…",
+                                            value: "{chapter_commit_msg}",
+                                            oninput: move |e| chapter_commit_msg.set(e.value()),
+                                        }
+                                        {
+                                            let c_save = transport.clone();
+                                            let rn_save = repo.full_name.clone();
+                                            let br_save = current
+                                                .active_ref
+                                                .clone()
+                                                .unwrap_or_else(|| repo.default_branch.clone());
+                                            let path_save = ch.path.clone();
+                                            let slug_save = ch.slug.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm primary",
+                                                    onclick: move |_| {
+                                                        let msg = chapter_commit_msg().trim().to_owned();
+                                                        let req = SaveFileReq {
+                                                            branch: br_save.clone(),
+                                                            path: path_save.clone(),
+                                                            content: chapter_draft(),
+                                                            message: if msg.is_empty() {
+                                                                format!("docs: edit {path_save}")
+                                                            } else {
+                                                                msg
+                                                            },
+                                                        };
+                                                        let client = c_save.clone();
+                                                        let rname = rn_save.clone();
+                                                        let br = br_save.clone();
+                                                        let slug = slug_save.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.save_file(&client, &rname, req).await {
+                                                                Ok(res) => {
+                                                                    let _ = st.load_book_chapter(&client, &rname, Some(&br), &slug).await;
+                                                                    chapter_editing.set(false);
+                                                                    on_flash.call(Flash::success(res.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Commit chapter"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                article {
+                                    class: "gbox-body repo-book-article prose",
+                                    dangerous_inner_html: "{ch.html}"
+                                }
+                            }
                         }
                     } else {
                         div { class: "gbox", div { class: "gbox-body empty", "Loading chapter…" } }
@@ -2760,12 +3206,12 @@ fn WikiSection(
                                     rsx! {
                                         a {
                                             class: "repo-book-pager prev",
-                                            href: "#",
+                                            href: "#book/{sl}",
                                             onclick: move |e| {
                                                 e.prevent_default();
                                                 open_chapter.call(sl.clone());
                                             },
-                                            span { class: "mute", "← Previous" }
+                                            span { class: "mute", "← Previous (←)" }
                                             strong { "{prev.title}" }
                                         }
                                     }
@@ -2779,15 +3225,28 @@ fn WikiSection(
                                     rsx! {
                                         a {
                                             class: "repo-book-pager next",
-                                            href: "#",
+                                            href: "#book/{sl}",
                                             onclick: move |e| {
                                                 e.prevent_default();
                                                 open_chapter.call(sl.clone());
                                             },
-                                            span { class: "mute", "Next →" }
+                                            span { class: "mute", "Next (→) →" }
                                             strong { "{next.title}" }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if has_toc && let Some(ch) = chapter_opt {
+                    aside { class: "repo-book-toc",
+                        div { class: "repo-book-toc-head", "On this page" }
+                        ul { class: "repo-book-toc-list",
+                            for h in &ch.headings {
+                                li { class: "toc-lvl-{h.level}",
+                                    a { href: "#{h.id}", "{h.text}" }
                                 }
                             }
                         }
@@ -2802,6 +3261,16 @@ fn WikiSection(
         .find(|p| p.slug == active_slug())
         .or_else(|| pages.first())
         .cloned();
+    let wiki_has_toc = selected.as_ref().is_some_and(|s| s.headings.len() >= 2);
+    let mut wiki_groups: BTreeMap<String, Vec<crate::protocol::WikiPage>> = BTreeMap::new();
+    for p in &pages {
+        let grp = p
+            .slug
+            .rsplit_once('/')
+            .map(|(g, _)| g.to_owned())
+            .unwrap_or_default();
+        wiki_groups.entry(grp).or_default().push(p.clone());
+    }
 
     rsx! {
         div { class: "toolbar",
@@ -2830,6 +3299,7 @@ fn WikiSection(
                                     title_in.set(sel.title.clone());
                                     content_in.set(sel.content.clone());
                                 }
+                                edit_preview_tab.set(false);
                                 show_edit.set(!show_edit());
                             },
                             Icon { name: "edit".to_owned(), size: 14 }
@@ -2851,12 +3321,51 @@ fn WikiSection(
                 div { class: "gbox-body",
                     div { class: "stack",
                         div { class: "fields",
-                            label { "slug" }
+                            label { "slug (supports folders like guide/setup)" }
                             input { placeholder: "home", value: "{slug_in}", oninput: move |e| slug_in.set(e.value()) }
                             label { "title" }
                             input { placeholder: "Home", value: "{title_in}", oninput: move |e| title_in.set(e.value()) }
                         }
-                        textarea { rows: 12, placeholder: "Write wiki Markdown…", value: "{content_in}", oninput: move |e| content_in.set(e.value()) }
+                        div { class: "editor-mode-bar",
+                            button {
+                                r#type: "button",
+                                class: if !edit_preview_tab() { "gbtn sm primary" } else { "gbtn sm ghost" },
+                                onclick: move |_| edit_preview_tab.set(false),
+                                "Write"
+                            }
+                            {
+                                let c_wp = transport.clone();
+                                let rn_wp = repo.full_name.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if edit_preview_tab() { "gbtn sm primary" } else { "gbtn sm ghost" },
+                                        onclick: move |_| {
+                                            edit_preview_tab.set(true);
+                                            let client = c_wp.clone();
+                                            let req = MarkdownPreviewReq {
+                                                content: content_in(),
+                                                repo: Some(rn_wp.clone()),
+                                                git_ref: None,
+                                                current_dir: None,
+                                            };
+                                            spawn(async move {
+                                                let st = store.read().clone();
+                                                if let Ok(resp) = st.preview_markdown(&client, &req).await {
+                                                    preview_html.set(resp.html);
+                                                }
+                                            });
+                                        },
+                                        "Preview"
+                                    }
+                                }
+                            }
+                        }
+                        if edit_preview_tab() {
+                            article { class: "prose repo-book-article", dangerous_inner_html: "{preview_html}" }
+                        } else {
+                            textarea { rows: 14, class: "md-editor-area", placeholder: "Write wiki Markdown…", value: "{content_in}", oninput: move |e| content_in.set(e.value()) }
+                        }
                         div { class: "actions",
                             {
                                 let rn = repo.full_name.clone();
@@ -2899,7 +3408,7 @@ fn WikiSection(
         if pages.is_empty() {
             div { class: "gbox", div { class: "gbox-body empty", "No wiki pages yet." } }
         } else {
-            div { class: "repo-book",
+            div { class: if wiki_has_toc { "repo-book repo-book-v2 has-toc" } else { "repo-book repo-book-v2" },
                 aside { class: "repo-book-sidebar",
                     div { class: "repo-book-name",
                         Icon { name: "book".to_owned(), size: 15 }
@@ -2907,21 +3416,27 @@ fn WikiSection(
                     }
                     nav { class: "repo-book-chapters",
                         ul { class: "repo-book-items",
-                            for p in &pages {
-                                {
-                                    let is_on = selected.as_ref().is_some_and(|s| s.slug == p.slug);
-                                    let sl = p.slug.clone();
-                                    rsx! {
-                                        li {
-                                            a {
-                                                class: if is_on { "repo-book-row on" } else { "repo-book-row" },
-                                                aria_current: is_on.then_some("page"),
-                                                href: "#",
-                                                onclick: move |e| {
-                                                    e.prevent_default();
-                                                    active_slug.set(sl.clone());
-                                                },
-                                                "{p.title}"
+                            for (grp, grp_pages) in &wiki_groups {
+                                if !grp.is_empty() {
+                                    li { class: "repo-book-part", "{grp}" }
+                                }
+                                for p in grp_pages {
+                                    {
+                                        let is_on = selected.as_ref().is_some_and(|s| s.slug == p.slug);
+                                        let sl = p.slug.clone();
+                                        rsx! {
+                                            li {
+                                                a {
+                                                    class: if is_on { "repo-book-row on" } else { "repo-book-row" },
+                                                    aria_current: is_on.then_some("page"),
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        active_slug.set(sl.clone());
+                                                        scroll_to_anchor_or_top(None);
+                                                    },
+                                                    "{p.title}"
+                                                }
                                             }
                                         }
                                     }
@@ -2932,10 +3447,15 @@ fn WikiSection(
                 }
 
                 div { class: "repo-book-page",
-                    if let Some(sel) = selected {
+                    if let Some(sel) = selected.clone() {
                         div { class: "gbox",
                             div { class: "gbox-head",
-                                span { "{sel.title}" }
+                                div { class: "repo-book-crumbs",
+                                    strong { "{sel.title}" }
+                                    if sel.word_count > 0 {
+                                        span { class: "repo-book-meta mute", "{sel.reading_mins} min read · {sel.word_count} words" }
+                                    }
+                                }
                                 if signed_in {
                                     {
                                         let rn = repo.full_name.clone();
@@ -2967,6 +3487,19 @@ fn WikiSection(
                                 article { class: "gbox-body repo-book-article prose", dangerous_inner_html: "{html}" }
                             } else {
                                 article { class: "gbox-body repo-book-article prose", "{sel.content}" }
+                            }
+                        }
+                    }
+                }
+
+                if wiki_has_toc && let Some(sel) = selected {
+                    aside { class: "repo-book-toc",
+                        div { class: "repo-book-toc-head", "On this page" }
+                        ul { class: "repo-book-toc-list",
+                            for h in &sel.headings {
+                                li { class: "toc-lvl-{h.level}",
+                                    a { href: "#{h.id}", "{h.text}" }
+                                }
                             }
                         }
                     }

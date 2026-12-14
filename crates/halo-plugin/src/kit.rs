@@ -177,6 +177,54 @@ pub fn copy_to_clipboard(text: &str) {
     }
 }
 
+/// Scrolls the viewport to an element ID, or to the top if omitted or absent.
+pub fn scroll_to_element_or_top(id: Option<&str>) {
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    if let Some(a) = id.filter(|s| !s.is_empty())
+        && let Some(doc) = win.document()
+        && let Some(el) = doc.get_element_by_id(a)
+    {
+        el.scroll_into_view();
+        return;
+    }
+    win.scroll_to_with_x_and_y(0.0, 0.0);
+}
+
+/// Registers a document-level click listener for in-app book/blob anchor navigation.
+pub fn bind_book_link_clicks<F: FnMut(&str, &str, &str) + 'static>(mut on_hit: F) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        let Some(target) = ev.target() else {
+            return;
+        };
+        let Ok(el) = target.dyn_into::<web_sys::Element>() else {
+            return;
+        };
+        if let Ok(Some(anchor)) = el.closest(".repo-book-article a[data-book-slug]") {
+            if let Some(slug) = anchor.get_attribute("data-book-slug")
+                && !slug.is_empty()
+            {
+                ev.prevent_default();
+                let frag = anchor.get_attribute("data-book-anchor").unwrap_or_default();
+                on_hit("book", &slug, &frag);
+            }
+        } else if let Ok(Some(anchor)) = el.closest(".repo-book-article a[data-repo-blob]")
+            && let Some(path) = anchor.get_attribute("data-repo-blob")
+            && !path.is_empty()
+        {
+            ev.prevent_default();
+            on_hit("blob", &path, "");
+        }
+    });
+    let _ = doc.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
 #[component]
 pub fn Icon(
     name: String,

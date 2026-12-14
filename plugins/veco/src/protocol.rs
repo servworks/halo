@@ -10,6 +10,8 @@ pub enum RepoTab {
     #[default]
     Code,
     Commits,
+    Graph,
+    Treemap,
     Branches,
     Tags,
     Compare,
@@ -189,8 +191,33 @@ pub struct BookFlatEntry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookHeading {
+    pub level: u8,
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookSearchHit {
+    pub slug: String,
+    pub title: String,
+    pub path: String,
+    pub snippet: String,
+    #[serde(default)]
+    pub heading_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoBook {
     pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub source_kind: String,
     pub manifest_path: String,
     pub src_dir: String,
     #[serde(default)]
@@ -205,6 +232,38 @@ pub struct RepoBookChapter {
     pub title: String,
     pub path: String,
     pub html: String,
+    #[serde(default)]
+    pub headings: Vec<BookHeading>,
+    #[serde(default)]
+    pub breadcrumbs: Vec<String>,
+    #[serde(default)]
+    pub reading_mins: u32,
+    #[serde(default)]
+    pub word_count: u32,
+    #[serde(default)]
+    pub raw_markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkdownPreviewReq {
+    pub content: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub git_ref: Option<String>,
+    #[serde(default)]
+    pub current_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkdownPreviewResp {
+    pub html: String,
+    #[serde(default)]
+    pub headings: Vec<BookHeading>,
+    #[serde(default)]
+    pub word_count: u32,
+    #[serde(default)]
+    pub reading_mins: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,6 +522,191 @@ pub struct GitCommitItem {
     pub files: Vec<PatchFileDiff>,
     #[serde(default)]
     pub diff: Option<String>,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub change_id: Option<String>,
+    #[serde(default)]
+    pub change_id_prefix_len: Option<usize>,
+    #[serde(default)]
+    pub is_empty: bool,
+    #[serde(default)]
+    pub has_conflict: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphRef {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphCommitItem {
+    pub sha: String,
+    #[serde(default)]
+    pub short_sha: String,
+    pub message: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub refs: Vec<GraphRef>,
+    #[serde(default)]
+    pub change_id: Option<String>,
+    #[serde(default)]
+    pub change_id_prefix_len: Option<usize>,
+    #[serde(default)]
+    pub is_empty: bool,
+    #[serde(default)]
+    pub has_conflict: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolItem {
+    pub name: String,
+    pub kind: String,
+    pub line: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreemapNode {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub children: Vec<TreemapNode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreemapResponse {
+    #[serde(default)]
+    pub rev: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub root: TreemapNode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyCount {
+    pub date: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PunchcardCell {
+    pub day: u8,
+    pub hour: u8,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorStat {
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    pub commits: u32,
+    #[serde(default)]
+    pub last_commit: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoPulse {
+    #[serde(default)]
+    pub daily: Vec<DailyCount>,
+    #[serde(default)]
+    pub weekly: Vec<u32>,
+    #[serde(default)]
+    pub punchcard: Vec<PunchcardCell>,
+    #[serde(default)]
+    pub authors: Vec<AuthorStat>,
+    #[serde(default)]
+    pub total_commits: u32,
+    #[serde(default)]
+    pub active_days: u32,
+    #[serde(default)]
+    pub current_streak: u32,
+    #[serde(default)]
+    pub longest_streak: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeInputInfo {
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub rev: String,
+    #[serde(default)]
+    pub last_modified: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeInfo {
+    #[serde(default)]
+    pub has_flake_nix: bool,
+    #[serde(default)]
+    pub has_flake_lock: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub inputs: Vec<FlakeInputInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastRunSummary {
+    pub id: String,
+    pub status: String,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub ref_name: String,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub duration_secs: u64,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankPinSummary {
+    pub name: String,
+    #[serde(default)]
+    pub cache: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub store_path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoEcosystemView {
+    #[serde(default)]
+    pub flake: Option<FlakeInfo>,
+    #[serde(default)]
+    pub cast_runs: Vec<CastRunSummary>,
+    #[serde(default)]
+    pub bank_pins: Vec<BankPinSummary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,6 +838,12 @@ pub struct GitPatch {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub change_id: Option<String>,
+    #[serde(default)]
+    pub stack_id: Option<String>,
+    #[serde(default)]
+    pub stack_parent_change_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -668,6 +918,12 @@ pub struct WikiPage {
     pub content: String,
     #[serde(default)]
     pub html: Option<String>,
+    #[serde(default)]
+    pub headings: Vec<BookHeading>,
+    #[serde(default)]
+    pub reading_mins: u32,
+    #[serde(default)]
+    pub word_count: u32,
     #[serde(default)]
     pub updated_by: String,
     #[serde(default)]

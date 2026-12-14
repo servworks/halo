@@ -4,6 +4,7 @@ mod code;
 mod collab;
 mod explore;
 mod settings;
+mod visuals;
 
 use crate::highlight::{detect_language, highlight_line};
 use crate::protocol::{ForkRepoReq, GitRepoSummary, MirrorLink, RepoTab};
@@ -102,6 +103,42 @@ impl HaloWebPlugin for VecoWebPlugin {
 #[derive(Clone, Copy)]
 pub(crate) struct PendingRepoOpen(pub Signal<Option<(String, RepoTab)>>);
 
+/// Context signal notifying the Book reader of keyboard Left/Right chapter navigation.
+#[derive(Clone, Copy)]
+pub(crate) struct BookKeyNav(pub Signal<i8>);
+
+/// Renders `jj`-style shortest-unique-prefix Change-ID, `(empty)`, and `conflict` pills.
+pub(crate) fn render_jj_badges(
+    change_id: Option<&str>,
+    prefix_len: Option<usize>,
+    is_empty: bool,
+    has_conflict: bool,
+) -> Element {
+    rsx! {
+        if let Some(cid) = change_id.filter(|s| !s.is_empty()) {
+            {
+                let short: String = cid.chars().take(8).collect();
+                let plen = prefix_len.unwrap_or(4).clamp(2, short.len());
+                let (head, tail) = short.split_at(plen.min(short.len()));
+                rsx! {
+                    span {
+                        class: "jj-change-id",
+                        title: "Jujutsu Change-ID: {cid}",
+                        span { class: "jj-prefix", "{head}" }
+                        span { class: "jj-rest", "{tail}" }
+                    }
+                }
+            }
+        }
+        if is_empty {
+            span { class: "jj-pill empty", title: "Empty change (tree matches parent)", "(empty)" }
+        }
+        if has_conflict {
+            span { class: "jj-pill conflict", title: "Change contains unresolved conflict markers", "conflict" }
+        }
+    }
+}
+
 /// Active non-repo sub-page (e.g., viewing a specific org or user profile).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum VecoPage {
@@ -131,6 +168,8 @@ pub fn VecoView(
     let mut active_settings_sub = use_signal(|| "options".to_owned());
     let mut pending_open = use_signal(|| Option::<(String, RepoTab)>::None);
     use_context_provider(|| PendingRepoOpen(pending_open));
+    let mut book_key_nav = use_signal(|| 0i8);
+    use_context_provider(|| BookKeyNav(book_key_nav));
 
     let t_open = transport.clone();
     use_effect(move || {
@@ -184,28 +223,64 @@ pub fn VecoView(
         ]);
     });
 
-    // Global keyboard shortcut listener (`g c/i/p/r/w/s`) using CSP-safe web-sys.
-    // (`t` and `s` focus shortcuts are already wired in `/assets/init.js`.)
+    // Global keyboard shortcut listener (`g c/g/m/i/p/r/w/s` + book Left/Right) using CSP-safe web-sys.
     let t_keys = transport.clone();
     let mut key_bound = use_signal(|| false);
     let mut chord_g_at = use_signal(|| 0i64);
+    let mut chord_tab_req = use_signal(|| Option::<RepoTab>::None);
+    use_effect(move || {
+        let req = *chord_tab_req.read();
+        if let Some(next) = req {
+            chord_tab_req.set(None);
+            {
+                let mut st = store.write();
+                st.active_tab = next;
+                st.blob = None;
+                st.blame = None;
+                st.active_commit = None;
+                st.active_issue_num = None;
+                st.active_patch_num = None;
+            }
+            let c = t_keys.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_active_tab(&c).await;
+                store.set(st);
+            });
+        }
+    });
     use_effect(move || {
         if key_bound() {
             return;
         }
         key_bound.set(true);
-        let client = t_keys.clone();
         halo_plugin::kit::bind_window_keydown(move |key| {
             let now = halo_plugin::kit::page_now_secs();
+            let active_tab_cur = store
+                .try_peek()
+                .ok()
+                .and_then(|s| s.active_repo.as_ref().map(|_| s.active_tab));
+            if active_tab_cur == Some(RepoTab::Wiki) {
+                if key == "ArrowLeft" {
+                    book_key_nav.set(-1);
+                    return true;
+                }
+                if key == "ArrowRight" {
+                    book_key_nav.set(1);
+                    return true;
+                }
+            }
             let k = key.to_ascii_lowercase();
-            let prev_g = *chord_g_at.peek();
+            let prev_g = chord_g_at.try_peek().map(|v| *v).unwrap_or(0);
             if prev_g > 0 && now - prev_g <= 1 {
                 chord_g_at.set(0);
-                if store.read().active_repo.is_none() {
+                if active_tab_cur.is_none() {
                     return false;
                 }
                 let next = match k.as_str() {
                     "c" => RepoTab::Code,
+                    "g" => RepoTab::Graph,
+                    "m" => RepoTab::Treemap,
                     "i" => RepoTab::Issues,
                     "p" => RepoTab::Patches,
                     "r" => RepoTab::Releases,
@@ -218,21 +293,7 @@ pub fn VecoView(
                     }
                     _ => return false,
                 };
-                {
-                    let mut st = store.write();
-                    st.active_tab = next;
-                    st.blob = None;
-                    st.blame = None;
-                    st.active_commit = None;
-                    st.active_issue_num = None;
-                    st.active_patch_num = None;
-                }
-                let c = client.clone();
-                spawn(async move {
-                    let mut st = store.read().clone();
-                    st.load_active_tab(&c).await;
-                    store.set(st);
-                });
+                chord_tab_req.set(Some(next));
                 return true;
             }
             if k == "g" {
@@ -405,6 +466,8 @@ pub fn VecoView(
             match current.active_tab {
                 RepoTab::Code
                 | RepoTab::Commits
+                | RepoTab::Graph
+                | RepoTab::Treemap
                 | RepoTab::Branches
                 | RepoTab::Tags
                 | RepoTab::Compare
@@ -624,7 +687,13 @@ fn RepoShell(
         .any(|m| matches!(m.status.as_str(), "diverged" | "unreachable" | "hostkey"));
     let is_code_family = matches!(
         active_tab,
-        RepoTab::Code | RepoTab::Commits | RepoTab::Branches | RepoTab::Compare | RepoTab::Search
+        RepoTab::Code
+            | RepoTab::Commits
+            | RepoTab::Graph
+            | RepoTab::Treemap
+            | RepoTab::Branches
+            | RepoTab::Compare
+            | RepoTab::Search
     );
     let is_release_family = matches!(active_tab, RepoTab::Releases | RepoTab::Tags);
     let is_settings_family = matches!(
@@ -1005,7 +1074,16 @@ fn RepoShell(
                     transport.clone(),
                     store,
                 )}
-                {repo_tab_btn("Wiki", "book", RepoTab::Wiki, active_tab == RepoTab::Wiki, None, "", transport.clone(), store)}
+                {repo_tab_btn(
+                    if repo.has_book { "Docs" } else { "Wiki" },
+                    "book",
+                    RepoTab::Wiki,
+                    active_tab == RepoTab::Wiki,
+                    None,
+                    "",
+                    transport.clone(),
+                    store,
+                )}
                 {repo_tab_btn("Activity", "activity", RepoTab::Activity, active_tab == RepoTab::Activity, None, "", transport.clone(), store)}
                 if signed_in {
                     {repo_tab_btn(
@@ -1247,6 +1325,56 @@ pub fn file_icon(name: &str, is_dir: bool) -> Element {
     rsx! { Icon { name: icon.to_owned(), size: 16, class: cls.to_owned() } }
 }
 
+/// Computes common-prefix/suffix inline word-diff HTML for a paired `-`/`+` line.
+fn word_diff_html_pair(old_s: &str, new_s: &str) -> (String, String) {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let old_ch: Vec<char> = old_s.chars().collect();
+    let new_ch: Vec<char> = new_s.chars().collect();
+    let mut pre = 0usize;
+    while pre < old_ch.len() && pre < new_ch.len() && old_ch[pre] == new_ch[pre] {
+        pre += 1;
+    }
+    let mut suf = 0usize;
+    while suf + pre < old_ch.len()
+        && suf + pre < new_ch.len()
+        && old_ch[old_ch.len() - 1 - suf] == new_ch[new_ch.len() - 1 - suf]
+    {
+        suf += 1;
+    }
+    let o_pre: String = old_ch[..pre].iter().collect();
+    let o_mid: String = old_ch[pre..old_ch.len() - suf].iter().collect();
+    let o_suf: String = old_ch[old_ch.len() - suf..].iter().collect();
+    let n_pre: String = new_ch[..pre].iter().collect();
+    let n_mid: String = new_ch[pre..new_ch.len() - suf].iter().collect();
+    let n_suf: String = new_ch[new_ch.len() - suf..].iter().collect();
+
+    let o_html = if o_mid.is_empty() {
+        esc(old_s)
+    } else {
+        format!(
+            "{}<mark class=\"diff-word-del\">{}</mark>{}",
+            esc(&o_pre),
+            esc(&o_mid),
+            esc(&o_suf)
+        )
+    };
+    let n_html = if n_mid.is_empty() {
+        esc(new_s)
+    } else {
+        format!(
+            "{}<mark class=\"diff-word-add\">{}</mark>{}",
+            esc(&n_pre),
+            esc(&n_mid),
+            esc(&n_suf)
+        )
+    };
+    (o_html, n_html)
+}
+
 /// Renders a unified or side-by-side split diff table with `.hl-*` syntax highlighting.
 pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> Element {
     render_diff_table_interactive(patch, file_path, split, None)
@@ -1319,11 +1447,33 @@ pub fn render_diff_table_interactive(
     }
 
     if !split {
+        let mut word_overrides: Vec<Option<String>> = vec![None; rows.len()];
+        let mut idx = 0usize;
+        while idx < rows.len() {
+            if rows[idx].0 == "del" {
+                let d_start = idx;
+                while idx < rows.len() && rows[idx].0 == "del" {
+                    idx += 1;
+                }
+                let a_start = idx;
+                while idx < rows.len() && rows[idx].0 == "add" {
+                    idx += 1;
+                }
+                let pairs = (a_start - d_start).min(idx - a_start);
+                for k in 0..pairs {
+                    let (oh, nh) = word_diff_html_pair(&rows[d_start + k].4, &rows[a_start + k].4);
+                    word_overrides[d_start + k] = Some(oh);
+                    word_overrides[a_start + k] = Some(nh);
+                }
+            } else {
+                idx += 1;
+            }
+        }
         return rsx! {
             div { class: "diff-body",
                 table { class: "diff-table",
                     tbody {
-                        for (kind, o, n, sign, text) in rows {
+                        for (row_i, (kind, o, n, sign, text)) in rows.into_iter().enumerate() {
                             if kind == "hunk" {
                                 tr { class: "diff-hunk",
                                     td { class: "diff-ln", "…" }
@@ -1337,7 +1487,9 @@ pub fn render_diff_table_interactive(
                                         "del" => "diff-del",
                                         _ => "",
                                     };
-                                    let hl = highlight_line(&text, lang);
+                                    let hl = word_overrides[row_i]
+                                        .clone()
+                                        .unwrap_or_else(|| highlight_line(&text, lang));
                                     let comment_target = if kind == "del" {
                                         o.parse::<u32>().ok().map(|ln| (ln, "old".to_owned()))
                                     } else {
@@ -1461,15 +1613,21 @@ pub fn render_diff_table_interactive(
                                 };
                                 let lsign = if lk == "del" { "-" } else { " " };
                                 let rsign = if rk == "add" { "+" } else { " " };
-                                let lhl = if lk != "empty" {
-                                    highlight_line(&lt, lang)
+                                let (lhl, rhl) = if lk == "del" && rk == "add" {
+                                    word_diff_html_pair(&lt, &rt)
                                 } else {
-                                    String::new()
-                                };
-                                let rhl = if rk != "empty" {
-                                    highlight_line(&rt, lang)
-                                } else {
-                                    String::new()
+                                    (
+                                        if lk != "empty" {
+                                            highlight_line(&lt, lang)
+                                        } else {
+                                            String::new()
+                                        },
+                                        if rk != "empty" {
+                                            highlight_line(&rt, lang)
+                                        } else {
+                                            String::new()
+                                        },
+                                    )
                                 };
                                 let lo_num = lo.parse::<u32>().ok();
                                 let rn_num = rn.parse::<u32>().ok();

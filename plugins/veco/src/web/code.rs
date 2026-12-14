@@ -9,7 +9,7 @@ use crate::protocol::{
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
     archive_href, badge_href, file_icon, fmt_when, mini_avatar, mirror_web_target, raw_href,
-    rel_time, render_diff_table, rss_href, short_did, short_rid,
+    rel_time, render_diff_table, render_jj_badges, rss_href, short_did, short_rid, visuals,
 };
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
@@ -60,6 +60,12 @@ pub fn RepoCodeSection(
         },
         RepoTab::Activity => rsx! {
             RepoActivityView { repo, store }
+        },
+        RepoTab::Graph => rsx! {
+            visuals::CommitGraphView { repo, transport, store }
+        },
+        RepoTab::Treemap => rsx! {
+            visuals::CodebaseTreemapView { repo, transport, store }
         },
         _ => {
             if let Some(blob) = current.blob.clone() {
@@ -131,6 +137,20 @@ fn RepoStatsBar(
                 Icon { name: "tag".to_owned(), size: 14 }
                 b { "{tags_n}" }
                 span { if tags_n == 1 { "Tag" } else { "Tags" } }
+            }
+            button {
+                r#type: "button",
+                class: if active == "graph" { "repo-stat on" } else { "repo-stat" },
+                onclick: go(RepoTab::Graph),
+                Icon { name: "commit".to_owned(), size: 14 }
+                span { "Graph" }
+            }
+            button {
+                r#type: "button",
+                class: if active == "treemap" { "repo-stat on" } else { "repo-stat" },
+                onclick: go(RepoTab::Treemap),
+                Icon { name: "folder".to_owned(), size: 14 }
+                span { "Treemap" }
             }
         }
     }
@@ -765,6 +785,12 @@ fn RepoRightSidebar(
                         }
                     }
                 }
+            }
+
+            visuals::EcosystemSidebarCards {
+                repo: repo.clone(),
+                ecosystem: store.read().ecosystem.clone(),
+                on_flash,
             }
 
             // Languages section (always open, non-collapsible)
@@ -1438,6 +1464,12 @@ fn TreeView(
                                                 },
                                                 "{short}"
                                             }
+                                            {render_jj_badges(
+                                                lc.change_id.as_deref(),
+                                                lc.change_id_prefix_len,
+                                                lc.is_empty,
+                                                lc.has_conflict,
+                                            )}
                                             a {
                                                 class: "commit-msg",
                                                 href: "#",
@@ -1581,6 +1613,50 @@ fn TreeView(
 // Blob & Blame View (.repo-tree-layout + .blob-commit-bar + .code-wrap)
 // ---------------------------------------------------------------------------
 
+/// Classifies a commit ISO-8601 date into an age heatmap bucket `0..=4` (0 = newest).
+fn blame_age_bucket(iso: &str) -> u8 {
+    let year: i32 = iso.get(0..4).and_then(|s| s.parse().ok()).unwrap_or(2020);
+    let month: i32 = iso.get(5..7).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let ym = year * 12 + month;
+    let now_ym = (halo_plugin::kit::page_now_secs() as i64 / 2_629_746) as i32 + 1970 * 12;
+    let diff = (now_ym - ym).max(0);
+    if diff <= 1 {
+        0
+    } else if diff <= 3 {
+        1
+    } else if diff <= 12 {
+        2
+    } else if diff <= 24 {
+        3
+    } else {
+        4
+    }
+}
+
+fn parse_delimited_rows(raw: &str, delim: char) -> Vec<Vec<String>> {
+    raw.lines()
+        .take(200)
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let mut out = Vec::new();
+            let mut cur = String::new();
+            let mut in_quotes = false;
+            for ch in line.chars() {
+                if ch == '"' {
+                    in_quotes = !in_quotes;
+                } else if ch == delim && !in_quotes {
+                    out.push(cur.trim().to_owned());
+                    cur.clear();
+                } else {
+                    cur.push(ch);
+                }
+            }
+            out.push(cur.trim().to_owned());
+            out
+        })
+        .collect()
+}
+
 #[component]
 fn BlobView(
     repo: GitRepoSummary,
@@ -1591,14 +1667,24 @@ fn BlobView(
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let lower_path = blob.path.to_ascii_lowercase();
     let is_md = blob.markdown_html.is_some();
+    let is_svg = lower_path.ends_with(".svg");
+    let is_csv = lower_path.ends_with(".csv") || lower_path.ends_with(".tsv");
+    let is_json = lower_path.ends_with(".json");
+    let has_rich_preview = is_svg || is_csv || is_json;
     let mut md_rendered = use_signal(|| is_md);
+    let mut rich_preview = use_signal(|| is_svg || is_csv);
+    let mut svg_checker = use_signal(|| true);
+    let mut show_tree = use_signal(|| true);
+    let mut show_outline = use_signal(|| true);
     let mut show_blame = use_signal(|| false);
     let mut show_edit = use_signal(|| false);
     let init_line = store.read().pending_line;
     let mut selected_range = use_signal(|| init_line.map(|n| (n, n)));
     let mut edit_content = use_signal(|| blob.raw_text.clone().unwrap_or_default());
     let mut edit_msg = use_signal(|| format!("update {}", blob.path));
+    let mut sym_loaded_key = use_signal(String::new);
 
     use_effect(move || {
         let pending = store.read().pending_line;
@@ -1608,6 +1694,30 @@ fn BlobView(
             store.write().pending_line = None;
         }
     });
+
+    {
+        let key = format!("{}@{}::{}", repo.full_name, cur_ref, blob.path);
+        let is_bin = blob.is_binary;
+        let rn_sym = repo.full_name.clone();
+        let rf_sym = cur_ref.clone();
+        let bp_sym = blob.path.clone();
+        let tr_sym = transport.clone();
+        use_effect(move || {
+            if is_bin || sym_loaded_key.peek().as_str() == key.as_str() {
+                return;
+            }
+            sym_loaded_key.set(key.clone());
+            let client = tr_sym.clone();
+            let rname = rn_sym.clone();
+            let rref = rf_sym.clone();
+            let path = bp_sym.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_symbols(&client, &rname, Some(&rref), &path).await;
+                store.set(st);
+            });
+        });
+    }
 
     let parts: Vec<String> = blob
         .path
@@ -1674,19 +1784,29 @@ fn BlobView(
 
     let copy_path = blob.path.clone();
     let copy_raw = blob.raw_text.clone().unwrap_or_default();
+    let symbols = store.read().blob_symbols.clone();
 
     rsx! {
-        div { class: "repo-tree-layout",
-            LeftTreeSidebar {
-                repo_full: repo.full_name.clone(),
-                cur_ref: cur_ref.clone(),
-                current_path: blob.path.clone(),
-                transport: transport.clone(),
-                store,
+        div { class: if show_tree() { "repo-tree-layout" } else { "repo-tree-layout tree-collapsed" },
+            if show_tree() {
+                LeftTreeSidebar {
+                    repo_full: repo.full_name.clone(),
+                    cur_ref: cur_ref.clone(),
+                    current_path: blob.path.clone(),
+                    transport: transport.clone(),
+                    store,
+                }
             }
             div { class: "repo-main",
                 div { class: "code-toolbar repo-actionbar",
                     div { class: "code-toolbar-left",
+                        button {
+                            r#type: "button",
+                            class: if show_tree() { "blob-icon-btn on" } else { "blob-icon-btn" },
+                            title: if show_tree() { "Hide file tree" } else { "Show file tree" },
+                            onclick: move |_| show_tree.set(!show_tree()),
+                            Icon { name: "sidebar".to_owned(), size: 14 }
+                        }
                         RefPicker {
                             repo: repo.clone(),
                             cur_ref: cur_ref.clone(),
@@ -1902,6 +2022,38 @@ fn BlobView(
                                         Icon { name: "file-text".to_owned(), size: 14 }
                                     }
                                 }
+                            } else if has_rich_preview {
+                                div { class: "blob-btn-group", role: "group",
+                                    button {
+                                        r#type: "button",
+                                        class: if !rich_preview() && !show_blame() { "on" } else { "" },
+                                        title: "View raw source",
+                                        onclick: move |_| {
+                                            rich_preview.set(false);
+                                            show_blame.set(false);
+                                        },
+                                        "Code"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if rich_preview() && !show_blame() { "on" } else { "" },
+                                        title: "Rich preview",
+                                        onclick: move |_| {
+                                            rich_preview.set(true);
+                                            show_blame.set(false);
+                                        },
+                                        "Preview"
+                                    }
+                                }
+                            }
+                            if !symbols.is_empty() && !show_blame() {
+                                button {
+                                    r#type: "button",
+                                    class: if show_outline() { "blob-icon-btn on" } else { "blob-icon-btn" },
+                                    title: "Toggle symbol outline",
+                                    onclick: move |_| show_outline.set(!show_outline()),
+                                    Icon { name: "list".to_owned(), size: 14 }
+                                }
                             }
                             div { class: "blob-btn-group", role: "group",
                                 a {
@@ -2072,6 +2224,64 @@ fn BlobView(
                         div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
                     } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
                         div { class: "readme-body prose", dangerous_inner_html: "{md}" }
+                    } else if has_rich_preview && rich_preview() && !show_blame() {
+                        if is_svg {
+                            div { class: "gbox-body",
+                                div { class: "inline-actions", style: "margin-bottom:8px;gap:8px",
+                                    span { class: "mute", "SVG Preview" }
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| svg_checker.set(!svg_checker()),
+                                        if svg_checker() { "Plain background" } else { "Checkerboard" }
+                                    }
+                                }
+                                div { class: if svg_checker() { "svg-preview-box svg-preview-checker" } else { "svg-preview-box" },
+                                    img { src: "{raw_url}", alt: "{blob.path}", style: "max-width:100%;max-height:480px" }
+                                }
+                            }
+                        } else if is_csv && let Some(raw) = &blob.raw_text {
+                            {
+                                let delim = if lower_path.ends_with(".tsv") { '\t' } else { ',' };
+                                let rows = parse_delimited_rows(raw, delim);
+                                rsx! {
+                                    div { class: "code-scroll",
+                                        table { class: "csv-preview-table",
+                                            if let Some(head) = rows.first() {
+                                                thead {
+                                                    tr {
+                                                        for cell in head {
+                                                            th { "{cell}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            tbody {
+                                                for row in rows.iter().skip(1) {
+                                                    tr {
+                                                        for cell in row {
+                                                            td { "{cell}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if is_json && let Some(raw) = &blob.raw_text {
+                            {
+                                let pretty = serde_json::from_str::<serde_json::Value>(raw)
+                                    .ok()
+                                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                                    .unwrap_or_else(|| raw.clone());
+                                rsx! {
+                                    div { class: "code-scroll",
+                                        pre { style: "margin:0;padding:12px 16px;font-size:12px;overflow:auto", "{pretty}" }
+                                    }
+                                }
+                            }
+                        }
                     } else if show_blame() {
                         if let Some(blines) = blame_data {
                             div { class: "code-scroll",
@@ -2092,15 +2302,20 @@ fn BlobView(
                                                     (false, true) => "line-selected",
                                                     (false, false) => "",
                                                 };
+                                                let age_cls = format!("blame-age-{}", blame_age_bucket(&bl.date));
                                                 let hl = highlight_line(&bl.content, lang);
                                                 let sha_open = bl.sha.clone();
+                                                let parent_ref = format!("{}~1", bl.sha);
                                                 let rn = repo.full_name.clone();
+                                                let rn_p = repo.full_name.clone();
+                                                let bp_p = blob.path.clone();
                                                 let cl = transport.clone();
+                                                let cl_p = transport.clone();
                                                 let short7: String = bl.sha.chars().take(7).collect();
                                                 rsx! {
                                                     tr { id: "L{ln}", class: "{tr_cls}",
                                                         if start {
-                                                            td { class: "blame-meta",
+                                                            td { class: "blame-meta {age_cls}",
                                                                 a {
                                                                     href: "#",
                                                                     class: "commit-sha",
@@ -2122,11 +2337,31 @@ fn BlobView(
                                                                     "{short7}"
                                                                 }
                                                                 " "
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "blame-parent-btn",
+                                                                    title: "Blame prior to this commit ({parent_ref})",
+                                                                    onclick: move |_| {
+                                                                        let client = cl_p.clone();
+                                                                        let rname = rn_p.clone();
+                                                                        let pref = parent_ref.clone();
+                                                                        let path = bp_p.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            if let Ok(lines) = st.fetch_blame(&client, &rname, Some(&pref), &path).await {
+                                                                                st.blame = Some(lines);
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "↖"
+                                                                }
+                                                                " "
                                                                 span { class: "blame-author", "{bl.author}" }
                                                                 " · {rel_time(&bl.date)}"
                                                             }
                                                         } else {
-                                                            td { class: "blame-meta blame-cont" }
+                                                            td { class: "blame-meta blame-cont {age_cls}" }
                                                         }
                                                         td { class: "ln",
                                                             a {
@@ -2156,38 +2391,67 @@ fn BlobView(
                             div { class: "gbox-body empty", "Loading blame…" }
                         }
                     } else if let Some(raw) = &blob.raw_text {
-                        div { class: "code-scroll",
-                            table { class: "code-table",
-                                tbody {
-                                    for (idx, line) in raw.lines().enumerate() {
-                                        {
-                                            let ln = idx + 1;
-                                            let hl = highlight_line(line, lang);
-                                            let is_sel = selected_range().is_some_and(|(a, b)| {
-                                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                                                ln >= lo && ln <= hi
-                                            });
-                                            let tr_cls = if is_sel { "line-selected" } else { "" };
-                                            rsx! {
-                                                tr { id: "L{ln}", class: "{tr_cls}",
-                                                    td { class: "ln",
+                        div { class: if show_outline() && !symbols.is_empty() { "blob-workspace has-outline" } else { "blob-workspace" },
+                            div { class: "code-scroll",
+                                table { class: "code-table",
+                                    tbody {
+                                        for (idx, line) in raw.lines().enumerate() {
+                                            {
+                                                let ln = idx + 1;
+                                                let hl = highlight_line(line, lang);
+                                                let is_sel = selected_range().is_some_and(|(a, b)| {
+                                                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                                    ln >= lo && ln <= hi
+                                                });
+                                                let tr_cls = if is_sel { "line-selected" } else { "" };
+                                                rsx! {
+                                                    tr { id: "L{ln}", class: "{tr_cls}",
+                                                        td { class: "ln",
+                                                            a {
+                                                                href: "#L{ln}",
+                                                                title: "Click to select line, Shift+Click to select range",
+                                                                onclick: move |e| {
+                                                                    e.prevent_default();
+                                                                    if e.modifiers().shift()
+                                                                        && let Some((anchor, _)) = selected_range()
+                                                                    {
+                                                                        selected_range.set(Some((anchor, ln)));
+                                                                    } else {
+                                                                        selected_range.set(Some((ln, ln)));
+                                                                    }
+                                                                },
+                                                                "{ln}"
+                                                            }
+                                                        }
+                                                        td { class: "src", dangerous_inner_html: "{hl}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if show_outline() && !symbols.is_empty() {
+                                aside { class: "symbol-outline", aria_label: "Symbol outline",
+                                    div { class: "symbol-outline-head", "Symbols ({symbols.len()})" }
+                                    ul { class: "symbol-outline-list",
+                                        for sym in &symbols {
+                                            {
+                                                let target_ln = sym.line;
+                                                rsx! {
+                                                    li {
                                                         a {
-                                                            href: "#L{ln}",
-                                                            title: "Click to select line, Shift+Click to select range",
+                                                            href: "#L{target_ln}",
+                                                            class: "symbol-item",
                                                             onclick: move |e| {
                                                                 e.prevent_default();
-                                                                if e.modifiers().shift()
-                                                                    && let Some((anchor, _)) = selected_range()
-                                                                {
-                                                                    selected_range.set(Some((anchor, ln)));
-                                                                } else {
-                                                                    selected_range.set(Some((ln, ln)));
-                                                                }
+                                                                selected_range.set(Some((target_ln, target_ln)));
                                                             },
-                                                            "{ln}"
+                                                            span { class: "sym-kind sym-kind-{sym.kind}", "{sym.kind}" }
+                                                            span { class: "sym-name", "{sym.name}" }
+                                                            span { class: "sym-line", "L{target_ln}" }
                                                         }
                                                     }
-                                                    td { class: "src", dangerous_inner_html: "{hl}" }
                                                 }
                                             }
                                         }
@@ -2430,23 +2694,31 @@ fn CommitsListView(
                                                     }
                                                 }
                                                 td { class: "col-msg",
-                                                    a {
-                                                        class: "commit-msg-link",
-                                                        href: "#",
-                                                        onclick: move |e| {
-                                                            e.prevent_default();
-                                                            let client = cl2.clone();
-                                                            let rname = rn2.clone();
-                                                            let s = sha2.clone();
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &s).await {
-                                                                    st.active_commit = Some(detail);
-                                                                }
-                                                                store.set(st);
-                                                            });
-                                                        },
-                                                        "{c.message}"
+                                                    span { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                        {render_jj_badges(
+                                                            c.change_id.as_deref(),
+                                                            c.change_id_prefix_len,
+                                                            c.is_empty,
+                                                            c.has_conflict,
+                                                        )}
+                                                        a {
+                                                            class: "commit-msg-link",
+                                                            href: "#",
+                                                            onclick: move |e| {
+                                                                e.prevent_default();
+                                                                let client = cl2.clone();
+                                                                let rname = rn2.clone();
+                                                                let s = sha2.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    if let Ok(detail) = st.fetch_commit_detail(&client, &rname, &s).await {
+                                                                        st.active_commit = Some(detail);
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            },
+                                                            "{c.message}"
+                                                        }
                                                     }
                                                 }
                                                 td { class: "col-date",
@@ -4197,6 +4469,9 @@ fn RepoActivityView(repo: GitRepoSummary, store: Signal<VecoStore>) -> Element {
                         }
                     }
                 } else {
+                    if let Some(pulse_data) = current.pulse.data().cloned() {
+                        visuals::RepoPulsePanel { pulse: pulse_data }
+                    }
                     div { class: "gbox",
                         div { class: "gbox-body",
                             div { class: "pulse-head",
