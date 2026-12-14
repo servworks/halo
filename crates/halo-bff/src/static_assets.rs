@@ -403,7 +403,7 @@ pub async fn serve_asset(
         }
         let body = if let Some(wasm) = &state.assets.wasm_entry {
             format!(
-                "import init from \"/assets/{js}?v={ver}\";\ninit(\"/assets/{wasm}?v={ver}\");\n"
+                "import init from \"/assets/{js}?v={ver}\";\ninit({{ module_or_path: \"/assets/{wasm}?v={ver}\" }});\n"
             )
         } else {
             format!("import init from \"/assets/{js}?v={ver}\";\ninit();\n")

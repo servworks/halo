@@ -98,6 +98,10 @@ impl HaloWebPlugin for VecoWebPlugin {
     }
 }
 
+/// Context signal owned by `VecoView` so repo-open fetches outlive unmounted child pages.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingRepoOpen(pub Signal<Option<(String, RepoTab)>>);
+
 /// Active non-repo sub-page (e.g., viewing a specific org or user profile).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum VecoPage {
@@ -125,6 +129,22 @@ pub fn VecoView(
     let mut last_nav_seq = use_signal(|| *nav_seq.peek());
     let mut page = use_signal(VecoPage::default);
     let mut active_settings_sub = use_signal(|| "options".to_owned());
+    let mut pending_open = use_signal(|| Option::<(String, RepoTab)>::None);
+    use_context_provider(|| PendingRepoOpen(pending_open));
+
+    let t_open = transport.clone();
+    use_effect(move || {
+        let req = pending_open.read().clone();
+        if let Some((repo_full, tab)) = req {
+            pending_open.set(None);
+            let client = t_open.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.open_repo(&client, repo_full, tab).await;
+                store.set(st);
+            });
+        }
+    });
 
     // Register Veco keyboard shortcuts in the global `?` modal.
     use_effect(move || {
@@ -224,7 +244,6 @@ pub fn VecoView(
 
     // Clicking any top header tab exits the current repository or org detail view,
     // or jumps straight into a repository when selected from `Ctrl+K` (`repo:<full_name>`).
-    let t_nav = transport.clone();
     use_effect(move || {
         let seq = nav_seq();
         let tab_now = active_tab();
@@ -232,14 +251,9 @@ pub fn VecoView(
             last_nav_seq.set(seq);
             if let Some(repo_full) = tab_now.strip_prefix("repo:") {
                 let target = repo_full.to_owned();
-                let client = t_nav.clone();
                 page.set(VecoPage::Root);
                 store.write().prepare_open_repo(&target, RepoTab::Code);
-                spawn(async move {
-                    let mut st = store.read().clone();
-                    st.open_repo(&client, target, RepoTab::Code).await;
-                    store.set(st);
-                });
+                pending_open.set(Some((target, RepoTab::Code)));
                 return;
             }
             let mut st = store.write();
@@ -351,9 +365,10 @@ pub fn VecoView(
     // Keep repository settings subtab synchronized with RepoTab::Mirrors / RepoTab::Radicle
     use_effect(move || {
         let tab = store.read().active_tab;
-        if tab == RepoTab::Mirrors && active_settings_sub.peek().as_str() != "mirrors" {
+        let cur_sub = active_settings_sub.peek().clone();
+        if tab == RepoTab::Mirrors && cur_sub != "mirrors" {
             active_settings_sub.set("mirrors".to_owned());
-        } else if tab == RepoTab::Radicle && active_settings_sub.peek().as_str() != "radicle" {
+        } else if tab == RepoTab::Radicle && cur_sub != "radicle" {
             active_settings_sub.set("radicle".to_owned());
         }
     });

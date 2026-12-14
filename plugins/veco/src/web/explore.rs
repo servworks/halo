@@ -218,11 +218,15 @@ fn open_repo_action(
     mut store: Signal<VecoStore>,
 ) {
     store.write().prepare_open_repo(&repo_full_name, tab);
-    spawn(async move {
-        let mut st = store.read().clone();
-        st.open_repo(&transport, repo_full_name, tab).await;
-        store.set(st);
-    });
+    if let Some(mut pending) = try_consume_context::<super::PendingRepoOpen>() {
+        pending.0.set(Some((repo_full_name, tab)));
+    } else {
+        spawn(async move {
+            let mut st = store.read().clone();
+            st.open_repo(&transport, repo_full_name, tab).await;
+            store.set(st);
+        });
+    }
 }
 
 fn render_repo_flex_row(

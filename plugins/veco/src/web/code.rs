@@ -930,12 +930,12 @@ fn GoToFileBox(
             spawn(async move {
                 let mut st = store.read().clone();
                 st.load_all_files(&client, &rname, Some(&rref)).await;
-                if store
+                let same_repo = store
                     .read()
                     .active_repo
                     .as_ref()
-                    .is_some_and(|r| r.full_name == rname)
-                {
+                    .is_some_and(|r| r.full_name == rname);
+                if same_repo {
                     store.write().all_files = st.all_files;
                 }
             });

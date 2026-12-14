@@ -28,19 +28,21 @@ pub struct PluginShortcutsCtx(pub Signal<Vec<ShortcutHint>>);
 
 /// Replaces the dynamic command palette items contributed by the active plugin.
 pub fn set_palette_items(items: Vec<PaletteItem>) {
-    if let Some(mut ctx) = try_use_context::<DynamicPaletteCtx>()
-        && *ctx.0.peek() != items
-    {
-        ctx.0.set(items);
+    if let Some(mut ctx) = try_consume_context::<DynamicPaletteCtx>() {
+        let changed = *ctx.0.peek() != items;
+        if changed {
+            ctx.0.set(items);
+        }
     }
 }
 
 /// Replaces the plugin-specific keyboard shortcuts shown in the `?` shortcuts modal.
 pub fn set_plugin_shortcuts(items: Vec<ShortcutHint>) {
-    if let Some(mut ctx) = try_use_context::<PluginShortcutsCtx>()
-        && *ctx.0.peek() != items
-    {
-        ctx.0.set(items);
+    if let Some(mut ctx) = try_consume_context::<PluginShortcutsCtx>() {
+        let changed = *ctx.0.peek() != items;
+        if changed {
+            ctx.0.set(items);
+        }
     }
 }
 
