@@ -2221,7 +2221,41 @@ fn BlobView(
                     }
 
                     if blob.is_binary {
-                        div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
+                        if lower_path.ends_with(".gif")
+                            || lower_path.ends_with(".webp")
+                            || lower_path.ends_with(".png")
+                            || lower_path.ends_with(".apng")
+                            || lower_path.ends_with(".jpg")
+                            || lower_path.ends_with(".jpeg")
+                            || lower_path.ends_with(".avif")
+                        {
+                            div { class: "gbox-body",
+                                div { class: "svg-preview-box",
+                                    img { src: "{raw_url}", alt: "{blob.path}", style: "max-width:100%;max-height:560px" }
+                                }
+                            }
+                        } else if lower_path.ends_with(".mp4")
+                            || lower_path.ends_with(".m4v")
+                            || lower_path.ends_with(".webm")
+                            || lower_path.ends_with(".ogv")
+                            || lower_path.ends_with(".mov")
+                        {
+                            div { class: "gbox-body",
+                                div { class: "svg-preview-box",
+                                    video {
+                                        class: "md-video",
+                                        src: "{raw_url}",
+                                        controls: true,
+                                        autoplay: true,
+                                        r#loop: true,
+                                        muted: true,
+                                        playsinline: true,
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
+                        }
                     } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
                         div { class: "readme-body prose", dangerous_inner_html: "{md}" }
                     } else if has_rich_preview && rich_preview() && !show_blame() {

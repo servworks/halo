@@ -4353,4 +4353,18 @@ main button.ns-icon-btn:hover {
 .csv-preview-table th { background: var(--raised); font-weight: 600; }
 
 /* Pillar 4: Radicle P2P Topology SVG */
+.prose img {
+  max-width: 100%;
+  height: auto;
+}
+.prose video,
+.md-video {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1rem 0;
+  border-radius: var(--git-radius-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
 .rad-topo-svg { display: block; width: 100%; height: auto; max-height: 320px; }

@@ -882,6 +882,10 @@ async fn veco_raw_file(
         HeaderValue::from_str(&ct)
             .unwrap_or_else(|_| HeaderValue::from_static("text/plain; charset=utf-8")),
     );
+    rh.insert(
+        axum_header::ACCEPT_RANGES,
+        HeaderValue::from_static("bytes"),
+    );
     if q.download.unwrap_or(false) {
         let fname = q
             .path
@@ -891,6 +895,36 @@ async fn veco_raw_file(
             .replace('"', "_");
         if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
             rh.insert(axum_header::CONTENT_DISPOSITION, cd);
+        }
+    }
+    let total = bytes.len();
+    if let Some(range_hdr) = headers
+        .get(axum_header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("bytes="))
+        && let Some((start_s, end_s)) = range_hdr.split_once('-')
+        && total > 0
+    {
+        let start = if start_s.is_empty() {
+            let suffix = end_s.parse::<usize>().unwrap_or(0);
+            total.saturating_sub(suffix)
+        } else {
+            start_s.parse::<usize>().unwrap_or(0)
+        };
+        let end = if start_s.is_empty() || end_s.is_empty() {
+            total - 1
+        } else {
+            end_s.parse::<usize>().unwrap_or(total - 1).min(total - 1)
+        };
+        if start <= end && start < total {
+            let slice = bytes.slice(start..=end);
+            if let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                rh.insert(axum_header::CONTENT_RANGE, cr);
+            }
+            if let Ok(cl) = HeaderValue::from_str(&slice.len().to_string()) {
+                rh.insert(axum_header::CONTENT_LENGTH, cl);
+            }
+            return Ok((StatusCode::PARTIAL_CONTENT, rh, slice).into_response());
         }
     }
     Ok((StatusCode::OK, rh, bytes).into_response())
@@ -8792,10 +8826,16 @@ fn content_type_for_path(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "png" => "image/png",
+        "apng" => "image/apng",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
         "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" | "ogg" => "video/ogg",
+        "mov" => "video/quicktime",
         "pdf" => "application/pdf",
         "json" => "application/json; charset=utf-8",
         "xml" => "application/xml; charset=utf-8",

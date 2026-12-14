@@ -236,21 +236,29 @@ pub fn render_markdown_rich(src: &str, ctx: &MarkdownRenderCtx<'_>) -> RenderedM
                     }
                 }
                 let resolved_src = rewrite_image_url(dest_url.as_ref(), ctx);
-                let title_attr = if title.is_empty() {
-                    String::new()
+                if let Some(video_mime) = video_mime_for_url(dest_url.as_ref()) {
+                    let vid_html = format!(
+                        r#"<video class="md-video" controls autoplay loop muted playsinline preload="metadata"><source src="{}" type="{video_mime}"></video>"#,
+                        html_escape(&resolved_src)
+                    );
+                    out_events.push(Event::Html(vid_html.into()));
                 } else {
-                    format!(r#" title="{}""#, html_escape(title.as_ref()))
-                };
-                let img_html = format!(
-                    r#"<img src="{}" alt="{}" loading="lazy"{title_attr}>"#,
-                    html_escape(&resolved_src),
-                    html_escape(&alt)
-                );
-                out_events.push(Event::Html(img_html.into()));
+                    let title_attr = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!(r#" title="{}""#, html_escape(title.as_ref()))
+                    };
+                    let img_html = format!(
+                        r#"<img src="{}" alt="{}" loading="lazy"{title_attr}>"#,
+                        html_escape(&resolved_src),
+                        html_escape(&alt)
+                    );
+                    out_events.push(Event::Html(img_html.into()));
+                }
             }
 
             Event::Html(raw) | Event::InlineHtml(raw) => {
-                let rewritten = rewrite_raw_html_img_srcs(raw.as_ref(), ctx);
+                let rewritten = rewrite_raw_html_media_srcs(raw.as_ref(), ctx);
                 out_events.push(Event::Html(rewritten.into()));
                 i += 1;
             }
@@ -376,16 +384,37 @@ fn rewrite_link_open(dest: &str, title: &str, ctx: &MarkdownRenderCtx<'_>) -> Op
     None
 }
 
-/// Rewrites relative `src="..."` attributes on raw HTML `<img>` tags in Markdown.
-fn rewrite_raw_html_img_srcs(raw: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
-    if ctx.repo.is_none() || !raw.to_ascii_lowercase().contains("<img") {
+fn video_mime_for_url(dest: &str) -> Option<&'static str> {
+    let clean = dest.split(['?', '#']).next().unwrap_or(dest).trim();
+    let ext = clean.rsplit('.').next()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "ogv" | "ogg" => Some("video/ogg"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
+/// Rewrites relative `src="..."` and `poster="..."` attributes on raw HTML `<img>`, `<video>`, and `<source>` tags.
+fn rewrite_raw_html_media_srcs(raw: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
+    let low = raw.to_ascii_lowercase();
+    if ctx.repo.is_none()
+        || (!low.contains("<img") && !low.contains("<video") && !low.contains("<source"))
+    {
         return raw.to_owned();
     }
+    let step1 = rewrite_html_attr(raw, "src=", ctx);
+    rewrite_html_attr(&step1, "poster=", ctx)
+}
+
+fn rewrite_html_attr(raw: &str, attr: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
     let mut out = String::with_capacity(raw.len() + 64);
     let mut rest = raw;
-    while let Some(pos) = rest.to_ascii_lowercase().find("src=") {
-        out.push_str(&rest[..pos + 4]);
-        rest = &rest[pos + 4..];
+    let alen = attr.len();
+    while let Some(pos) = rest.to_ascii_lowercase().find(attr) {
+        out.push_str(&rest[..pos + alen]);
+        rest = &rest[pos + alen..];
         let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else {
             continue;
         };
@@ -500,7 +529,7 @@ fn sanitize_rich_html(raw_html: &str) -> String {
     let mut cleaner = ammonia::Builder::default();
     cleaner.add_tags([
         "details", "summary", "button", "svg", "defs", "marker", "path", "rect", "polygon",
-        "circle", "line", "text", "g",
+        "circle", "line", "text", "g", "video", "source", "picture",
     ]);
     cleaner.add_allowed_classes(
         "span",
@@ -536,6 +565,7 @@ fn sanitize_rich_html(raw_html: &str) -> String {
     cleaner.add_allowed_classes("a", &["md-anchor"]);
     cleaner.add_allowed_classes("button", &["md-code-copy"]);
     cleaner.add_allowed_classes("svg", &["md-mermaid-svg"]);
+    cleaner.add_allowed_classes("video", &["md-video"]);
     cleaner.add_tag_attributes("h1", &["id"]);
     cleaner.add_tag_attributes("h2", &["id"]);
     cleaner.add_tag_attributes("h3", &["id"]);
@@ -552,7 +582,23 @@ fn sanitize_rich_html(raw_html: &str) -> String {
         ],
     );
     cleaner.add_tag_attributes("button", &["type"]);
-    cleaner.add_tag_attributes("img", &["loading"]);
+    cleaner.add_tag_attributes("img", &["loading", "width", "height"]);
+    cleaner.add_tag_attributes(
+        "video",
+        &[
+            "src",
+            "poster",
+            "controls",
+            "autoplay",
+            "loop",
+            "muted",
+            "playsinline",
+            "preload",
+            "width",
+            "height",
+        ],
+    );
+    cleaner.add_tag_attributes("source", &["src", "srcset", "type", "media"]);
     cleaner.add_tag_attributes("details", &["open"]);
     cleaner.add_tag_attributes("svg", &["viewBox", "width", "height", "role", "aria-label"]);
     cleaner.add_tag_attributes(
@@ -723,5 +769,15 @@ flowchart LR
         );
         assert!(out.html.contains(&expected));
         assert_eq!(crate::protocol::language_color("FOL"), "#b380ff");
+
+        let media = render_markdown_rich(
+            "![walkthrough](media/demo.mp4)\n\n![anim](media/spin.webp)\n\n<video controls loop muted playsinline><source src=\"media/clip.webm\" type=\"video/webm\"></video>",
+            &ctx,
+        );
+        assert!(media.html.contains("<video"));
+        assert!(media.html.contains("type=\"video/mp4\""));
+        assert!(media.html.contains("media%2Fdemo.mp4"));
+        assert!(media.html.contains("media%2Fspin.webp"));
+        assert!(media.html.contains("media%2Fclip.webm"));
     }
 }
