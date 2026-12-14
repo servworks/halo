@@ -206,6 +206,7 @@ fn App() -> Element {
         .first()
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
+    let default_tab_val = default_tab.clone();
     let initial_hash_tab = web_sys::window()
         .and_then(|w| w.location().hash().ok())
         .and_then(|h| h.strip_prefix("#tab=").map(str::to_owned))
@@ -214,6 +215,7 @@ fn App() -> Element {
     let mut active_tab = use_signal(move || initial_hash_tab.unwrap_or(default_tab));
     let mut nav_seq = use_signal(|| 0u64);
     let mut user_picked_tab = use_signal(move || has_hash);
+    let mut default_tab_sig = use_signal(move || default_tab_val);
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
 
@@ -260,20 +262,37 @@ fn App() -> Element {
         let _ = win.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
         closure.forget();
 
-        let hash_cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(tab) = web_sys::window()
-                .and_then(|w| w.location().hash().ok())
-                .and_then(|h| h.strip_prefix("#tab=").map(str::to_owned))
-                .filter(|s| !s.is_empty())
-                && tab != active_tab()
-            {
-                user_picked_tab.set(true);
-                active_tab.set(tab);
-                nav_seq.set(nav_seq() + 1);
+        let sync_tab_from_url = move || {
+            let Some(win) = web_sys::window() else {
+                return;
+            };
+            let pathname = win.location().pathname().unwrap_or_else(|_| "/".to_owned());
+            if pathname != "/" && !pathname.is_empty() {
+                return;
             }
-        });
+            let hash = win.location().hash().unwrap_or_default();
+            let target_tab = if let Some(t) = hash.strip_prefix("#tab=").filter(|s| !s.is_empty()) {
+                t.to_owned()
+            } else if hash.is_empty() {
+                default_tab_sig
+                    .try_peek()
+                    .map(|v| v.clone())
+                    .unwrap_or_default()
+            } else {
+                return;
+            };
+            let cur = active_tab.try_peek().map(|v| v.clone()).unwrap_or_default();
+            if !target_tab.is_empty() && target_tab != cur {
+                user_picked_tab.set(true);
+                active_tab.set(target_tab);
+                let next_seq = nav_seq.try_peek().map(|v| *v).unwrap_or(0) + 1;
+                nav_seq.set(next_seq);
+            }
+        };
+        let hash_cb = Closure::<dyn FnMut()>::new(sync_tab_from_url);
         let _ =
             win.add_event_listener_with_callback("hashchange", hash_cb.as_ref().unchecked_ref());
+        let _ = win.add_event_listener_with_callback("popstate", hash_cb.as_ref().unchecked_ref());
         hash_cb.forget();
     });
 
@@ -294,14 +313,16 @@ fn App() -> Element {
                 let mut cur_sess = None;
                 if let Ok(info) = sess_res {
                     client.set_csrf(info.csrf_token.clone());
-                    if !user_picked_tab()
-                        && let Some(compiled) = reg.get(&active_id)
+                    if let Some(compiled) = reg.get(&active_id)
                         && let Some((first_id, _)) = compiled
                             .nav_tabs_for_session(Some(&info))
                             .into_iter()
                             .next()
                     {
-                        active_tab.set(first_id);
+                        default_tab_sig.set(first_id.clone());
+                        if !user_picked_tab() {
+                            active_tab.set(first_id);
+                        }
                     }
                     cur_sess = Some(info.clone());
                     session.set(Some(info));
@@ -404,7 +425,20 @@ fn App() -> Element {
     let navigate_tab = move |t: String| {
         user_picked_tab.set(true);
         if let Some(win) = web_sys::window() {
-            let _ = win.location().set_hash(&format!("tab={t}"));
+            let target_url = if t == *default_tab_sig.peek() {
+                "/".to_owned()
+            } else {
+                format!("/#tab={t}")
+            };
+            let cur_path = win.location().pathname().unwrap_or_else(|_| "/".to_owned());
+            let cur_hash = win.location().hash().unwrap_or_default();
+            let cur_full = format!("{cur_path}{cur_hash}");
+            if cur_full != target_url
+                && let Ok(hist) = win.history()
+            {
+                let _ =
+                    hist.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&target_url));
+            }
         }
         active_tab.set(t);
         nav_seq.set(nav_seq() + 1);

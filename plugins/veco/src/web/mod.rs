@@ -151,6 +151,248 @@ pub enum VecoPage {
     RadicleHub,
 }
 
+/// Parsed browser URL route for Veco History API navigation (Back/Forward + deep links).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VecoRoute {
+    Root,
+    Page(VecoPage),
+    RepoTab {
+        repo: String,
+        tab: RepoTab,
+    },
+    RepoTree {
+        repo: String,
+        git_ref: String,
+        dir: String,
+    },
+    RepoBlob {
+        repo: String,
+        git_ref: String,
+        path: String,
+    },
+    RepoCommit {
+        repo: String,
+        sha: String,
+    },
+    RepoIssue {
+        repo: String,
+        num: Option<u64>,
+    },
+    RepoPatch {
+        repo: String,
+        num: Option<u64>,
+    },
+    RepoDocs {
+        repo: String,
+        slug: Option<String>,
+    },
+}
+
+pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
+    if let Some(repo) = &st.active_repo {
+        let base = format!("/{}", repo.full_name);
+        let cur_ref = st
+            .active_ref
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .unwrap_or(if repo.default_branch.is_empty() {
+                "main"
+            } else {
+                repo.default_branch.as_str()
+            });
+        return match st.active_tab {
+            RepoTab::Code => {
+                if let Some(blob) = &st.blob {
+                    format!("{base}/-/blob/{cur_ref}/{}", blob.path)
+                } else if let Some(tree) = st.tree.data()
+                    && !tree.path.is_empty()
+                {
+                    format!("{base}/-/tree/{cur_ref}/{}", tree.path)
+                } else {
+                    base
+                }
+            }
+            RepoTab::Commits => {
+                if let Some(c) = &st.active_commit {
+                    format!("{base}/-/commit/{}", c.sha)
+                } else {
+                    format!("{base}/-/commits")
+                }
+            }
+            RepoTab::Graph => format!("{base}/-/graph"),
+            RepoTab::Treemap => format!("{base}/-/treemap"),
+            RepoTab::Branches => format!("{base}/-/branches"),
+            RepoTab::Tags => format!("{base}/-/tags"),
+            RepoTab::Compare => format!("{base}/-/compare"),
+            RepoTab::Search => format!("{base}/-/search"),
+            RepoTab::Issues => {
+                if let Some(n) = st.active_issue_num {
+                    format!("{base}/-/issues/{n}")
+                } else {
+                    format!("{base}/-/issues")
+                }
+            }
+            RepoTab::Patches => {
+                if let Some(n) = st.active_patch_num {
+                    format!("{base}/-/patches/{n}")
+                } else {
+                    format!("{base}/-/patches")
+                }
+            }
+            RepoTab::Releases => format!("{base}/-/releases"),
+            RepoTab::Wiki => {
+                if let Some(ch) = &st.book_chapter {
+                    let is_first = st
+                        .book
+                        .as_ref()
+                        .and_then(|b| b.flat.first())
+                        .is_some_and(|f| f.slug == ch.slug);
+                    if is_first || ch.slug.is_empty() {
+                        format!("{base}/-/docs")
+                    } else {
+                        format!("{base}/-/docs/{}", ch.slug)
+                    }
+                } else {
+                    format!("{base}/-/docs")
+                }
+            }
+            RepoTab::Activity => format!("{base}/-/activity"),
+            RepoTab::Radicle => format!("{base}/-/radicle"),
+            RepoTab::Mirrors => format!("{base}/-/mirrors"),
+            RepoTab::Settings => format!("{base}/-/settings"),
+        };
+    }
+    match pg {
+        VecoPage::Root => "/".to_owned(),
+        VecoPage::Org(o) => format!("/org/{o}"),
+        VecoPage::OrgSettings(o) => format!("/org/{o}/settings"),
+        VecoPage::User(u) => format!("/u/{u}"),
+        VecoPage::MirrorsHub => "/mirrors".to_owned(),
+        VecoPage::RadicleHub => "/radicle".to_owned(),
+    }
+}
+
+pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
+    let trimmed = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('/');
+    if trimmed.is_empty() {
+        return VecoRoute::Root;
+    }
+    if trimmed == "mirrors" {
+        return VecoRoute::Page(VecoPage::MirrorsHub);
+    }
+    if trimmed == "radicle" {
+        return VecoRoute::Page(VecoPage::RadicleHub);
+    }
+    if let Some(rest) = trimmed.strip_prefix("org/")
+        && !trimmed.contains("/-/")
+    {
+        if let Some(org) = rest.strip_suffix("/settings")
+            && !org.is_empty()
+            && !org.contains('/')
+        {
+            return VecoRoute::Page(VecoPage::OrgSettings(org.to_owned()));
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            return VecoRoute::Page(VecoPage::Org(rest.to_owned()));
+        }
+    }
+    if let Some(user) = trimmed.strip_prefix("u/")
+        && !trimmed.contains("/-/")
+        && !user.is_empty()
+        && !user.contains('/')
+    {
+        return VecoRoute::Page(VecoPage::User(user.to_owned()));
+    }
+    if let Some((repo, op)) = trimmed.split_once("/-/")
+        && repo.contains('/')
+    {
+        let repo = repo.to_owned();
+        if let Some(rest) = op.strip_prefix("tree/")
+            && let Some((git_ref, dir)) = rest.split_once('/')
+        {
+            return VecoRoute::RepoTree {
+                repo,
+                git_ref: git_ref.to_owned(),
+                dir: dir.to_owned(),
+            };
+        }
+        if let Some(rest) = op.strip_prefix("blob/")
+            && let Some((git_ref, file_path)) = rest.split_once('/')
+        {
+            return VecoRoute::RepoBlob {
+                repo,
+                git_ref: git_ref.to_owned(),
+                path: file_path.to_owned(),
+            };
+        }
+        if let Some(sha) = op.strip_prefix("commit/")
+            && !sha.is_empty()
+        {
+            return VecoRoute::RepoCommit {
+                repo,
+                sha: sha.to_owned(),
+            };
+        }
+        if op == "issues" {
+            return VecoRoute::RepoIssue { repo, num: None };
+        }
+        if let Some(n_str) = op.strip_prefix("issues/") {
+            return VecoRoute::RepoIssue {
+                repo,
+                num: n_str.parse::<u64>().ok(),
+            };
+        }
+        if op == "patches" {
+            return VecoRoute::RepoPatch { repo, num: None };
+        }
+        if let Some(n_str) = op.strip_prefix("patches/") {
+            return VecoRoute::RepoPatch {
+                repo,
+                num: n_str.parse::<u64>().ok(),
+            };
+        }
+        if op == "docs" || op == "wiki" {
+            return VecoRoute::RepoDocs { repo, slug: None };
+        }
+        if let Some(slug) = op
+            .strip_prefix("docs/")
+            .or_else(|| op.strip_prefix("wiki/"))
+        {
+            return VecoRoute::RepoDocs {
+                repo,
+                slug: (!slug.is_empty()).then(|| slug.to_owned()),
+            };
+        }
+        let tab = match op {
+            "commits" => RepoTab::Commits,
+            "graph" => RepoTab::Graph,
+            "treemap" => RepoTab::Treemap,
+            "branches" => RepoTab::Branches,
+            "tags" => RepoTab::Tags,
+            "compare" => RepoTab::Compare,
+            "search" => RepoTab::Search,
+            "releases" => RepoTab::Releases,
+            "activity" => RepoTab::Activity,
+            "radicle" => RepoTab::Radicle,
+            "mirrors" => RepoTab::Mirrors,
+            "settings" => RepoTab::Settings,
+            _ => RepoTab::Code,
+        };
+        return VecoRoute::RepoTab { repo, tab };
+    }
+    if trimmed.contains('/') {
+        return VecoRoute::RepoTab {
+            repo: trimmed.to_owned(),
+            tab: RepoTab::Code,
+        };
+    }
+    VecoRoute::Root
+}
+
 #[component]
 pub fn VecoView(
     transport: BrowserTransport,
@@ -170,6 +412,194 @@ pub fn VecoView(
     use_context_provider(|| PendingRepoOpen(pending_open));
     let mut book_key_nav = use_signal(|| 0i8);
     use_context_provider(|| BookKeyNav(book_key_nav));
+
+    let init_path = use_hook(halo_plugin::kit::current_url_path);
+    let mut last_synced_url = use_signal(|| init_path.clone());
+    let mut restoring_history = use_signal(|| init_path != "/");
+    let mut popstate_req = use_signal(|| (init_path != "/").then_some(init_path));
+    let mut pop_bound = use_signal(|| false);
+
+    // Bind browser Back/Forward (`popstate`) listener once (writes Signal only, never calls spawn).
+    use_effect(move || {
+        if pop_bound() {
+            return;
+        }
+        pop_bound.set(true);
+        halo_plugin::kit::bind_window_popstate(move |path| {
+            popstate_req.set(Some(path));
+        });
+    });
+
+    // Apply URL route on initial deep-link load or browser Back/Forward (`popstate`).
+    let t_pop = transport.clone();
+    use_effect(move || {
+        let req = popstate_req.read().clone();
+        if let Some(path) = req {
+            popstate_req.set(None);
+            restoring_history.set(true);
+            last_synced_url.set(path.clone());
+            let route = parse_veco_url(&path);
+            let client = t_pop.clone();
+            spawn(async move {
+                match route {
+                    VecoRoute::Root => {
+                        let mut st = store.write();
+                        st.active_repo = None;
+                        st.blob = None;
+                        st.blame = None;
+                        st.active_commit = None;
+                        st.active_issue_num = None;
+                        st.active_patch_num = None;
+                        drop(st);
+                        page.set(VecoPage::Root);
+                    }
+                    VecoRoute::Page(pg) => {
+                        let mut st = store.write();
+                        st.active_repo = None;
+                        st.blob = None;
+                        st.blame = None;
+                        st.active_commit = None;
+                        st.active_issue_num = None;
+                        st.active_patch_num = None;
+                        drop(st);
+                        page.set(pg);
+                    }
+                    VecoRoute::RepoTab { repo, tab } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        let same_repo =
+                            st.active_repo.as_ref().is_some_and(|r| r.full_name == repo);
+                        if !same_repo {
+                            st.open_repo(&client, repo, tab).await;
+                        } else {
+                            st.active_tab = tab;
+                            st.blob = None;
+                            st.blame = None;
+                            st.active_commit = None;
+                            st.active_issue_num = None;
+                            st.active_patch_num = None;
+                            st.load_active_tab(&client).await;
+                        }
+                        store.set(st);
+                    }
+                    VecoRoute::RepoTree { repo, git_ref, dir } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo.clone(), RepoTab::Code).await;
+                        }
+                        st.active_tab = RepoTab::Code;
+                        st.active_ref = Some(git_ref.clone());
+                        st.blob = None;
+                        st.blame = None;
+                        if let Ok(t) = st.fetch_tree(&client, &repo, Some(&git_ref), &dir).await {
+                            st.tree = crate::state::LoadState::Ready(t);
+                        }
+                        store.set(st);
+                    }
+                    VecoRoute::RepoBlob {
+                        repo,
+                        git_ref,
+                        path: file_path,
+                    } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo.clone(), RepoTab::Code).await;
+                        }
+                        st.active_tab = RepoTab::Code;
+                        st.active_ref = Some(git_ref.clone());
+                        st.blame = None;
+                        if let Ok(b) = st
+                            .fetch_blob(&client, &repo, Some(&git_ref), &file_path)
+                            .await
+                        {
+                            st.blob = Some(b);
+                        }
+                        store.set(st);
+                    }
+                    VecoRoute::RepoCommit { repo, sha } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo.clone(), RepoTab::Commits).await;
+                        }
+                        st.active_tab = RepoTab::Commits;
+                        st.blob = None;
+                        if let Ok(detail) = st.fetch_commit_detail(&client, &repo, &sha).await {
+                            st.active_commit = Some(detail);
+                        }
+                        store.set(st);
+                    }
+                    VecoRoute::RepoIssue { repo, num } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo, RepoTab::Issues).await;
+                        } else {
+                            st.active_tab = RepoTab::Issues;
+                            st.load_active_tab(&client).await;
+                        }
+                        st.active_issue_num = num;
+                        store.set(st);
+                    }
+                    VecoRoute::RepoPatch { repo, num } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo, RepoTab::Patches).await;
+                        } else {
+                            st.active_tab = RepoTab::Patches;
+                            st.load_active_tab(&client).await;
+                        }
+                        st.active_patch_num = num;
+                        store.set(st);
+                    }
+                    VecoRoute::RepoDocs { repo, slug } => {
+                        page.set(VecoPage::Root);
+                        let mut st = store.read().clone();
+                        if !st.active_repo.as_ref().is_some_and(|r| r.full_name == repo) {
+                            st.open_repo(&client, repo.clone(), RepoTab::Wiki).await;
+                        } else {
+                            st.active_tab = RepoTab::Wiki;
+                            if st.book.is_none() {
+                                st.load_active_tab(&client).await;
+                            }
+                        }
+                        let target_slug = slug.or_else(|| {
+                            st.book
+                                .as_ref()
+                                .and_then(|b| b.flat.first())
+                                .map(|f| f.slug.clone())
+                        });
+                        if let Some(sl) = target_slug {
+                            let rref = st.active_ref.clone();
+                            let _ = st
+                                .load_book_chapter(&client, &repo, rref.as_deref(), &sl)
+                                .await;
+                        }
+                        store.set(st);
+                    }
+                }
+                let final_url = canonical_veco_url(&store.peek(), &page.peek());
+                last_synced_url.set(final_url);
+                restoring_history.set(false);
+            });
+        }
+    });
+
+    // Push canonical URL to browser history whenever in-app navigation changes state.
+    use_effect(move || {
+        let next_url = canonical_veco_url(&store.read(), &page.read());
+        if *restoring_history.peek() {
+            return;
+        }
+        let prev = last_synced_url.peek().clone();
+        if next_url != prev {
+            last_synced_url.set(next_url.clone());
+            halo_plugin::kit::push_url_path(&next_url);
+        }
+    });
 
     let t_open = transport.clone();
     use_effect(move || {
@@ -1673,5 +2103,52 @@ pub fn render_diff_table_interactive(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn parses_canonical_veco_urls_for_history_navigation() {
+        assert_eq!(parse_veco_url("/"), VecoRoute::Root);
+        assert_eq!(
+            parse_veco_url("/bresilla/roc"),
+            VecoRoute::RepoTab {
+                repo: "bresilla/roc".to_owned(),
+                tab: RepoTab::Code
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/org/team/app/-/docs/arch/storage"),
+            VecoRoute::RepoDocs {
+                repo: "org/team/app".to_owned(),
+                slug: Some("arch/storage".to_owned())
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/bresilla/roc/-/blob/develop/src/main.rs"),
+            VecoRoute::RepoBlob {
+                repo: "bresilla/roc".to_owned(),
+                git_ref: "develop".to_owned(),
+                path: "src/main.rs".to_owned()
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/bresilla/roc/-/graph"),
+            VecoRoute::RepoTab {
+                repo: "bresilla/roc".to_owned(),
+                tab: RepoTab::Graph
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/u/bresilla"),
+            VecoRoute::Page(VecoPage::User("bresilla".to_owned()))
+        );
+        assert_eq!(
+            parse_veco_url("/org/termworks/settings"),
+            VecoRoute::Page(VecoPage::OrgSettings("termworks".to_owned()))
+        );
     }
 }

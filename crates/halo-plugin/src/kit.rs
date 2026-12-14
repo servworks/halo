@@ -192,6 +192,54 @@ pub fn scroll_to_element_or_top(id: Option<&str>) {
     win.scroll_to_with_x_and_y(0.0, 0.0);
 }
 
+/// Returns the current browser pathname (always starting with `/`).
+pub fn current_url_path() -> String {
+    web_sys::window()
+        .and_then(|w| w.location().pathname().ok())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "/".to_owned())
+}
+
+/// Pushes a new browser history entry if the pathname differs from the current one.
+pub fn push_url_path(path: &str) {
+    let target = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    if current_url_path() == target {
+        return;
+    }
+    if let Some(hist) = web_sys::window().and_then(|w| w.history().ok()) {
+        let _ = hist.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&target));
+    }
+}
+
+/// Replaces the current browser history entry without creating a new back-stack step.
+pub fn replace_url_path(path: &str) {
+    let target = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    if let Some(hist) = web_sys::window().and_then(|w| w.history().ok()) {
+        let _ = hist.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&target));
+    }
+}
+
+/// Listens for browser Back/Forward (`popstate`) events and invokes `on_pop` with the new pathname.
+pub fn bind_window_popstate<F: FnMut(String) + 'static>(mut on_pop: F) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        on_pop(current_url_path());
+    });
+    let _ = win.add_event_listener_with_callback("popstate", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
 /// Registers a document-level click listener for in-app book/blob anchor navigation.
 pub fn bind_book_link_clicks<F: FnMut(&str, &str, &str) + 'static>(mut on_hit: F) {
     use wasm_bindgen::{JsCast, closure::Closure};
