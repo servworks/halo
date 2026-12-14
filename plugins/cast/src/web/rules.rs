@@ -1,7 +1,8 @@
 //! Repository Rules & Allowed Caches editor (matching legacy repo_rules view).
 
 use crate::protocol::{
-    RepoRulesCache, RepoRulesConfig, RepoRulesTrigger, RepoSettingsPayload, RepoSummary, RunSummary,
+    DISCOVERY_ROOTS, RepoRulesCache, RepoRulesConfig, RepoRulesTrigger, RepoSettingsPayload,
+    RepoSummary, RunSummary,
 };
 use crate::state::{CastStore, LoadState};
 use crate::web::{RepoRoute, RepoTab, repo_band_tabs, repo_runs_for, status_tone};
@@ -185,6 +186,7 @@ fn RepoRulesForm(
             cfg.lock_file.clone()
         }
     });
+    let mut discovery_roots = use_signal(|| cfg.discovery.clone());
 
     let mut allowed_caches_input = use_signal(|| settings.allowed_caches.join(" "));
 
@@ -240,6 +242,7 @@ fn RepoRulesForm(
                     v
                 }
             },
+            discovery: discovery_roots(),
             cache: RepoRulesCache {
                 default: {
                     let v = cache_default().trim().to_owned();
@@ -487,7 +490,7 @@ fn RepoRulesForm(
             details { class: "rules-extra",
                 summary {
                     "Build settings "
-                    span { class: "mute", "flake, output, lock file" }
+                    span { class: "mute", "flake, output, lock file, discovery ({discovery_roots().len()} roots)" }
                 }
                 div { class: "rules-grid",
                     label {
@@ -512,6 +515,37 @@ fn RepoRulesForm(
                             class: "wide",
                             value: "{lock_file}",
                             oninput: move |e| lock_file.set(e.value()),
+                        }
+                    }
+                }
+                div { class: "discovery-roots",
+                    span { class: "mute", "Discovery roots (leave empty for default)" }
+                    div { class: "discovery-grid",
+                        for root_name in DISCOVERY_ROOTS {
+                            {
+                                let rname = (*root_name).to_owned();
+                                let is_checked = discovery_roots().iter().any(|r| r == *root_name);
+                                rsx! {
+                                    label { class: "rules-check",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: is_checked,
+                                            onchange: move |e| {
+                                                let mut next = discovery_roots();
+                                                if e.checked() {
+                                                    if !next.iter().any(|x| x == &rname) {
+                                                        next.push(rname.clone());
+                                                    }
+                                                } else {
+                                                    next.retain(|x| x != &rname);
+                                                }
+                                                discovery_roots.set(next);
+                                            },
+                                        }
+                                        code { "{root_name}" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

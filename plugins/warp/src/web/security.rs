@@ -3,7 +3,7 @@
 use super::{IssuedBanner, WarpRoute, split_csv};
 use crate::protocol::{
     AddNodeGroupReq, AddPolicyRuleReq, AddPostureDefReq, AddTagDefReq, MintedWarpToken,
-    PostureRecheckReq, SimulatePolicyReq, WarpSnapshot, fmt_when, short_id,
+    PostureRecheckReq, SimulatePolicyReq, WarpSnapshot, fmt_when, short_id, simulate_policy,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
@@ -68,6 +68,9 @@ pub fn SecurityView(
     let mut sim_dst = use_signal(move || default_dst.clone());
     let mut sim_proto = use_signal(|| "tcp".to_owned());
     let mut sim_port = use_signal(|| "443".to_owned());
+    let mut matrix_proto = use_signal(|| "tcp".to_owned());
+    let mut matrix_port = use_signal(|| "443".to_owned());
+    let mut selected_cell = use_signal(|| Option::<(String, String)>::None);
 
     // Posture forms
     let init_enf = if snap.ops.posture_enforcement.is_empty() {
@@ -290,6 +293,10 @@ pub fn SecurityView(
                                                 td {
                                                     b { "{p.name}" }
                                                     span { class: "sub", "{scope}" }
+                                                    if let Some(pos) = &p.src_posture {
+                                                        " "
+                                                        Badge { label: format!("posture:{pos}"), tone: StatusTone::Warn }
+                                                    }
                                                 }
                                                 td { Badge { label: p.action.clone(), tone: if p.action == "allow" { StatusTone::Ok } else { StatusTone::Fail } } }
                                                 td { code { "{p.src}" } " → " code { "{p.dst}" } }
@@ -320,9 +327,193 @@ pub fn SecurityView(
                     }
                 }
             }
+
+            if !snap.policy_revisions.is_empty() {
+                section { class: "set",
+                    h3 { "Policy Revisions ({snap.policy_revisions.len()})" }
+                    div {
+                        table {
+                            thead { tr { th { class: "num", "rev" } th { "scope" } th { "source" } th { "content hash" } th { "when" } } }
+                            tbody {
+                                for rev in snap.policy_revisions.iter().take(20) {
+                                    {
+                                        let net_lbl = rev
+                                            .network_id
+                                            .as_deref()
+                                            .map(|nid| {
+                                                snap.networks
+                                                    .iter()
+                                                    .find(|n| n.id == nid)
+                                                    .map(|n| n.name.clone())
+                                                    .unwrap_or_else(|| short_id(nid, 10))
+                                            })
+                                            .unwrap_or_else(|| "org-wide".to_owned());
+                                        rsx! {
+                                            tr {
+                                                td { class: "num", code { "v{rev.version}" } }
+                                                td { code { "{net_lbl}" } }
+                                                td { code { if rev.source.is_empty() { "control" } else { "{rev.source}" } } }
+                                                td { code { "{short_id(&rev.content_hash, 16)}" } }
+                                                td { class: "mute", "{fmt_when(Some(&rev.created_at))}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if cur_tab == "simulator" {
+            {
+                let matrix_devs: Vec<_> = snap.devices.iter().take(16).cloned().collect();
+                let mp_num: u16 = matrix_port().parse().unwrap_or(443);
+                let mproto = matrix_proto();
+                let active_detail = selected_cell().map(|(s_id, d_id)| {
+                    let s_name = matrix_devs
+                        .iter()
+                        .find(|d| d.endpoint_id == s_id)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| short_id(&s_id, 10));
+                    let d_name = matrix_devs
+                        .iter()
+                        .find(|d| d.endpoint_id == d_id)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| short_id(&d_id, 10));
+                    let res = simulate_policy(&snap, &s_id, &d_id, &mproto, mp_num);
+                    (s_name, d_name, res)
+                });
+                rsx! {
+                    section { class: "set",
+                        h3 { "Interactive ACL Policy Matrix ({mproto}/{mp_num})" }
+                        div {
+                            div { class: "toolbar",
+                                div { class: "filter-pills", style: "margin: 0;",
+                                    for pr in ["tcp", "udp"] {
+                                        {
+                                            let p_owned = pr.to_owned();
+                                            let on = mproto == pr;
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if on { "fpill on" } else { "fpill" },
+                                                    onclick: move |_| matrix_proto.set(p_owned.clone()),
+                                                    "{pr}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for port_opt in [22u16, 80, 443, 5432] {
+                                        {
+                                            let ps = port_opt.to_string();
+                                            let on = mp_num == port_opt;
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if on { "fpill on" } else { "fpill" },
+                                                    onclick: move |_| matrix_port.set(ps.clone()),
+                                                    ":{port_opt}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    input {
+                                        r#type: "number",
+                                        min: "1",
+                                        max: "65535",
+                                        style: "width: 92px; height: 28px; padding: 0 8px;",
+                                        value: "{matrix_port}",
+                                        oninput: move |e| matrix_port.set(e.value()),
+                                    }
+                                }
+                            }
+                            if matrix_devs.is_empty() {
+                                div { class: "empty", "Enroll devices to evaluate the ACL heatmap." }
+                            } else {
+                                div { class: "acl-matrix-wrap",
+                                    table { class: "acl-matrix",
+                                        thead {
+                                            tr {
+                                                th { "src \\ dst" }
+                                                for dst in &matrix_devs {
+                                                    th { "{dst.name}" }
+                                                }
+                                            }
+                                        }
+                                        tbody {
+                                            for src in &matrix_devs {
+                                                tr {
+                                                    th { "{src.name}" }
+                                                    for dst in &matrix_devs {
+                                                        {
+                                                            if src.endpoint_id == dst.endpoint_id {
+                                                                rsx! { td { class: "acl-cell self", "—" } }
+                                                            } else {
+                                                                let eval = simulate_policy(
+                                                                    &snap,
+                                                                    &src.endpoint_id,
+                                                                    &dst.endpoint_id,
+                                                                    &mproto,
+                                                                    mp_num,
+                                                                );
+                                                                let is_sel = selected_cell().as_ref()
+                                                                    == Some(&(src.endpoint_id.clone(), dst.endpoint_id.clone()));
+                                                                let base = if eval.matched_rule.is_none() {
+                                                                    "acl-cell default"
+                                                                } else if eval.allowed {
+                                                                    "acl-cell allow"
+                                                                } else {
+                                                                    "acl-cell deny"
+                                                                };
+                                                                let cls = if is_sel { format!("{base} selected") } else { base.to_owned() };
+                                                                let lbl = if eval.allowed {
+                                                                    if eval.matched_rule.is_some() { "ALLOW" } else { "DEF✓" }
+                                                                } else if eval.matched_rule.is_some() {
+                                                                    "DENY"
+                                                                } else {
+                                                                    "DEF✕"
+                                                                };
+                                                                let sid = src.endpoint_id.clone();
+                                                                let did = dst.endpoint_id.clone();
+                                                                let tip = eval.reason.clone();
+                                                                rsx! {
+                                                                    td {
+                                                                        class: "{cls}",
+                                                                        title: "{tip}",
+                                                                        onclick: move |_| selected_cell.set(Some((sid.clone(), did.clone()))),
+                                                                        "{lbl}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some((sn, dn, res)) = active_detail {
+                                    div { class: if res.allowed { "sim-result ok" } else { "sim-result fail" },
+                                        Badge {
+                                            label: if res.allowed { "ALLOW" } else { "DENY" },
+                                            tone: if res.allowed { StatusTone::Ok } else { StatusTone::Fail }
+                                        }
+                                        code { "{sn} → {dn} ({mproto}/{mp_num})" }
+                                        if let Some(rule) = &res.matched_rule {
+                                            Badge { label: format!("rule: {rule}"), tone: StatusTone::None }
+                                        } else {
+                                            Badge { label: "default network policy", tone: StatusTone::Warn }
+                                        }
+                                        span { "{res.reason}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             section { class: "set",
                 h3 { "Policy Simulator" }
                 div {
@@ -819,19 +1010,55 @@ pub fn SecurityView(
                         div { class: "empty", "No node groups configured." }
                     } else {
                         table {
-                            thead { tr { th { "group" } th { "description" } th { "members" } th { "" } } }
+                            thead { tr { th { "group" } th { "HA failover" } th { "description" } th { "members" } th { "" } } }
                             tbody {
                                 for g in &snap.node_groups {
                                     {
                                         let gid = g.id.clone();
                                         let c = transport.clone();
+                                        let leader_name = g.active_endpoint_id.as_deref().map(|ep| {
+                                            snap.devices
+                                                .iter()
+                                                .find(|d| d.endpoint_id == ep)
+                                                .map(|d| d.name.clone())
+                                                .unwrap_or_else(|| short_id(ep, 8))
+                                        });
                                         rsx! {
                                             tr {
                                                 td { code { "group:{g.name}" } }
+                                                td {
+                                                    if g.ha_enabled {
+                                                        Badge { label: "HA enabled", tone: StatusTone::Ok }
+                                                        if let Some(leader) = leader_name {
+                                                            " "
+                                                            Badge { label: format!("leader: {leader}"), tone: StatusTone::Ok }
+                                                        }
+                                                    } else {
+                                                        span { class: "mute", "standard" }
+                                                    }
+                                                }
                                                 td { if g.description.is_empty() { "—" } else { "{g.description}" } }
                                                 td {
                                                     span { class: "tag-list",
-                                                        if g.endpoint_ids.is_empty() {
+                                                        if !g.members.is_empty() {
+                                                            for m in &g.members {
+                                                                {
+                                                                    let lbl = snap
+                                                                        .devices
+                                                                        .iter()
+                                                                        .find(|d| d.endpoint_id == m.endpoint_id)
+                                                                        .map(|d| d.name.clone())
+                                                                        .unwrap_or_else(|| short_id(&m.endpoint_id, 8));
+                                                                    let is_leader = g.active_endpoint_id.as_deref() == Some(m.endpoint_id.as_str());
+                                                                    rsx! {
+                                                                        Badge {
+                                                                            label: format!("{lbl} (p{})", m.priority),
+                                                                            tone: if is_leader { StatusTone::Ok } else { StatusTone::None }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else if g.endpoint_ids.is_empty() {
                                                             span { class: "mute", "empty" }
                                                         } else {
                                                             for ep in &g.endpoint_ids {

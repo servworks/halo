@@ -203,6 +203,17 @@
   color: var(--mute);
   font-size: var(--site-font-small);
 }
+.site-palette-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--mute);
+  font-size: var(--site-font-tiny);
+}
 @container service-palette (max-width: 310px) {
   .site-palette-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 2px 8px; }
   .site-palette-desc, .site-palette-meta { grid-column: 2; min-width: 0; }

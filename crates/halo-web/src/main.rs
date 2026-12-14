@@ -7,10 +7,13 @@ use dioxus::prelude::*;
 use external::ExternalPluginView;
 use halo_core::{HaloTransportExt, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs};
 use halo_plugin::{
-    kit::{CommandPalette, FlashBanner, Header},
+    kit::{
+        CommandPalette, DynamicPaletteCtx, Header, PluginShortcutsCtx, ShortcutHint,
+        ShortcutsModal, ToastItem, ToastStack,
+    },
     web::{BrowserTransport, WebHost},
 };
-use halo_protocol::{Flash, PluginManifest, SessionInfo, normalize_plugin_id};
+use halo_protocol::{Flash, FlashKind, PluginManifest, SessionInfo, normalize_plugin_id};
 use registry::WebPluginRegistry;
 use wasm_bindgen::{JsCast, closure::Closure};
 
@@ -35,24 +38,78 @@ fn detect_app() -> String {
 }
 
 fn load_prefs() -> UiPrefs {
-    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
-        return UiPrefs::default();
-    };
-    storage
-        .get_item("halo_prefs")
-        .ok()
-        .flatten()
+    let mut prefs = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("halo_prefs").ok().flatten())
         .and_then(|raw| serde_json::from_str::<UiPrefs>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        if let Ok(Some(t)) = storage.get_item("site-theme") {
+            prefs.theme = match t.as_str() {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => ThemeMode::System,
+            };
+        }
+        if let Ok(Some(h)) = storage.get_item("accent-hue")
+            && let Ok(hue) = h.parse::<u16>()
+        {
+            prefs.set_hue(hue);
+        }
+        if let Ok(Some(z)) = storage.get_item("site-zoom")
+            && let Ok(zf) = z.parse::<f64>()
+        {
+            let pct = (zf * 100.0).round() as u16;
+            prefs.zoom_pct = pct.clamp(70, 200);
+        }
+    }
+    prefs
+}
+
+fn write_shared_cookie(win: &web_sys::Window, name: &str, val: &str, max_age: u32) {
+    let Some(doc) = win.document() else {
+        return;
+    };
+    let Ok(html_doc) = doc.dyn_into::<web_sys::HtmlDocument>() else {
+        return;
+    };
+    let host = win.location().hostname().unwrap_or_default();
+    let shared = host == "bresilla.com" || host.ends_with(".bresilla.com");
+    let secure = win.location().protocol().ok().as_deref() == Some("https:");
+    let mut c = format!("{name}={val}; Path=/; SameSite=Lax");
+    if max_age > 0 {
+        c.push_str(&format!("; Max-Age={max_age}"));
+    }
+    if shared {
+        c.push_str("; Domain=.bresilla.com");
+    }
+    if secure {
+        c.push_str("; Secure");
+    }
+    let _ = html_doc.set_cookie(&c);
 }
 
 fn apply_and_save_prefs(prefs: &UiPrefs) {
     if let Some(win) = web_sys::window() {
-        if let Ok(Some(storage)) = win.local_storage()
-            && let Ok(json) = serde_json::to_string(prefs)
-        {
-            let _ = storage.set_item("halo_prefs", &json);
+        let theme_str = match prefs.theme {
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+            ThemeMode::System => "system",
+        };
+        let zoom_f = (prefs.zoom_pct as f64) / 100.0;
+        let zoom_str = format!("{zoom_f:.2}");
+        let hue_str = prefs.accent_hue.to_string();
+        if let Ok(Some(storage)) = win.local_storage() {
+            if let Ok(json) = serde_json::to_string(prefs) {
+                let _ = storage.set_item("halo_prefs", &json);
+            }
+            let _ = storage.set_item("site-theme", theme_str);
+            let _ = storage.set_item("accent-hue", &hue_str);
+            let _ = storage.set_item("site-zoom", &zoom_str);
         }
+        write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_hue", &hue_str, 0);
+        write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()
         {
@@ -71,10 +128,33 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                 let style = html_el.style();
                 let _ =
                     style.set_property("--accent", &format!("hsl({} 65% 50%)", prefs.accent_hue));
-                let _ = style.set_property("font-size", &format!("{}%", prefs.zoom_pct));
+                if prefs.zoom_pct == 100 {
+                    let _ = style.remove_property("zoom");
+                } else {
+                    let _ = style.set_property("zoom", &zoom_str);
+                }
             }
         }
     }
+}
+
+fn is_editable_target(ev: &web_sys::KeyboardEvent) -> bool {
+    let Some(target) = ev.target() else {
+        return false;
+    };
+    let Ok(el) = target.dyn_into::<web_sys::Element>() else {
+        return false;
+    };
+    if el
+        .closest("input,textarea,select,[contenteditable='true']")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return true;
+    }
+    el.get_attribute("contenteditable")
+        .is_some_and(|v| v.is_empty() || v == "true")
 }
 
 #[component]
@@ -85,8 +165,15 @@ fn App() -> Element {
 
     let mut session = use_signal(|| Option::<SessionInfo>::None);
     let mut plugins = use_signal(Vec::<PluginManifest>::new);
-    let mut flash = use_signal(|| Option::<Flash>::None);
+    let mut toasts = use_signal(Vec::<ToastItem>::new);
+    let mut toast_seq = use_signal(|| 0u64);
     let mut prefs = use_signal(load_prefs);
+    let mut shortcuts_open = use_signal(|| false);
+
+    let dynamic_palette = use_signal(Vec::<PaletteItem>::new);
+    let plugin_shortcuts = use_signal(Vec::<ShortcutHint>::new);
+    use_context_provider(|| DynamicPaletteCtx(dynamic_palette));
+    use_context_provider(|| PluginShortcutsCtx(plugin_shortcuts));
 
     let active_manifest = plugins()
         .into_iter()
@@ -130,7 +217,13 @@ fn App() -> Element {
 
     let mut palette = use_signal(|| PaletteState::for_plugins(&app_id, &[], Vec::new()));
 
-    // Global Ctrl+K / Cmd+K & Escape shortcut handler
+    // Keep plugin-contributed dynamic items synchronized into the command palette.
+    use_effect(move || {
+        let items = dynamic_palette();
+        palette.write().set_dynamic_items(items);
+    });
+
+    // Global keyboard bindings: Ctrl/Cmd+K, /, ?, and Escape.
     use_effect(move || {
         let Some(win) = web_sys::window() else {
             return;
@@ -140,16 +233,51 @@ fn App() -> Element {
                 let key = ev.key();
                 if (ev.ctrl_key() || ev.meta_key()) && key.eq_ignore_ascii_case("k") {
                     ev.prevent_default();
+                    shortcuts_open.set(false);
                     palette.write().toggle();
-                } else if key == "Escape" && palette().open {
-                    palette.write().close();
+                    return;
+                }
+                if key == "Escape" {
+                    if palette().open {
+                        palette.write().close();
+                    } else if shortcuts_open() {
+                        shortcuts_open.set(false);
+                    }
+                    return;
+                }
+                if ev.ctrl_key() || ev.meta_key() || ev.alt_key() || is_editable_target(&ev) {
+                    return;
+                }
+                if key == "/" && !palette().open {
+                    ev.prevent_default();
+                    shortcuts_open.set(false);
+                    palette.write().open_palette();
+                } else if key == "?" && !palette().open {
+                    ev.prevent_default();
+                    shortcuts_open.set(!shortcuts_open());
                 }
             });
         let _ = win.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
         closure.forget();
+
+        let hash_cb = Closure::<dyn FnMut()>::new(move || {
+            if let Some(tab) = web_sys::window()
+                .and_then(|w| w.location().hash().ok())
+                .and_then(|h| h.strip_prefix("#tab=").map(str::to_owned))
+                .filter(|s| !s.is_empty())
+                && tab != active_tab()
+            {
+                user_picked_tab.set(true);
+                active_tab.set(tab);
+                nav_seq.set(nav_seq() + 1);
+            }
+        });
+        let _ =
+            win.add_event_listener_with_callback("hashchange", hash_cb.as_ref().unchecked_ref());
+        hash_cb.forget();
     });
 
-    // Fetch session & plugin manifests on mount
+    // Fetch session & plugin manifests on mount.
     let t_boot = transport.clone();
     let app_boot = app_id.clone();
     let reg_boot = registry.clone();
@@ -161,6 +289,7 @@ fn App() -> Element {
             let active_id = app_boot.clone();
             let reg = reg_boot.clone();
             spawn(async move {
+                let mut cur_sess = None;
                 if let Ok(info) = client.session().await {
                     client.set_csrf(info.csrf_token.clone());
                     if !user_picked_tab()
@@ -172,29 +301,47 @@ fn App() -> Element {
                     {
                         active_tab.set(first_id);
                     }
+                    cur_sess = Some(info.clone());
                     session.set(Some(info));
                 }
                 if let Ok(resp) = client.list_plugins().await {
                     let list = resp.plugins;
-                    let tab_items: Vec<PaletteItem> = list
-                        .iter()
-                        .find(|p| p.id == active_id)
-                        .map(|m| {
-                            m.nav
-                                .iter()
-                                .map(|n| PaletteItem {
-                                    id: format!("tab:{}", n.id),
-                                    label: n.label.clone(),
-                                    description: format!("{} tab", m.title),
-                                    icon: m.icon.clone(),
-                                    kind: PaletteKind::Route,
-                                    target: format!("tab:{}", n.id),
-                                    is_current: false,
+                    let visible_tabs: Vec<(String, String)> =
+                        if let Some(compiled) = reg.get(&active_id) {
+                            compiled.nav_tabs_for_session(cur_sess.as_ref())
+                        } else {
+                            list.iter()
+                                .find(|p| p.id == active_id)
+                                .map(|m| {
+                                    m.nav
+                                        .iter()
+                                        .map(|n| (n.id.clone(), n.label.clone()))
+                                        .collect()
                                 })
-                                .collect()
+                                .unwrap_or_default()
+                        };
+                    let app_meta = list.iter().find(|p| p.id == active_id);
+                    let app_title = app_meta
+                        .map(|m| m.title.clone())
+                        .unwrap_or_else(|| active_id.clone());
+                    let app_icon = app_meta
+                        .map(|m| m.icon.clone())
+                        .unwrap_or_else(|| "box".to_owned());
+                    let tab_items: Vec<PaletteItem> = visible_tabs
+                        .into_iter()
+                        .map(|(id, label)| PaletteItem {
+                            id: format!("tab:{id}"),
+                            label,
+                            description: format!("{app_title} tab"),
+                            icon: app_icon.clone(),
+                            kind: PaletteKind::Route,
+                            target: format!("tab:{id}"),
+                            is_current: false,
                         })
-                        .unwrap_or_default();
-                    palette.set(PaletteState::for_plugins(&active_id, &list, tab_items));
+                        .collect();
+                    let mut next_pal = PaletteState::for_plugins(&active_id, &list, tab_items);
+                    next_pal.set_dynamic_items(dynamic_palette());
+                    palette.set(next_pal);
                     plugins.set(list);
                 }
             });
@@ -210,7 +357,7 @@ fn App() -> Element {
         .map(|m| m.icon.clone())
         .unwrap_or_else(|| "box".to_owned());
 
-    // Keep document.title synchronized with active tab & app title
+    // Keep document.title synchronized with active tab & app title.
     {
         let title_now = header_title.clone();
         let tab_now = active_tab();
@@ -219,7 +366,27 @@ fn App() -> Element {
         }
     }
 
-    let on_flash = EventHandler::new(move |f: Flash| flash.set(Some(f)));
+    let on_flash = EventHandler::new(move |f: Flash| {
+        let id = toast_seq() + 1;
+        toast_seq.set(id);
+        let auto_dismiss = matches!(f.kind, FlashKind::Info | FlashKind::Success);
+        {
+            let mut list = toasts.write();
+            list.push(ToastItem { id, flash: f });
+            while list.len() > 4 {
+                list.remove(0);
+            }
+        }
+        if auto_dismiss && let Some(win) = web_sys::window() {
+            let cb = Closure::once_into_js(move || {
+                toasts.write().retain(|t| t.id != id);
+            });
+            let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                4500,
+            );
+        }
+    });
 
     let host_manifest = active_manifest
         .clone()
@@ -239,6 +406,53 @@ fn App() -> Element {
         }
         active_tab.set(t);
         nav_seq.set(nav_seq() + 1);
+    };
+
+    let on_palette_action = move |act: String| match act.as_str() {
+        "theme:dark" => {
+            let mut next = prefs();
+            next.theme = ThemeMode::Dark;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "theme:light" => {
+            let mut next = prefs();
+            next.theme = ThemeMode::Light;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "theme:system" => {
+            let mut next = prefs();
+            next.theme = ThemeMode::System;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "zoom:in" => {
+            let mut next = prefs();
+            next.zoom_in();
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "zoom:out" => {
+            let mut next = prefs();
+            next.zoom_out();
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "zoom:reset" => {
+            let mut next = prefs();
+            next.reset_zoom();
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "accent:random" => {
+            let mut next = prefs();
+            next.set_hue(next.accent_hue.wrapping_add(73));
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "shortcuts" => shortcuts_open.set(true),
+        _ => {}
     };
 
     rsx! {
@@ -262,12 +476,18 @@ fn App() -> Element {
             palette: palette,
             on_close: move |_| palette.write().close(),
             on_navigate_tab: navigate_tab,
+            on_action: on_palette_action,
+        }
+        ShortcutsModal {
+            open: shortcuts_open(),
+            plugin_shortcuts: plugin_shortcuts(),
+            on_close: move |_| shortcuts_open.set(false),
+        }
+        ToastStack {
+            toasts: toasts(),
+            on_dismiss: move |id: u64| toasts.write().retain(|t| t.id != id),
         }
         main {
-            FlashBanner {
-                flash: flash(),
-                on_dismiss: move |_| flash.set(None),
-            }
             if let Some(plugin) = registry.get(&app_id) {
                 {plugin.render(web_host, on_flash)}
             } else if active_manifest.is_some() {

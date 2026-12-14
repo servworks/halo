@@ -1,10 +1,10 @@
-//! Cluster status page with 4 sub-tabs: Overview, Servers, Disks & Pools, and Health & Ops.
+//! Cluster status page with 4 sub-tabs: Overview (including live Prometheus metrics), Servers, Storage, and Health & Ops.
 
 use crate::state::{ClusterTab, LoadState, SiloStore};
 use dioxus::prelude::*;
-use halo_core::format::{bar_state, format_bytes};
+use halo_core::format::{bar_state, format_bytes, format_count};
 use halo_plugin::{
-    kit::{Badge, BandTab, Icon, PageBand, StatusDot, UsageBar},
+    kit::{Badge, BandTab, Icon, PageBand, SkeletonTiles, StatusDot, UsageBar},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -19,7 +19,7 @@ pub fn ClusterView(
     let current = store.read().clone();
     let tab = current.cluster_tab;
 
-    let (summary_el, servers_cnt, disks_cnt) = match current.cluster.data() {
+    let (summary_el, servers_cnt, disks_cnt, storage_label) = match current.cluster.data() {
         Some(info) => {
             let health_tone = if info.servers_offline > 0 || info.drives_offline > 0 {
                 StatusTone::Fail
@@ -31,12 +31,17 @@ pub fn ClusterView(
             let buckets = info.buckets;
             let objects = info.objects;
             let latency = info.latency_ms;
+            let lbl = if info.mode.eq_ignore_ascii_case("fs") {
+                "Storage"
+            } else {
+                "Disks & Pools"
+            };
             let el = rsx! {
                 Badge { label: status, tone: health_tone }
                 if let Some(v) = version.filter(|s| !s.is_empty()) {
                     Badge { label: v, tone: StatusTone::None }
                 }
-                Badge { label: format!("{buckets} buckets · {objects} objects"), tone: StatusTone::None }
+                Badge { label: format!("{buckets} buckets · {} objects", format_count(objects)), tone: StatusTone::None }
                 if let Some(ms) = latency {
                     Badge { label: format!("{ms:.1} ms"), tone: StatusTone::Ok }
                 }
@@ -45,9 +50,10 @@ pub fn ClusterView(
                 Some(el),
                 Some(info.servers.len().to_string()),
                 Some(info.disks.len().to_string()),
+                lbl,
             )
         }
-        None => (None, None, None),
+        None => (None, None, None, "Storage"),
     };
 
     let tabs = vec![
@@ -69,7 +75,7 @@ pub fn ClusterView(
         },
         BandTab {
             id: "disks".to_owned(),
-            label: "Disks & Pools".to_owned(),
+            label: storage_label.to_owned(),
             icon: "disk".to_owned(),
             count: disks_cnt,
             tone: StatusTone::None,
@@ -104,8 +110,9 @@ pub fn ClusterView(
 
         match &current.cluster {
             LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
-            LoadState::Idle | LoadState::Loading => rsx! { div { class: "card empty mute", "Loading cluster status…" } },
+            LoadState::Idle | LoadState::Loading => rsx! { SkeletonTiles { count: 4 } },
             LoadState::Ready(info) => {
+                let is_fs_mode = info.mode.eq_ignore_ascii_case("fs");
                 let share = if info.total_bytes > 0 {
                     info.used_bytes as f64 / info.total_bytes as f64
                 } else {
@@ -155,7 +162,25 @@ pub fn ClusterView(
                         }
                     },
                     ClusterTab::Disks => rsx! {
-                        if !info.pools.is_empty() {
+                        if is_fs_mode {
+                            section { class: "set",
+                                h3 { "Filesystem Storage (fs mode)" }
+                                div {
+                                    p { class: "mute", style: "margin-top: 0;",
+                                        "This silo instance runs in single-node filesystem gateway mode; erasure coding pools apply only to distributed deployments."
+                                    }
+                                    dl { class: "kv",
+                                        dt { "Storage mode" } dd { Badge { label: "fs".to_owned(), tone: StatusTone::Ok } }
+                                        dt { "Buckets" } dd { "{info.buckets}" }
+                                        dt { "Total objects" } dd { "{format_count(info.objects)}" }
+                                        dt { "Used bytes" } dd { "{format_bytes(info.used_bytes)}" }
+                                        if info.total_bytes > 0 {
+                                            dt { "Capacity" } dd { UsageBar { ratio: share } }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !info.pools.is_empty() {
                             section { class: "set",
                                 h3 { "Storage Pools" }
                                 div {
@@ -194,13 +219,13 @@ pub fn ClusterView(
                         }
 
                         section { class: "set",
-                            h3 { "Drives" }
+                            h3 { if is_fs_mode { "Storage Root" } else { "Drives" } }
                             div {
                                 if info.disks.is_empty() {
-                                    div { class: "empty", "No drives reported." }
+                                    div { class: "empty", "No storage volumes reported." }
                                 } else {
                                     table {
-                                        thead { tr { th { "path" } th { "server" } th { "state" } th { "used / total" } th { "usage" } } }
+                                        thead { tr { th { "path" } th { "server" } th { "state" } th { "used" } th { "usage" } } }
                                         tbody {
                                             for d in &info.disks {
                                                 {
@@ -212,8 +237,20 @@ pub fn ClusterView(
                                                             td { StatusDot { tone: d_tone } code { "{d.path}" } }
                                                             td { code { "{d.endpoint}" } }
                                                             td { Badge { label: state_label, tone: d_tone } }
-                                                            td { "{format_bytes(d.used_bytes)} / {format_bytes(d.total_bytes)}" }
-                                                            td { UsageBar { ratio: d_ratio } }
+                                                            td {
+                                                                if d.total_bytes > 0 {
+                                                                    "{format_bytes(d.used_bytes)} / {format_bytes(d.total_bytes)}"
+                                                                } else {
+                                                                    "{format_bytes(d.used_bytes)}"
+                                                                }
+                                                            }
+                                                            td {
+                                                                if d.total_bytes > 0 {
+                                                                    UsageBar { ratio: d_ratio }
+                                                                } else {
+                                                                    span { class: "mute", "fs root" }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -254,22 +291,23 @@ pub fn ClusterView(
                                 }
                             }
 
-                            section { class: "set",
-                                h3 { "Scanner" }
-                                div {
-                                    if let Some(sc) = &info.scanner {
+                            if let Some(m) = &info.metrics {
+                                section { class: "set",
+                                    h3 { "Prometheus Counters (/metrics)" }
+                                    div {
                                         dl { class: "kv",
-                                            dt { "Health" }
-                                            dd { Badge { label: sc.health.clone(), tone: if sc.health == "healthy" { StatusTone::Ok } else { StatusTone::Warn } } }
-                                            dt { "Freshness" }
-                                            dd { Badge { label: sc.freshness.clone(), tone: if sc.freshness == "fresh" { StatusTone::Ok } else { StatusTone::Warn } } }
-                                            dt { "Current cycle" }
-                                            dd { "{sc.current_cycle}" }
-                                            dt { "Active / queued scans" }
-                                            dd { "{sc.active_scans} active · {sc.queued_scans} queued" }
+                                            dt { "silo_s3_requests_total" }
+                                            dd { code { "{format_count(m.s3_requests_total)}" } }
+                                            dt { "silo_s3_authz_denied_total" }
+                                            dd {
+                                                Badge {
+                                                    label: format_count(m.s3_authz_denied_total),
+                                                    tone: if m.s3_authz_denied_total > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                                                }
+                                            }
+                                            dt { "silo_tokens_issued_total" }
+                                            dd { code { "{format_count(m.tokens_issued_total)}" } }
                                         }
-                                    } else {
-                                        div { class: "empty", "scanner status unavailable" }
                                     }
                                 }
                             }
@@ -317,6 +355,8 @@ pub fn ClusterView(
                                         dd { code { "{info.region.as_deref().unwrap_or(\"us-east-1\")}" } }
                                         dt { "Storage engine" }
                                         dd { code { "{info.version.as_deref().unwrap_or(\"—\")}" } }
+                                        dt { "Storage mode" }
+                                        dd { code { "{info.mode}" } }
                                     }
                                 }
                             }
@@ -327,23 +367,12 @@ pub fn ClusterView(
                             div { class: "tile",
                                 h3 {
                                     StatusDot { tone: health_tone }
-                                    "Servers"
+                                    "Service"
                                 }
                                 dl {
                                     dt { "online" } dd { "{info.servers_online}" }
                                     dt { "offline" } dd { "{info.servers_offline}" }
-                                    dt { "mode" } dd { "{info.mode}" }
-                                }
-                            }
-                            div { class: "tile",
-                                h3 {
-                                    StatusDot { tone: drives_tone }
-                                    "Drives"
-                                }
-                                dl {
-                                    dt { "online" } dd { "{info.drives_online}" }
-                                    dt { "offline" } dd { "{info.drives_offline}" }
-                                    dt { "pools" } dd { "{info.pools.len().max(1)}" }
+                                    dt { "mode" } dd { Badge { label: info.mode.clone(), tone: StatusTone::None } }
                                 }
                             }
                             div { class: "tile",
@@ -353,31 +382,54 @@ pub fn ClusterView(
                                 }
                                 dl {
                                     dt { "used" } dd { "{format_bytes(info.used_bytes)}" }
-                                    dt { "total" } dd { "{format_bytes(info.total_bytes)}" }
-                                    dt { "usage" } dd { UsageBar { ratio: share } }
+                                    dt { "buckets" } dd { "{info.buckets}" }
+                                    dt { "objects" } dd { "{format_count(info.objects)}" }
+                                    if info.total_bytes > 0 {
+                                        dt { "usage" } dd { UsageBar { ratio: share } }
+                                    }
                                 }
                             }
-                            if let Some(sc) = &info.scanner {
-                                {
-                                    let sc_tone = if sc.health == "healthy" { StatusTone::Ok } else { StatusTone::Warn };
-                                    rsx! {
-                                        a {
-                                            class: "tile",
-                                            href: "#",
-                                            onclick: move |e| {
-                                                e.prevent_default();
-                                                store.write().cluster_tab = ClusterTab::Ops;
-                                            },
-                                            h3 {
-                                                StatusDot { tone: sc_tone }
-                                                "Scanner"
-                                            }
-                                            dl {
-                                                dt { "health" } dd { Badge { label: sc.health.clone(), tone: sc_tone } }
-                                                dt { "freshness" } dd { "{sc.freshness}" }
-                                                dt { "cycle" } dd { "{sc.current_cycle}" }
-                                            }
-                                        }
+                            if let Some(m) = &info.metrics {
+                                div { class: "tile",
+                                    h3 {
+                                        StatusDot { tone: StatusTone::Ok }
+                                        "S3 Requests"
+                                    }
+                                    dl {
+                                        dt { "total" } dd { strong { "{format_count(m.s3_requests_total)}" } }
+                                        dt { "metric" } dd { code { "silo_s3_requests_total" } }
+                                    }
+                                }
+                                div { class: "tile",
+                                    h3 {
+                                        StatusDot { tone: if m.s3_authz_denied_total > 0 { StatusTone::Warn } else { StatusTone::Ok } }
+                                        "Authz Denials"
+                                    }
+                                    dl {
+                                        dt { "denied" } dd { strong { "{format_count(m.s3_authz_denied_total)}" } }
+                                        dt { "metric" } dd { code { "silo_s3_authz_denied_total" } }
+                                    }
+                                }
+                                div { class: "tile",
+                                    h3 {
+                                        StatusDot { tone: StatusTone::Ok }
+                                        "Tokens Issued"
+                                    }
+                                    dl {
+                                        dt { "issued" } dd { strong { "{format_count(m.tokens_issued_total)}" } }
+                                        dt { "metric" } dd { code { "silo_tokens_issued_total" } }
+                                    }
+                                }
+                            } else {
+                                div { class: "tile",
+                                    h3 {
+                                        StatusDot { tone: drives_tone }
+                                        "Storage"
+                                    }
+                                    dl {
+                                        dt { "online" } dd { "{info.drives_online}" }
+                                        dt { "offline" } dd { "{info.drives_offline}" }
+                                        dt { "mode" } dd { "{info.mode}" }
                                     }
                                 }
                             }

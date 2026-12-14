@@ -1,13 +1,15 @@
 //! Pure Rust state store for the `gate` identity, PQ tokens, revocations, and policies plugin.
 
 use crate::protocol::{
-    AddRedirectUrlReq, CreateGateTokenReq, CreateGroupReq, CreateOAuth2Req, CreatePersonReq,
-    CreateSaReq, CreateSaTokenReq, CreatedGateToken, CreatedSecretResp, DomainDisplayNameReq,
-    GateSnapshot, GroupMemberReq, IdGroup, ReviveReq, ToggleFlagReq, UpdateGroupReq,
-    UpdatePersonReq, UpsertPolicyReq,
+    AddGateSshKeyReq, AddRedirectUrlReq, CreateGateTokenReq, CreateGroupReq, CreateOAuth2Req,
+    CreatePersonReq, CreateSaReq, CreateSaTokenReq, CreatedGateToken, CreatedSecretResp,
+    DomainDisplayNameReq, GateRevocationEntry, GateSnapshot, GateSshKeyItem, GroupMemberReq,
+    IdGroup, OAuth2ClaimMapReq, OAuth2ScopeMapReq, PersonSshKeyReq, ResetTokenReq, ReviveReq,
+    ToggleFlagReq, TokenExchangeReq, TokenExchangeResp, UpdateGroupReq, UpdatePersonReq,
+    UpsertPolicyReq,
 };
 use halo_core::{HaloTransport, HaloTransportExt, format::validate_slug};
-use halo_protocol::{ActionResult, UiError, routes::encode_segment};
+use halo_protocol::{ActionResult, SshKeyItem, UiError, routes::encode_segment};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoadState<T> {
@@ -33,6 +35,7 @@ pub struct GateStore {
     pub group_category_filter: String,
     pub search_query: String,
     pub last_created_token: Option<CreatedGateToken>,
+    pub last_exchanged_token: Option<TokenExchangeResp>,
     pub last_secret: Option<CreatedSecretResp>,
 }
 
@@ -126,9 +129,13 @@ impl GateStore {
         &mut self,
         api: &T,
         name: &str,
+        ttl_seconds: u64,
     ) -> Result<CreatedSecretResp, UiError> {
         let url = format!("/bff/v1/gate/persons/{}/reset-token", encode_segment(name));
-        let resp: CreatedSecretResp = api.post_empty(&url).await?;
+        let req = ResetTokenReq {
+            ttl_seconds: Some(ttl_seconds),
+        };
+        let resp: CreatedSecretResp = api.post_json(&url, &req).await?;
         self.last_secret = Some(resp.clone());
         Ok(resp)
     }
@@ -142,6 +149,37 @@ impl GateStore {
         let act = if locked { "lock" } else { "unlock" };
         let url = format!("/bff/v1/gate/persons/{}/{act}", encode_segment(name));
         let res: ActionResult = api.post_empty(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn add_person_ssh_key<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        req: PersonSshKeyReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_slug(&req.tag) {
+            return Err(UiError::bad_request("SSH key tag must be a valid slug"));
+        }
+        let url = format!("/bff/v1/gate/persons/{}/ssh-keys", encode_segment(name));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_person_ssh_key<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        tag: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/persons/{}/ssh-keys/{}",
+            encode_segment(name),
+            encode_segment(tag)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
         self.refresh(api).await;
         Ok(res)
     }
@@ -231,13 +269,13 @@ impl GateStore {
         Ok(res)
     }
 
-    pub async fn reset_oauth2_secret<T: HaloTransport + ?Sized>(
+    pub async fn reveal_oauth2_secret<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
         client: &str,
     ) -> Result<CreatedSecretResp, UiError> {
         let url = format!(
-            "/bff/v1/gate/oauth2/{}/reset-secret",
+            "/bff/v1/gate/oauth2/{}/reveal-secret",
             encode_segment(client)
         );
         let resp: CreatedSecretResp = api.post_empty(&url).await?;
@@ -271,6 +309,93 @@ impl GateStore {
         }
         let url = format!("/bff/v1/gate/oauth2/{}/redirects", encode_segment(&client));
         let res: ActionResult = api.post_json(&url, &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn remove_redirect_url<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        redirect_url: String,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/redirects/remove",
+            encode_segment(client)
+        );
+        let res: ActionResult = api
+            .post_json(&url, &AddRedirectUrlReq { url: redirect_url })
+            .await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn upsert_oauth2_scope_map<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        group: &str,
+        scopes: Vec<String>,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/scope-maps/{}",
+            encode_segment(client),
+            encode_segment(group)
+        );
+        let res: ActionResult = api.post_json(&url, &OAuth2ScopeMapReq { scopes }).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_oauth2_scope_map<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        group: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/scope-maps/{}",
+            encode_segment(client),
+            encode_segment(group)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn upsert_oauth2_claim_map<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        claim: &str,
+        group: &str,
+        values: Vec<String>,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/claim-maps/{}/{}",
+            encode_segment(client),
+            encode_segment(claim),
+            encode_segment(group)
+        );
+        let res: ActionResult = api.post_json(&url, &OAuth2ClaimMapReq { values }).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_oauth2_claim_map<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        client: &str,
+        claim: &str,
+        group: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/gate/oauth2/{}/claim-maps/{}/{}",
+            encode_segment(client),
+            encode_segment(claim),
+            encode_segment(group)
+        );
+        let res: ActionResult = api.delete_json(&url).await?;
         self.refresh(api).await;
         Ok(res)
     }
@@ -363,8 +488,8 @@ impl GateStore {
         api: &T,
         req: CreateGateTokenReq,
     ) -> Result<CreatedGateToken, UiError> {
-        if !validate_slug(&req.sub) {
-            return Err(UiError::bad_request("invalid token subject"));
+        if req.sub.trim().is_empty() {
+            return Err(UiError::bad_request("token subject is required"));
         }
         let created: CreatedGateToken = api.post_json("/bff/v1/gate/tokens", &req).await?;
         self.last_created_token = Some(created.clone());
@@ -372,12 +497,31 @@ impl GateStore {
         Ok(created)
     }
 
+    pub async fn exchange_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: TokenExchangeReq,
+    ) -> Result<TokenExchangeResp, UiError> {
+        if req.subject_token.trim().is_empty() || req.audience.trim().is_empty() {
+            return Err(UiError::bad_request(
+                "subject token and target audience are required",
+            ));
+        }
+        let resp: TokenExchangeResp = api.post_json("/bff/v1/gate/token-exchange", &req).await?;
+        self.last_exchanged_token = Some(resp.clone());
+        self.refresh(api).await;
+        Ok(resp)
+    }
+
     pub async fn revoke_token<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
         jti: &str,
     ) -> Result<ActionResult, UiError> {
-        let url = format!("/bff/v1/gate/tokens/{}", encode_segment(jti));
+        if jti.trim().is_empty() {
+            return Err(UiError::bad_request("token JTI is required"));
+        }
+        let url = format!("/bff/v1/gate/tokens/{}", encode_segment(jti.trim()));
         let res: ActionResult = api.delete_json(&url).await?;
         self.refresh(api).await;
         Ok(res)
@@ -390,6 +534,18 @@ impl GateStore {
         let res: ActionResult = api.post_empty("/bff/v1/gate/tokens/revoke-all").await?;
         self.refresh(api).await;
         Ok(res)
+    }
+
+    pub async fn fetch_revocations<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        since: Option<i64>,
+    ) -> Result<Vec<GateRevocationEntry>, UiError> {
+        let url = match since {
+            Some(ts) if ts > 0 => format!("/bff/v1/gate/revocations?since={ts}"),
+            _ => "/bff/v1/gate/revocations".to_owned(),
+        };
+        api.get_json(&url).await
     }
 
     pub async fn upsert_policy<T: HaloTransport + ?Sized>(
@@ -414,5 +570,26 @@ impl GateStore {
         let res: ActionResult = api.delete_json(&url).await?;
         self.refresh(api).await;
         Ok(res)
+    }
+
+    pub async fn list_gate_ssh_keys<T: HaloTransport + ?Sized>(
+        api: &T,
+    ) -> Result<Vec<GateSshKeyItem>, UiError> {
+        api.get_json("/bff/v1/gate/ssh-keys").await
+    }
+
+    pub async fn add_gate_ssh_key<T: HaloTransport + ?Sized>(
+        api: &T,
+        req: &AddGateSshKeyReq,
+    ) -> Result<SshKeyItem, UiError> {
+        api.post_json("/bff/v1/gate/ssh-keys", req).await
+    }
+
+    pub async fn delete_gate_ssh_key<T: HaloTransport + ?Sized>(
+        api: &T,
+        id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/gate/ssh-keys/{}", encode_segment(id));
+        api.delete_json(&url).await
     }
 }

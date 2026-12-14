@@ -1,5 +1,6 @@
 //! Halo plugin for Cast (CI builds, live logs, builders, and secrets).
 
+pub mod ansi;
 pub mod protocol;
 pub mod state;
 
@@ -9,9 +10,26 @@ pub mod bff;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginManifest, PluginNavItem, SessionInfo};
+use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem, SessionInfo};
 
 pub fn manifest() -> PluginManifest {
+    let commands = [
+        ("repos", "Repositories", "overview"),
+        ("queues", "Queues", "builds"),
+        ("builders", "Builders", "cpu"),
+        ("settings", "Settings & Secrets", "settings"),
+        ("ssh", "SSH Keys", "key"),
+    ]
+    .iter()
+    .map(|(id, label, icon)| PluginCommand {
+        id: format!("tab:{id}"),
+        label: (*label).to_owned(),
+        description: "cast section".to_owned(),
+        icon: (*icon).to_owned(),
+        target: format!("tab:{id}"),
+    })
+    .collect();
+
     PluginManifest::compiled("cast", "cast", "CI builds & builders", "builds")
         .with_url("https://cast.bresilla.com/")
         .with_nav(vec![
@@ -19,6 +37,7 @@ pub fn manifest() -> PluginManifest {
             nav_item("queues", "Queues"),
             nav_item("builders", "Builders"),
         ])
+        .with_commands(commands)
 }
 
 /// Returns the visible top-level nav tabs for the given session.

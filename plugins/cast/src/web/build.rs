@@ -1,17 +1,23 @@
-//! Build Detail view and Dedicated Log view (job logs + eval logs, live follow, copy & save).
+//! Build Detail view (waterfall Gantt, manifests, attempts & observations, NAR downloads) and Interactive Build Log view.
 
+use crate::ansi::{LogBlock, LogLine, parse_ansi_spans, parse_log_blocks, strip_ansi_plain};
 use crate::protocol::{JobDetail, is_active_status};
 use crate::state::{CastStore, LoadState};
 use crate::web::{
-    LogStreamSlot, RepoRoute, RepoTab, close_log_stream, download_text_file, fmt_took, fmt_when,
-    open_log_stream, repo_band_tabs, run_label, run_target, short_error, status_tone,
+    LogStreamSlot, RepoRoute, RepoTab, close_log_stream, download_text_file, fmt_secs_compact,
+    fmt_took, fmt_when, now_secs, open_log_stream, repo_band_tabs, run_label, run_target,
+    short_error, status_tone,
 };
 use dioxus::prelude::*;
+use halo_core::format::{format_bytes, parse_iso_to_epoch};
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, PageBand, StatusDot, copy_to_clipboard},
+    kit::{
+        Badge, ConfirmButton, CopyButton, LiveStatusPill, PageBand, StatusDot, copy_to_clipboard,
+    },
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{Flash, StatusTone, routes::encode_segment};
+use std::collections::BTreeSet;
 
 fn job_sort_rank(status: &str) -> u8 {
     match status_tone(status) {
@@ -19,6 +25,146 @@ fn job_sort_rank(status: &str) -> u8 {
         StatusTone::Warn => 1,
         StatusTone::None => 2,
         StatusTone::Ok => 3,
+    }
+}
+
+fn line_matches(plain: &str, query: &str, use_regex: bool) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    if use_regex {
+        let re = web_sys::js_sys::RegExp::new(query, "i");
+        re.test(plain)
+    } else {
+        plain
+            .to_ascii_lowercase()
+            .contains(&query.to_ascii_lowercase())
+    }
+}
+
+fn is_valid_regex(pattern: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    // Check via Function/try-catch is not needed if we catch invalid syntax cleanly:
+    // Use js_sys::Function to safely validate RegExp construction without panicking in WASM.
+    let f = web_sys::js_sys::Function::new_with_args(
+        "p",
+        "try { new RegExp(p, 'i'); return true; } catch (e) { return false; }",
+    );
+    f.call1(
+        &wasm_bindgen::JsValue::NULL,
+        &wasm_bindgen::JsValue::from_str(pattern),
+    )
+    .ok()
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+}
+
+fn scroll_to_log_line(line_no: usize) {
+    if let Some(doc) = web_sys::window().and_then(|w| w.document())
+        && let Some(el) = doc.get_element_by_id(&format!("log-line-{line_no}"))
+    {
+        el.scroll_into_view();
+    }
+}
+
+#[component]
+fn BuildWaterfall(jobs: Vec<JobDetail>, on_select_job: EventHandler<JobDetail>) -> Element {
+    let mut hovered_info = use_signal(|| Option::<String>::None);
+    let now = now_secs();
+
+    struct WfItem {
+        job: JobDetail,
+        start: i64,
+        end: i64,
+    }
+
+    let mut items: Vec<WfItem> = jobs
+        .into_iter()
+        .filter_map(|j| {
+            let s = j.started_at.as_deref().and_then(parse_iso_to_epoch)?;
+            let e = j
+                .finished_at
+                .as_deref()
+                .and_then(parse_iso_to_epoch)
+                .unwrap_or_else(|| if is_active_status(&j.status) { now } else { s });
+            Some(WfItem {
+                job: j,
+                start: s,
+                end: e.max(s),
+            })
+        })
+        .collect();
+
+    if items.is_empty() {
+        return rsx! {};
+    }
+
+    items.sort_by(|a, b| {
+        a.job
+            .system
+            .cmp(&b.job.system)
+            .then_with(|| a.start.cmp(&b.start))
+            .then_with(|| a.job.attr.cmp(&b.job.attr))
+    });
+
+    let min_start = items.iter().map(|i| i.start).min().unwrap_or(0);
+    let max_end = items.iter().map(|i| i.end).max().unwrap_or(min_start + 1);
+    let total_span = (max_end - min_start).max(1) as f64;
+    let total_disp = fmt_secs_compact((max_end - min_start).max(0));
+
+    rsx! {
+        section { class: "set",
+            h3 {
+                "Timeline"
+                span { class: "note", "{items.len()} jobs · span {total_disp}" }
+                if let Some(info) = hovered_info() {
+                    span { class: "note wf-hover-info", "{info}" }
+                }
+            }
+            div { class: "wf-list",
+                for item in items {
+                    {
+                        let left_pct = ((item.start - min_start) as f64 / total_span) * 100.0;
+                        let dur = (item.end - item.start).max(0);
+                        let width_pct = (((dur.max(1) as f64) / total_span) * 100.0).clamp(1.2, 100.0 - left_pct);
+                        let tone = status_tone(&item.job.status);
+                        let bar_cls = format!("wf-bar {}", tone.css_class());
+                        let dur_disp = fmt_secs_compact(dur);
+                        let bname = item.job.builder.as_deref().unwrap_or("—");
+                        let tip = format!(
+                            "{} ({}) · {} · builder: {} · {}",
+                            item.job.attr, item.job.system, item.job.status, bname, dur_disp
+                        );
+                        let tip_hover = tip.clone();
+                        let j_click = item.job.clone();
+                        rsx! {
+                            div {
+                                class: "wf-row",
+                                title: "{tip}",
+                                onmouseenter: move |_| hovered_info.set(Some(tip_hover.clone())),
+                                onmouseleave: move |_| hovered_info.set(None),
+                                onclick: move |_| on_select_job.call(j_click.clone()),
+                                div { class: "wf-label",
+                                    span { class: "chip", "{item.job.system}" }
+                                    code { "{item.job.attr}" }
+                                }
+                                div { class: "wf-track",
+                                    div {
+                                        class: "{bar_cls}",
+                                        style: "left: {left_pct:.2}%; width: {width_pct:.2}%;",
+                                    }
+                                }
+                                div { class: "wf-meta mute",
+                                    span { "{dur_disp}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -32,9 +178,13 @@ pub fn BuildDetailView(
     transport: BrowserTransport,
     is_admin: bool,
     mut route: Signal<RepoRoute>,
+    mut live_enabled: Signal<bool>,
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut selected_attempts_job = use_signal(|| Option::<(String, String)>::None);
+    let mut manifest_opened = use_signal(|| false);
+
     let current = store.read().clone();
     let full_name = format!("{owner}/{name}");
     let tabs = repo_band_tabs(is_admin, RepoTab::Builds, None, false);
@@ -124,7 +274,7 @@ pub fn BuildDetailView(
         note_parts.push(format!("{fail_n} failed"));
     }
     if warn_n > 0 {
-        note_parts.push(format!("{warn_n} building"));
+        note_parts.push(format!("{warn_n} active/interrupted"));
     }
     if ok_n > 0 {
         note_parts.push(format!("{ok_n} ok"));
@@ -137,13 +287,56 @@ pub fn BuildDetailView(
     let rid_restart = detail.run.id.clone();
     let rid_cancel = detail.run.id.clone();
     let rid_eval = detail.run.id.clone();
+    let rid_live = detail.run.id.clone();
+    let rid_manifest = detail.run.id.clone();
     let f_eval = forge.clone();
     let o_eval = owner.clone();
     let n_eval = name.clone();
     let c_restart = transport.clone();
     let c_cancel = transport.clone();
     let c_eval = transport.clone();
+    let c_live = transport.clone();
+    let c_manifest = transport.clone();
     let eval_slot = log_stream.clone();
+
+    let f_wf = forge.clone();
+    let o_wf = owner.clone();
+    let n_wf = name.clone();
+    let r_wf = run_id.clone();
+    let c_wf = transport.clone();
+    let slot_wf = log_stream.clone();
+
+    let open_job_log = move |job: JobDetail| {
+        let jactive = is_active_status(&job.status);
+        let id = job.id.clone();
+        route.set(RepoRoute::Log {
+            forge: f_wf.clone(),
+            owner: o_wf.clone(),
+            name: n_wf.clone(),
+            run_id: r_wf.clone(),
+            attr: job.attr.clone(),
+            job_id: Some(id.clone()),
+            is_eval: false,
+        });
+        if jactive {
+            open_log_stream(store, &slot_wf, "job", id);
+        } else {
+            close_log_stream(store, &slot_wf);
+            let client = c_wf.clone();
+            spawn(async move {
+                let st = store.read().clone();
+                let text = st
+                    .job_log(&client, &id)
+                    .await
+                    .unwrap_or_else(|_| "no log for this attribute (yet)".to_owned());
+                let mut w = store.write();
+                w.active_log_job = Some(id);
+                w.active_log_kind = Some("job".to_owned());
+                w.log_buffer = text;
+                w.log_streaming = false;
+            });
+        }
+    };
 
     rsx! {
         PageBand {
@@ -197,6 +390,21 @@ pub fn BuildDetailView(
                 }
             },
             summary: rsx! {
+                LiveStatusPill {
+                    label: if live_enabled() { "Live".to_owned() } else { "Paused".to_owned() },
+                    active: live_enabled(),
+                    tone: if run_active { StatusTone::Warn } else { StatusTone::Ok },
+                    on_toggle: move |_| live_enabled.set(!live_enabled()),
+                    on_refresh: move |_| {
+                        let client = c_live.clone();
+                        let id = rid_live.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            st.load_run(&client, id).await;
+                            store.set(st);
+                        });
+                    },
+                }
                 Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) }
                 span { "{target}" }
                 if !detail.run.commit.is_empty() {
@@ -298,6 +506,10 @@ pub fn BuildDetailView(
                 span { "{w.level}: {w.message} ×{w.count}" }
             }
         }
+        BuildWaterfall {
+            jobs: sorted_jobs.clone(),
+            on_select_job: open_job_log,
+        }
         section { class: "set",
             h3 {
                 "Attributes"
@@ -324,10 +536,24 @@ pub fn BuildDetailView(
                                 {
                                     let jid_log = job.id.clone();
                                     let jid_redo = job.id.clone();
+                                    let jid_att = job.id.clone();
                                     let jattr_log = job.attr.clone();
                                     let jattr_redo = job.attr.clone();
+                                    let jattr_att = job.attr.clone();
                                     let jactive = is_active_status(&job.status);
                                     let jtone = status_tone(&job.status);
+                                    let can_download_output = matches!(
+                                        job.status.as_str(),
+                                        "succeeded" | "cached" | "reused"
+                                    );
+                                    let nar_url = format!(
+                                        "/bff/v1/cast/jobs/{}/nar?format=nar",
+                                        encode_segment(&job.id)
+                                    );
+                                    let tar_url = format!(
+                                        "/bff/v1/cast/jobs/{}/nar?format=tar",
+                                        encode_segment(&job.id)
+                                    );
                                     let took = fmt_took(
                                         job.started_at.as_deref(),
                                         job.finished_at.as_deref(),
@@ -350,11 +576,20 @@ pub fn BuildDetailView(
                                     let slot_l = log_stream.clone();
                                     let c_l = transport.clone();
                                     let c_redo = transport.clone();
+                                    let c_att = transport.clone();
                                     let err_short = job.error.as_deref().map(|e| short_error(e, 240));
                                     let pub_err_short = pending_pub
                                         .as_ref()
                                         .and_then(|p| p.last_error.as_deref())
                                         .map(|e| short_error(e, 240));
+                                    let reused = job.reused_from.clone();
+                                    let f_re = forge.clone();
+                                    let o_re = owner.clone();
+                                    let n_re = name.clone();
+                                    let r_re = run_id.clone();
+                                    let attr_re = job.attr.clone();
+                                    let c_re = transport.clone();
+                                    let slot_re = log_stream.clone();
                                     rsx! {
                                         tr {
                                             td {
@@ -374,14 +609,47 @@ pub fn BuildDetailView(
                                                         "publish: {pe}"
                                                     }
                                                 }
-                                                if !job.artifacts.is_empty() {
+                                                if !job.artifacts.is_empty() || can_download_output {
                                                     div { class: "chips", style: "margin-top: 4px;",
                                                         for art in &job.artifacts {
+                                                            {
+                                                                let mut meta = Vec::new();
+                                                                if art.size_bytes > 0 {
+                                                                    meta.push(format_bytes(art.size_bytes));
+                                                                }
+                                                                if art.files > 0 {
+                                                                    meta.push(format!("{} files", art.files));
+                                                                }
+                                                                if art.nix_linked {
+                                                                    meta.push("nix".to_owned());
+                                                                }
+                                                                let suffix = if meta.is_empty() {
+                                                                    String::new()
+                                                                } else {
+                                                                    format!(" ({})", meta.join(", "))
+                                                                };
+                                                                rsx! {
+                                                                    a {
+                                                                        class: "chip",
+                                                                        href: "{art.download_url}",
+                                                                        download: "{art.name}",
+                                                                        "{art.name}{suffix}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if can_download_output {
                                                             a {
                                                                 class: "chip",
-                                                                href: "{art.download_url}",
-                                                                download: "{art.name}",
-                                                                "{art.name}"
+                                                                href: "{nar_url}",
+                                                                title: "Download compressed Nix archive (.nar.zst)",
+                                                                ".nar.zst"
+                                                            }
+                                                            a {
+                                                                class: "chip",
+                                                                href: "{tar_url}",
+                                                                title: "Download output tarball (.tar)",
+                                                                ".tar"
                                                             }
                                                         }
                                                     }
@@ -393,6 +661,66 @@ pub fn BuildDetailView(
                                                 if job.cached {
                                                     " "
                                                     span { class: "mute", "cached" }
+                                                }
+                                                if let Some(rf) = reused {
+                                                    {
+                                                        let rf_run = rf.run_id.clone();
+                                                        let rf_job = rf.job_id.clone();
+                                                        let short_ref = rf_run
+                                                            .as_deref()
+                                                            .or(rf_job.as_deref())
+                                                            .map(|s| &s[..s.len().min(8)])
+                                                            .unwrap_or("prior");
+                                                        rsx! {
+                                                            " "
+                                                            a {
+                                                                class: "chip",
+                                                                href: "#",
+                                                                title: "Open reused prior build/log",
+                                                                onclick: move |e| {
+                                                                    e.prevent_default();
+                                                                    let client = c_re.clone();
+                                                                    if let Some(prior_run) = rf_run.clone() {
+                                                                        route.set(RepoRoute::Build {
+                                                                            forge: f_re.clone(),
+                                                                            owner: o_re.clone(),
+                                                                            name: n_re.clone(),
+                                                                            run_id: prior_run.clone(),
+                                                                        });
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            st.load_run(&client, prior_run).await;
+                                                                            store.set(st);
+                                                                        });
+                                                                    } else if let Some(prior_job) = rf_job.clone() {
+                                                                        close_log_stream(store, &slot_re);
+                                                                        route.set(RepoRoute::Log {
+                                                                            forge: f_re.clone(),
+                                                                            owner: o_re.clone(),
+                                                                            name: n_re.clone(),
+                                                                            run_id: r_re.clone(),
+                                                                            attr: attr_re.clone(),
+                                                                            job_id: Some(prior_job.clone()),
+                                                                            is_eval: false,
+                                                                        });
+                                                                        spawn(async move {
+                                                                            let st = store.read().clone();
+                                                                            let text = st
+                                                                                .job_log(&client, &prior_job)
+                                                                                .await
+                                                                                .unwrap_or_else(|_| "no log for reused job".to_owned());
+                                                                            let mut w = store.write();
+                                                                            w.active_log_job = Some(prior_job);
+                                                                            w.active_log_kind = Some("job".to_owned());
+                                                                            w.log_buffer = text;
+                                                                            w.log_streaming = false;
+                                                                        });
+                                                                    }
+                                                                },
+                                                                "reused {short_ref}"
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                                 if let Some(pin) = &job.pin {
                                                     " "
@@ -477,10 +805,30 @@ pub fn BuildDetailView(
                                                         },
                                                         "log"
                                                     }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "ghost small",
+                                                        onclick: move |_| {
+                                                            let id = jid_att.clone();
+                                                            let attr = jattr_att.clone();
+                                                            let client = c_att.clone();
+                                                            selected_attempts_job.set(Some((id.clone(), attr)));
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                let _ = st.load_job_attempts(&client, &id).await;
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                        "Attempts ({job.attempts})"
+                                                    }
                                                     if is_admin {
                                                         button {
                                                             r#type: "button",
-                                                            class: "ghost small",
+                                                            class: if job.status == "interrupted" || job.status == "failed" {
+                                                                "small"
+                                                            } else {
+                                                                "ghost small"
+                                                            },
                                                             onclick: move |_| {
                                                                 let client = c_redo.clone();
                                                                 let id = jid_redo.clone();
@@ -498,7 +846,7 @@ pub fn BuildDetailView(
                                                                     }
                                                                 });
                                                             },
-                                                            "Restart"
+                                                            if job.status == "interrupted" { "Requeue" } else { "Restart" }
                                                         }
                                                     }
                                                 }
@@ -507,6 +855,251 @@ pub fn BuildDetailView(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((att_job_id, att_job_attr)) = selected_attempts_job() {
+            {
+                let attempts_list = current.job_attempts.get(&att_job_id).cloned().unwrap_or_default();
+                rsx! {
+                    section { class: "set",
+                        h3 {
+                            "Attempts & Security Observations"
+                            span { class: "note", "{att_job_attr}" }
+                            button {
+                                r#type: "button",
+                                class: "ghost small",
+                                style: "float: right;",
+                                onclick: move |_| selected_attempts_job.set(None),
+                                "Close"
+                            }
+                        }
+                        div {
+                            if attempts_list.is_empty() {
+                                div { class: "empty", "no attempt records found for this job" }
+                            } else {
+                                table { class: "obs-table",
+                                    thead {
+                                        tr {
+                                            th { "#" }
+                                            th { "mode" }
+                                            th { "status" }
+                                            th { "builder" }
+                                            th { class: "num", "duration" }
+                                            th { "error / observations" }
+                                        }
+                                    }
+                                    tbody {
+                                        for att in attempts_list {
+                                            {
+                                                let aid = att.id.clone();
+                                                let obs_opt = current.attempt_observations.get(&aid).cloned();
+                                                let dur_disp = att
+                                                    .duration_ms
+                                                    .map(|ms| {
+                                                        if ms >= 1000 {
+                                                            fmt_secs_compact((ms / 1000) as i64)
+                                                        } else {
+                                                            format!("{ms}ms")
+                                                        }
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        let t = fmt_took(
+                                                            att.started_at.as_deref(),
+                                                            att.finished_at.as_deref(),
+                                                            is_active_status(&att.status),
+                                                        );
+                                                        if t.is_empty() { "—".to_owned() } else { t }
+                                                    });
+                                                let c_obs = transport.clone();
+                                                let aid_load = aid.clone();
+                                                rsx! {
+                                                    tr {
+                                                        td { code { "#{att.ordinal}" } }
+                                                        td {
+                                                            if att.mode.is_empty() {
+                                                                span { class: "mute", "—" }
+                                                            } else {
+                                                                Badge { label: att.mode.clone(), tone: StatusTone::None }
+                                                            }
+                                                        }
+                                                        td { Badge { label: att.status.clone(), tone: status_tone(&att.status) } }
+                                                        td { "{att.builder.as_deref().unwrap_or(\"—\")}" }
+                                                        td { class: "num", "{dur_disp}" }
+                                                        td {
+                                                            if let Some(err) = &att.error {
+                                                                div { class: "reason", "{short_error(err, 220)}" }
+                                                            }
+                                                            if let Some(obs_list) = obs_opt {
+                                                                if obs_list.is_empty() {
+                                                                    span { class: "mute", "no network observations" }
+                                                                } else {
+                                                                    div { class: "chips", style: "margin-top: 4px;",
+                                                                        for ob in obs_list {
+                                                                            span { class: "obs-chip",
+                                                                                code { "{ob.endpoint}" }
+                                                                                if !ob.protocol.is_empty() {
+                                                                                    span { class: "mute", " {ob.protocol}" }
+                                                                                }
+                                                                                " "
+                                                                                Badge {
+                                                                                    label: if ob.authorized { "authorized" } else { "unauthorized" },
+                                                                                    tone: if ob.authorized { StatusTone::Ok } else { StatusTone::Fail },
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ghost small",
+                                                                    onclick: move |_| {
+                                                                        let client = c_obs.clone();
+                                                                        let id = aid_load.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            let _ = st.load_attempt_observations(&client, &id).await;
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Load observations"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        details {
+            class: "reveal ghost",
+            ontoggle: move |_| {
+                if !manifest_opened() {
+                    manifest_opened.set(true);
+                    let client = c_manifest.clone();
+                    let id = rid_manifest.clone();
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        st.load_run_manifests(&client, &id).await;
+                        store.set(st);
+                    });
+                }
+            },
+            summary {
+                "Evaluation manifest"
+            }
+            div { class: "panel",
+                match &current.active_manifests {
+                    LoadState::Loading => rsx! { span { class: "mute", "Loading manifests…" } },
+                    LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
+                    LoadState::Ready(manifests) if manifests.is_empty() => {
+                        rsx! { span { class: "mute", "No evaluation manifests recorded for this run." } }
+                    }
+                    LoadState::Ready(manifests) => rsx! {
+                        for m in manifests {
+                            div { class: "manifest-card",
+                                div { class: "manifest-meta",
+                                    if let Some(sha) = &m.lock_sha256 {
+                                        span { class: "mute", "lock_sha256:" }
+                                        code { "{sha}" }
+                                        CopyButton { text: sha.clone(), title: "Copy lock SHA256".to_owned() }
+                                    }
+                                    if let Some(reason) = &m.empty_reason {
+                                        Badge { label: format!("empty: {reason}"), tone: StatusTone::Warn }
+                                    }
+                                    if !m.disallowed_caches.is_empty() {
+                                        for dc in &m.disallowed_caches {
+                                            Badge { label: format!("disallowed cache: {dc}"), tone: StatusTone::Fail }
+                                        }
+                                    }
+                                }
+                                if !m.jobs.is_empty() {
+                                    table {
+                                        thead {
+                                            tr {
+                                                th { "attribute" }
+                                                th { "system" }
+                                                th { "blocked_reason" }
+                                                th { "candidates" }
+                                                th { "alias_of" }
+                                            }
+                                        }
+                                        tbody {
+                                            for mj in &m.jobs {
+                                                tr {
+                                                    td { code { "{mj.attr}" } }
+                                                    td { "{mj.system}" }
+                                                    td {
+                                                        if let Some(br) = &mj.blocked_reason {
+                                                            Badge { label: br.clone(), tone: StatusTone::Warn }
+                                                        } else {
+                                                            span { class: "mute", "—" }
+                                                        }
+                                                    }
+                                                    td {
+                                                        if mj.candidates.is_empty() {
+                                                            span { class: "mute", "—" }
+                                                        } else {
+                                                            span { "{mj.candidates.join(\", \")}" }
+                                                        }
+                                                    }
+                                                    td {
+                                                        if let Some(al) = &mj.alias_of {
+                                                            code { "{al}" }
+                                                        } else {
+                                                            span { class: "mute", "—" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    LoadState::Idle => rsx! { span { class: "mute", "Expand to load evaluation manifest." } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LogLineRow(line: LogLine, is_match: bool, is_active_match: bool) -> Element {
+    let spans = parse_ansi_spans(&line.raw);
+    let mut cls = "log-line".to_owned();
+    if is_active_match {
+        cls.push_str(" match-active");
+    } else if is_match {
+        cls.push_str(" match");
+    }
+    if line.is_error {
+        cls.push_str(" err-line");
+    }
+    let dom_id = format!("log-line-{}", line.line_no);
+    rsx! {
+        div { id: "{dom_id}", class: "{cls}",
+            span { class: "log-gutter", "{line.line_no}" }
+            span { class: "log-text",
+                if spans.is_empty() {
+                    " "
+                } else {
+                    for sp in spans {
+                        if sp.classes.is_empty() {
+                            "{sp.text}"
+                        } else {
+                            span { class: "{sp.classes}", "{sp.text}" }
                         }
                     }
                 }
@@ -531,6 +1124,12 @@ pub fn LogView(
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut search_query = use_signal(String::new);
+    let mut use_regex = use_signal(|| false);
+    let mut word_wrap = use_signal(|| true);
+    let mut active_match_idx = use_signal(|| 0usize);
+    let mut active_error_idx = use_signal(|| 0usize);
+
     let current = store.read().clone();
     let run_num = current
         .active_run
@@ -542,10 +1141,57 @@ pub fn LogView(
     let full_name = format!("{owner}/{name}");
 
     let streaming = current.log_streaming;
-    let display_text = if current.log_buffer.is_empty() && !streaming {
+    let raw_text = if current.log_buffer.is_empty() && !streaming {
         "no log for this attribute (yet)".to_owned()
     } else {
         current.log_buffer.clone()
+    };
+    let plain_text = strip_ansi_plain(&raw_text);
+    let blocks = parse_log_blocks(&raw_text);
+
+    let q = search_query();
+    let regex_on = use_regex();
+    let regex_valid = !regex_on || is_valid_regex(&q);
+
+    let mut match_lines: Vec<usize> = Vec::new();
+    let mut error_lines: Vec<usize> = Vec::new();
+    for blk in &blocks {
+        match blk {
+            LogBlock::Line(l) => {
+                if l.is_error {
+                    error_lines.push(l.line_no);
+                }
+                if !q.is_empty() && regex_valid && line_matches(&l.plain, &q, regex_on) {
+                    match_lines.push(l.line_no);
+                }
+            }
+            LogBlock::Group { lines, .. } => {
+                for l in lines {
+                    if l.is_error {
+                        error_lines.push(l.line_no);
+                    }
+                    if !q.is_empty() && regex_valid && line_matches(&l.plain, &q, regex_on) {
+                        match_lines.push(l.line_no);
+                    }
+                }
+            }
+        }
+    }
+    let match_set: BTreeSet<usize> = match_lines.iter().copied().collect();
+    let match_total = match_lines.len();
+    let current_match_line = if match_total > 0 {
+        Some(match_lines[active_match_idx() % match_total])
+    } else {
+        None
+    };
+    let match_counter = if q.is_empty() {
+        String::new()
+    } else if !regex_valid {
+        "invalid regex".to_owned()
+    } else if match_total == 0 {
+        "0 / 0".to_owned()
+    } else {
+        format!("{} / {match_total}", (active_match_idx() % match_total) + 1)
     };
 
     let f_c = forge.clone();
@@ -573,9 +1219,19 @@ pub fn LogView(
         job_id.clone()
     };
     let slot_follow = log_stream.clone();
-    let text_copy = display_text.clone();
-    let text_save = display_text.clone();
+    let text_copy = plain_text.clone();
+    let text_save = plain_text;
     let save_filename = format!("{attr}.log");
+
+    let ml_prev = match_lines.clone();
+    let ml_next = match_lines.clone();
+    let el_jump = error_lines.clone();
+    let err_count = error_lines.len();
+    let log_cls = if word_wrap() {
+        "log-view log-wrap"
+    } else {
+        "log-view log-nowrap"
+    };
 
     rsx! {
         PageBand {
@@ -675,7 +1331,7 @@ pub fn LogView(
                     class: "ghost small",
                     onclick: move |_| {
                         copy_to_clipboard(&text_copy);
-                        on_flash.call(Flash::info("log copied to clipboard"));
+                        on_flash.call(Flash::info("plain log copied to clipboard"));
                     },
                     "Copy"
                 }
@@ -689,6 +1345,134 @@ pub fn LogView(
                 }
             },
         }
-        pre { id: "build-log", class: "log", "{display_text}" }
+        div { class: "log-bar",
+            input {
+                r#type: "search",
+                class: "log-search",
+                placeholder: if regex_on { "Regex search log…" } else { "Search log…" },
+                value: "{search_query}",
+                oninput: move |e| {
+                    search_query.set(e.value());
+                    active_match_idx.set(0);
+                },
+            }
+            button {
+                r#type: "button",
+                class: if regex_on { "fpill on" } else { "fpill" },
+                title: "Toggle regular expression search",
+                onclick: move |_| {
+                    use_regex.set(!use_regex());
+                    active_match_idx.set(0);
+                },
+                ".*"
+            }
+            if !match_counter.is_empty() {
+                span { class: if regex_valid { "mute log-count" } else { "reason log-count" }, "{match_counter}" }
+            }
+            button {
+                r#type: "button",
+                class: "ghost small",
+                disabled: match_total == 0,
+                onclick: move |_| {
+                    if !ml_prev.is_empty() {
+                        let next = if active_match_idx() == 0 {
+                            ml_prev.len() - 1
+                        } else {
+                            active_match_idx() - 1
+                        };
+                        active_match_idx.set(next);
+                        scroll_to_log_line(ml_prev[next]);
+                    }
+                },
+                "Prev"
+            }
+            button {
+                r#type: "button",
+                class: "ghost small",
+                disabled: match_total == 0,
+                onclick: move |_| {
+                    if !ml_next.is_empty() {
+                        let next = (active_match_idx() + 1) % ml_next.len();
+                        active_match_idx.set(next);
+                        scroll_to_log_line(ml_next[next]);
+                    }
+                },
+                "Next"
+            }
+            span { class: "spacer" }
+            button {
+                r#type: "button",
+                class: if err_count > 0 { "danger small" } else { "ghost small" },
+                disabled: err_count == 0,
+                onclick: move |_| {
+                    if !el_jump.is_empty() {
+                        let idx = active_error_idx() % el_jump.len();
+                        scroll_to_log_line(el_jump[idx]);
+                        active_error_idx.set((idx + 1) % el_jump.len());
+                    }
+                },
+                if err_count > 0 {
+                    "Jump to error ({err_count})"
+                } else {
+                    "Jump to error"
+                }
+            }
+            button {
+                r#type: "button",
+                class: if word_wrap() { "fpill on" } else { "fpill" },
+                onclick: move |_| word_wrap.set(!word_wrap()),
+                if word_wrap() { "Wrap: on" } else { "Wrap: off" }
+            }
+        }
+        div { id: "build-log", class: "{log_cls}",
+            for blk in blocks {
+                match blk {
+                    LogBlock::Line(line) => {
+                        let is_m = match_set.contains(&line.line_no);
+                        let is_am = current_match_line == Some(line.line_no);
+                        rsx! {
+                            LogLineRow {
+                                key: "l-{line.line_no}",
+                                line,
+                                is_match: is_m,
+                                is_active_match: is_am,
+                            }
+                        }
+                    }
+                    LogBlock::Group { id, title, start_line, lines, has_error } => {
+                        let group_has_match = lines.iter().any(|l| match_set.contains(&l.line_no));
+                        let open_init = has_error || group_has_match;
+                        let count = lines.len();
+                        rsx! {
+                            details { key: "g-{id}", class: "log-group", open: open_init,
+                                summary {
+                                    span { class: "log-gutter", "{start_line}" }
+                                    strong { "{title}" }
+                                    span { class: "mute", " ({count} lines)" }
+                                    if has_error {
+                                        " "
+                                        Badge { label: "error", tone: StatusTone::Fail }
+                                    }
+                                }
+                                for line in lines {
+                                    {
+                                        let is_m = match_set.contains(&line.line_no);
+                                        let is_am = current_match_line == Some(line.line_no);
+                                        rsx! {
+                                            LogLineRow {
+                                                key: "gl-{line.line_no}",
+                                                line,
+                                                is_match: is_m,
+                                                is_active_match: is_am,
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

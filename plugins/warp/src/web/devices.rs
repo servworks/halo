@@ -1,12 +1,15 @@
 //! Devices inventory page (8 columns, 5 status filter pills, tokens) and Device Detail workspace.
 
-use super::{IssuedBanner, PathBadge, WarpRoute, device_pill_info, split_csv};
+use super::{
+    AgentConfigGenerator, IssuedBanner, PathBadge, QuickEnrollWizard, WarpRoute, device_pill_info,
+};
 use crate::protocol::{
-    MintEnrollTokenReq, MintedWarpToken, PostureRecheckReq, StopServeReq, StopTunnelReq,
-    WarpSnapshot, fmt_when, short_id,
+    MintedWarpToken, PostureRecheckReq, StopServeReq, StopTunnelReq, WarpSnapshot, fmt_when,
+    short_id,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
+use halo_core::format::format_bytes;
 use halo_plugin::{
     kit::{Badge, ConfirmButton, CopyButton, Icon, PageBand},
     web::BrowserTransport,
@@ -19,18 +22,10 @@ pub fn DevicesView(
     mut store: Signal<WarpStore>,
     snap: WarpSnapshot,
     minted: Option<MintedWarpToken>,
+    #[props(default = false)] open_wizard: bool,
     on_navigate: EventHandler<WarpRoute>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let default_net = snap
-        .networks
-        .first()
-        .map(|n| n.id.clone())
-        .unwrap_or_default();
-    let mut tok_net = use_signal(move || default_net.clone());
-    let mut tok_ttl = use_signal(|| "60".to_owned());
-    let mut tok_tags = use_signal(String::new);
-
     let current = store.read().clone();
     let active_filter = if current.device_filter.is_empty() {
         "all".to_owned()
@@ -102,56 +97,17 @@ pub fn DevicesView(
                 }
             }
 
-            details { class: "reveal",
+            details { class: "reveal", open: open_wizard,
                 summary {
                     Icon { name: "key".to_owned(), size: 15 }
-                    "Mint enrollment token"
+                    "Quick-Enroll Wizard"
                 }
                 div { class: "panel",
-                    form {
-                        class: "stack",
-                        onsubmit: {
-                            let c = transport.clone();
-                            let fb_net = snap.networks.first().map(|n| n.id.clone()).unwrap_or_default();
-                            move |ev: FormEvent| {
-                                ev.prevent_default();
-                                let client = c.clone();
-                                let nid = if tok_net().is_empty() { fb_net.clone() } else { tok_net() };
-                                let mins: u64 = tok_ttl().parse().unwrap_or(60).max(5);
-                                let req = MintEnrollTokenReq {
-                                    organization_id: String::new(),
-                                    network_id: nid,
-                                    tags: split_csv(&tok_tags()),
-                                    ttl_seconds: mins * 60,
-                                };
-                                spawn(async move {
-                                    let mut st = store.read().clone();
-                                    match st.mint_enroll_token(&client, req).await {
-                                        Ok(_) => {
-                                            tok_tags.set(String::new());
-                                            on_flash.call(Flash::success("Enrollment token minted"));
-                                        }
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                    }
-                                    store.set(st);
-                                });
-                            }
-                        },
-                        div { class: "fields",
-                            label { "network" }
-                            select {
-                                value: "{tok_net}",
-                                onchange: move |e| tok_net.set(e.value()),
-                                for n in &snap.networks {
-                                    option { value: "{n.id}", "{n.name} ({n.cidr})" }
-                                }
-                            }
-                            label { "TTL (minutes)" }
-                            input { r#type: "number", min: "5", max: "10080", value: "{tok_ttl}", oninput: move |e| tok_ttl.set(e.value()) }
-                            label { "tags" }
-                            input { placeholder: "server,builder", value: "{tok_tags}", oninput: move |e| tok_tags.set(e.value()) }
-                        }
-                        div { class: "actions", button { r#type: "submit", "Mint token" } }
+                    QuickEnrollWizard {
+                        transport: transport.clone(),
+                        store,
+                        snap: snap.clone(),
+                        on_flash,
                     }
                 }
             }
@@ -465,6 +421,21 @@ pub fn DeviceDetailView(
         .clone()
         .unwrap_or_else(|| "prompt".to_owned());
     let mut consent_mode = use_signal(move || init_consent.clone());
+    let mut expiry_choice = use_signal(|| "never".to_owned());
+
+    let peer_links: Vec<_> = snap
+        .peer_metrics
+        .iter()
+        .filter(|m| m.from_endpoint_id == device.endpoint_id)
+        .cloned()
+        .collect();
+    let presence: Vec<_> = snap
+        .presence_events
+        .iter()
+        .filter(|e| e.endpoint_id == device.endpoint_id)
+        .take(25)
+        .cloned()
+        .collect();
 
     let net = device
         .network_id
@@ -827,6 +798,7 @@ pub fn DeviceDetailView(
                                     for t in &tunnels {
                                         {
                                             let tid = t.id.clone();
+                                            let tep = t.endpoint_id.clone();
                                             let c = transport.clone();
                                             rsx! {
                                                 tr {
@@ -839,7 +811,10 @@ pub fn DeviceDetailView(
                                                             label: "Stop".to_owned(),
                                                             on_confirm: move |_| {
                                                                 let client = c.clone();
-                                                                let req = StopTunnelReq { tunnel_id: tid.clone() };
+                                                                let req = StopTunnelReq {
+                                                                    tunnel_id: tid.clone(),
+                                                                    endpoint_id: Some(tep.clone()),
+                                                                };
                                                                 spawn(async move {
                                                                     let mut st = store.read().clone();
                                                                     match st.stop_tunnel(&client, req).await {
@@ -873,6 +848,7 @@ pub fn DeviceDetailView(
                                     for s in &serves {
                                         {
                                             let sid = s.id.clone();
+                                            let sep = s.endpoint_id.clone();
                                             let c = transport.clone();
                                             rsx! {
                                                 tr {
@@ -892,7 +868,10 @@ pub fn DeviceDetailView(
                                                             label: "Stop".to_owned(),
                                                             on_confirm: move |_| {
                                                                 let client = c.clone();
-                                                                let req = StopServeReq { serve_id: sid.clone() };
+                                                                let req = StopServeReq {
+                                                                    serve_id: sid.clone(),
+                                                                    endpoint_id: Some(sep.clone()),
+                                                                };
                                                                 spawn(async move {
                                                                     let mut st = store.read().clone();
                                                                     match st.stop_serve(&client, req).await {
@@ -909,6 +888,124 @@ pub fn DeviceDetailView(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "set",
+                    h3 { "Peer Mesh Links ({peer_links.len()})" }
+                    div {
+                        if peer_links.is_empty() {
+                            div { class: "empty", "No peer telemetry recorded yet." }
+                        } else {
+                            table {
+                                thead { tr { th { "peer" } th { "path" } th { "rtt" } th { "loss" } th { "tx / rx" } th { "updated" } } }
+                                tbody {
+                                    for pm in &peer_links {
+                                        {
+                                            let peer_dev = snap.devices.iter().find(|d| d.endpoint_id == pm.to_endpoint_id);
+                                            let peer_name = peer_dev
+                                                .map(|d| if d.name.is_empty() { short_id(&d.endpoint_id, 12) } else { d.name.clone() })
+                                                .unwrap_or_else(|| short_id(&pm.to_endpoint_id, 12));
+                                            let peer_ep = pm.to_endpoint_id.clone();
+                                            let loss_pct = pm.packet_loss_bps.unwrap_or(0) as f64 / 100.0;
+                                            let rtt_str = pm.latency_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".to_owned());
+                                            let is_direct = pm.direct.unwrap_or(false);
+                                            rsx! {
+                                                tr {
+                                                    td {
+                                                        a {
+                                                            class: "peer-link",
+                                                            href: "#",
+                                                            onclick: move |e| {
+                                                                e.prevent_default();
+                                                                on_navigate.call(WarpRoute::DeviceDetail { id: peer_ep.clone() });
+                                                            },
+                                                            "{peer_name}"
+                                                        }
+                                                    }
+                                                    td {
+                                                        Badge {
+                                                            label: if is_direct { "direct" } else { "relayed" },
+                                                            tone: if is_direct { StatusTone::Ok } else { StatusTone::Warn }
+                                                        }
+                                                    }
+                                                    td { code { "{rtt_str}" } }
+                                                    td { code { "{loss_pct:.2}%" } }
+                                                    td { code { "{format_bytes(pm.bytes_tx)} / {format_bytes(pm.bytes_rx)}" } }
+                                                    td { class: "mute", "{fmt_when(Some(&pm.updated_at))}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "set",
+                    h3 { "Presence History ({presence.len()})" }
+                    div {
+                        if presence.is_empty() {
+                            div { class: "empty", "No presence events recorded for this device." }
+                        } else {
+                            table {
+                                thead { tr { th { "event" } th { "public ip" } th { "when" } } }
+                                tbody {
+                                    for ev in &presence {
+                                        tr {
+                                            td {
+                                                Badge {
+                                                    label: ev.event.clone(),
+                                                    tone: if ev.event.contains("connect") && !ev.event.contains("dis") {
+                                                        StatusTone::Ok
+                                                    } else {
+                                                        StatusTone::Warn
+                                                    }
+                                                }
+                                            }
+                                            td { code { "{ev.public_ip.as_deref().unwrap_or(\"—\")}" } }
+                                            td { class: "mute", "{fmt_when(Some(&ev.at))}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(ref eff) = device.effective_config {
+                    {
+                        let pretty = serde_json::to_string_pretty(eff).unwrap_or_else(|_| eff.to_string());
+                        rsx! {
+                            section { class: "set",
+                                h3 { "Effective Agent Config" }
+                                div {
+                                    div { class: "cmd",
+                                        CopyButton { text: pretty.clone(), title: "Copy effective config".to_owned() }
+                                        pre { "{pretty}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                {
+                    let ctrl = if snap.ops.control_url.is_empty() {
+                        "https://warp.bresilla.com".to_owned()
+                    } else {
+                        snap.ops.control_url.clone()
+                    };
+                    rsx! {
+                        div { style: "margin-bottom: var(--s4);",
+                            AgentConfigGenerator {
+                                control_url: ctrl,
+                                serves: serves.clone(),
+                                dns_records: host_routes.clone(),
+                                subtitle: name.clone(),
                             }
                         }
                     }
@@ -960,9 +1057,65 @@ pub fn DeviceDetailView(
                             dt { "IPv6" } dd { code { "{device.tenant_ipv6}" } }
                             dt { "Public IP" } dd { code { "{device.public_ip.as_deref().unwrap_or(\"—\")}" } }
                             dt { "OS" } dd { "{device.os.as_deref().unwrap_or(\"—\")}" }
-                            dt { "Exit Node" } dd { Badge { label: if device.exit_node { "enabled" } else { "disabled" }, tone: if device.exit_node { StatusTone::Ok } else { StatusTone::None } } }
-                            dt { "Inactivity TTL" } dd { "{device.inactivity_ttl.as_deref().unwrap_or(\"never\")}" }
+                            dt { "Exit Node" }
+                            dd {
+                                Badge { label: if device.exit_node { "enabled" } else { "disabled" }, tone: if device.exit_node { StatusTone::Ok } else { StatusTone::None } }
+                                if !device.exit_allowed_cidrs.is_empty() {
+                                    div { class: "tag-list", style: "margin-top: 4px;",
+                                        for cidr in &device.exit_allowed_cidrs {
+                                            Badge { label: cidr.clone(), tone: StatusTone::None }
+                                        }
+                                    }
+                                }
+                            }
+                            dt { "Key Expiry" }
+                            dd {
+                                if let Some(exp) = &device.expired_at {
+                                    Badge { label: format!("expires {}", fmt_when(Some(exp))), tone: StatusTone::Warn }
+                                } else {
+                                    span { "{device.inactivity_ttl.as_deref().unwrap_or(\"never\")}" }
+                                }
+                            }
+                            dt { "Send Inbox" }
+                            dd {
+                                code { "{device.send_inbox_path.as_deref().unwrap_or(\"default\")}" }
+                                if device.send_pin_blobs {
+                                    " "
+                                    Badge { label: "pin blobs", tone: StatusTone::Ok }
+                                }
+                            }
                             dt { "Last seen" } dd { "{fmt_when(Some(&device.last_seen))}" }
+                        }
+                        form {
+                            class: "inline",
+                            style: "margin-top: var(--s3);",
+                            onsubmit: {
+                                let c = transport.clone();
+                                let ep = device.endpoint_id.clone();
+                                move |ev: FormEvent| {
+                                    ev.prevent_default();
+                                    let client = c.clone();
+                                    let id = ep.clone();
+                                    let expires_in = expiry_choice();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.set_device_expiry(&client, &id, expires_in).await {
+                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                        store.set(st);
+                                    });
+                                }
+                            },
+                            select {
+                                value: "{expiry_choice}",
+                                onchange: move |e| expiry_choice.set(e.value()),
+                                option { value: "never", "expiry: never" }
+                                option { value: "7 days", "expiry: 7 days" }
+                                option { value: "30 days", "expiry: 30 days" }
+                                option { value: "90 days", "expiry: 90 days" }
+                            }
+                            button { r#type: "submit", class: "ghost small", "Set expiry" }
                         }
                         form {
                             class: "inline",

@@ -1,19 +1,117 @@
 //! Repositories Home, Owner, and Repo Detail views.
 
-use crate::protocol::{AddRepoReq, RepoSummary, RunSummary, TriggerRunReq, is_active_status};
+use crate::protocol::{
+    AddRepoReq, DispatchRunReq, RepoSummary, RunSummary, TriggerRefReq, TriggerRunReq,
+    is_active_status,
+};
 use crate::state::{CastStore, LoadState};
 use crate::web::{
-    LogStreamSlot, RepoRoute, RepoTab, Sparkline, build, duration_sec, fmt_took, fmt_when, plural,
-    repo_band_tabs, repo_runs_for, repo_tone_for, rules, run_label, run_target, status_tone,
-    worst_tone,
+    LogStreamSlot, RepoRoute, RepoTab, build, duration_sec, fmt_secs_compact, fmt_took, fmt_when,
+    plural, repo_band_tabs, repo_runs_for, repo_tone_for, rules, run_label, run_target,
+    status_tone, worst_tone,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, StatusDot},
+    kit::{
+        Badge, ConfirmButton, CopyButton, Icon, LiveStatusPill, PageBand, SparkPoint, Sparkline,
+        StatusDot,
+    },
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{Flash, StatusTone, routes::encode_segment};
 use std::collections::BTreeMap;
+
+#[derive(Clone, PartialEq)]
+struct WorkflowInputSpec {
+    name: String,
+    description: String,
+    default: String,
+    options: Vec<String>,
+    required: bool,
+}
+
+fn extract_effective_inputs(effective: Option<&serde_json::Value>) -> Vec<WorkflowInputSpec> {
+    let Some(inputs) = effective.and_then(|v| v.get("inputs")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(map) = inputs.as_object() {
+        for (name, spec) in map {
+            let description = spec
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let default = spec
+                .get("default")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_bool().map(|b| b.to_string()))
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let options = spec
+                .get("options")
+                .or_else(|| spec.get("choices"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let required = spec
+                .get("required")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            out.push(WorkflowInputSpec {
+                name: name.clone(),
+                description,
+                default,
+                options,
+                required,
+            });
+        }
+    } else if let Some(arr) = inputs.as_array() {
+        for spec in arr {
+            let Some(name) = spec.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let description = spec
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let default = spec
+                .get("default")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let options = spec
+                .get("options")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let required = spec
+                .get("required")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            out.push(WorkflowInputSpec {
+                name: name.to_owned(),
+                description,
+                default,
+                options,
+                required,
+            });
+        }
+    }
+    out
+}
 
 #[component]
 pub fn ReposRouter(
@@ -21,6 +119,8 @@ pub fn ReposRouter(
     transport: BrowserTransport,
     is_admin: bool,
     mut route: Signal<RepoRoute>,
+    live_enabled: Signal<bool>,
+    auto_open_add_repo: bool,
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
@@ -44,6 +144,8 @@ pub fn ReposRouter(
                 transport,
                 is_admin,
                 route,
+                live_enabled,
+                auto_open_add_repo,
                 on_flash,
             }
         },
@@ -81,12 +183,14 @@ pub fn ReposRouter(
             match tab {
                 RepoTab::Builds => rsx! {
                     RepoDetailView {
+                        key: "{full_name}",
                         store,
                         repo,
                         all_runs: ov.runs,
                         transport,
                         is_admin,
                         route,
+                        live_enabled,
                         on_flash,
                     }
                 },
@@ -118,6 +222,7 @@ pub fn ReposRouter(
                 transport,
                 is_admin,
                 route,
+                live_enabled,
                 log_stream,
                 on_flash,
             }
@@ -154,6 +259,7 @@ pub fn ReposRouter(
 fn AddRepoDrawer(
     mut store: Signal<CastStore>,
     transport: BrowserTransport,
+    #[props(default = false)] initial_open: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut url = use_signal(String::new);
@@ -185,7 +291,7 @@ fn AddRepoDrawer(
     };
 
     rsx! {
-        details { class: "reveal",
+        details { class: "reveal", open: initial_open,
             summary {
                 Icon { name: "plus".to_owned(), size: 15 }
                 "Add repository"
@@ -361,12 +467,14 @@ fn RecentBuildsTable(
 
 #[component]
 fn HomeView(
-    store: Signal<CastStore>,
+    mut store: Signal<CastStore>,
     repos: Vec<RepoSummary>,
     runs: Vec<RunSummary>,
     transport: BrowserTransport,
     is_admin: bool,
     mut route: Signal<RepoRoute>,
+    mut live_enabled: Signal<bool>,
+    auto_open_add_repo: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut sorted_repos = repos.clone();
@@ -403,12 +511,27 @@ fn HomeView(
 
     let all_refs: Vec<&RepoSummary> = sorted_repos.iter().collect();
     let (fail_c, warn_c, ok_c, idle_c) = tally_counts(&all_refs, &runs);
+    let c_live = transport.clone();
 
     rsx! {
         PageBand {
             title: "Repositories".to_owned(),
             icon: "overview".to_owned(),
             summary: rsx! {
+                LiveStatusPill {
+                    label: if live_enabled() { "Live".to_owned() } else { "Paused".to_owned() },
+                    active: live_enabled(),
+                    tone: if warn_c > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                    on_toggle: move |_| live_enabled.set(!live_enabled()),
+                    on_refresh: move |_| {
+                        let client = c_live.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            st.refresh(&client).await;
+                            store.set(st);
+                        });
+                    },
+                }
                 Badge { label: plural(groups.len(), "owner", "owners"), tone: StatusTone::None }
                 Badge { label: plural(sorted_repos.len(), "repository", "repositories"), tone: StatusTone::None }
                 if fail_c > 0 { Badge { label: format!("{fail_c} failed"), tone: StatusTone::Fail } }
@@ -418,7 +541,12 @@ fn HomeView(
             },
         }
         if is_admin {
-            AddRepoDrawer { store, transport: transport.clone(), on_flash }
+            AddRepoDrawer {
+                store,
+                transport: transport.clone(),
+                initial_open: auto_open_add_repo,
+                on_flash,
+            }
         }
         if groups.is_empty() {
             div { class: "card empty", "no repositories yet" }
@@ -745,19 +873,95 @@ fn RepoDetailView(
     transport: BrowserTransport,
     is_admin: bool,
     mut route: Signal<RepoRoute>,
+    mut live_enabled: Signal<bool>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let runs = repo_runs_for(&repo, &all_runs);
-    let latest = runs.first().copied();
-    let failed_total = runs
+    let mut loaded_for = use_signal(String::new);
+    let mut status_pill = use_signal(|| "all".to_owned());
+    let mut branch_filter = use_signal(String::new);
+    let mut badge_branch = use_signal(String::new);
+
+    // Trigger ref / dispatch drawer signals.
+    let mut trig_kind = use_signal(|| "push".to_owned());
+    let mut trig_ref = use_signal(|| {
+        if repo.default_branch.is_empty() {
+            "main".to_owned()
+        } else {
+            repo.default_branch.clone()
+        }
+    });
+    let mut trig_commit = use_signal(String::new);
+    let mut dispatch_inputs = use_signal(BTreeMap::<String, String>::new);
+
+    // Load per-repo runs history (and repo settings if admin for dispatch inputs).
+    let full_for_load = repo.full_name.clone();
+    let t_load = transport.clone();
+    use_effect(move || {
+        if loaded_for() != full_for_load {
+            loaded_for.set(full_for_load.clone());
+            let c = t_load.clone();
+            let full = full_for_load.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_repo_runs(&c, &full, None).await;
+                if is_admin && st.repo_settings_for != full {
+                    st.load_repo_rules(&c, &full).await;
+                }
+                store.set(st);
+            });
+        }
+    });
+
+    let current = store.read().clone();
+    let per_repo_runs: Vec<RunSummary> =
+        if let Some(dedicated) = current.repo_runs.get(&repo.full_name) {
+            let mut list = dedicated.clone();
+            list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            list
+        } else {
+            repo_runs_for(&repo, &all_runs)
+                .into_iter()
+                .cloned()
+                .collect()
+        };
+
+    let workflow_inputs: Vec<WorkflowInputSpec> = if current.repo_settings_for == repo.full_name {
+        current
+            .repo_settings
+            .data()
+            .map(|s| extract_effective_inputs(s.effective.as_ref()))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let latest = per_repo_runs.first();
+    let total_all = per_repo_runs.len();
+    let failed_total = per_repo_runs
         .iter()
         .filter(|b| status_tone(&b.status) == StatusTone::Fail)
         .count();
-    let recent: Vec<&RunSummary> = runs.iter().copied().take(20).collect();
-    let durations: Vec<Option<f64>> = recent
+    let running_total = per_repo_runs
+        .iter()
+        .filter(|b| is_active_status(&b.status))
+        .count();
+    let ok_total = per_repo_runs
+        .iter()
+        .filter(|b| status_tone(&b.status) == StatusTone::Ok)
+        .count();
+
+    let recent: Vec<&RunSummary> = per_repo_runs.iter().take(20).collect();
+    let spark_points: Vec<SparkPoint> = recent
         .iter()
         .rev()
-        .map(|b| duration_sec(b.started_at.as_deref(), b.finished_at.as_deref()))
+        .filter_map(|b| {
+            let secs = duration_sec(b.started_at.as_deref(), b.finished_at.as_deref())?;
+            Some(SparkPoint {
+                label: run_label(b.number, &b.id),
+                value: secs,
+                display: fmt_secs_compact(secs.round() as i64),
+            })
+        })
         .collect();
     let passed = recent
         .iter()
@@ -767,7 +971,28 @@ fn RepoDetailView(
         .iter()
         .filter(|b| status_tone(&b.status) == StatusTone::Fail)
         .count();
-    let other = recent.len().saturating_sub(passed + broken);
+    let completed = passed + broken;
+    let pass_rate_pct: Option<u8> = if completed > 0 {
+        Some(((passed as f64 / completed as f64) * 100.0).round() as u8)
+    } else {
+        None
+    };
+
+    let bf = branch_filter().trim().to_ascii_lowercase();
+    let sp = status_pill();
+    let filtered_runs: Vec<&RunSummary> = per_repo_runs
+        .iter()
+        .filter(|b| {
+            let status_ok = match sp.as_str() {
+                "failed" => status_tone(&b.status) == StatusTone::Fail,
+                "running" => is_active_status(&b.status),
+                "succeeded" => status_tone(&b.status) == StatusTone::Ok,
+                _ => true,
+            };
+            let branch_ok = bf.is_empty() || b.branch.to_ascii_lowercase().contains(&bf);
+            status_ok && branch_ok
+        })
+        .collect();
 
     let forge = if repo.forge.is_empty() {
         "pull_based".to_owned()
@@ -775,7 +1000,23 @@ fn RepoDetailView(
         repo.forge.clone()
     };
     let latest_failed = latest.is_some_and(|l| status_tone(&l.status) == StatusTone::Fail);
-    let tabs = repo_band_tabs(is_admin, RepoTab::Builds, Some(runs.len()), latest_failed);
+    let tabs = repo_band_tabs(is_admin, RepoTab::Builds, Some(total_all), latest_failed);
+
+    let badge_branch_trim = badge_branch().trim().to_owned();
+    let badge_qs = if badge_branch_trim.is_empty() {
+        String::new()
+    } else {
+        format!("?branch={}", encode_segment(&badge_branch_trim))
+    };
+    let badge_rel = format!("/badge/{}/{}.svg{badge_qs}", repo.owner, repo.name);
+    let badge_abs = format!(
+        "https://cast.bresilla.com/badge/{}/{}.svg{badge_qs}",
+        repo.owner, repo.name
+    );
+    let badge_md = format!("[![cast]({badge_abs})](https://cast.bresilla.com/)");
+    let badge_html = format!(
+        "<a href=\"https://cast.bresilla.com/\"><img src=\"{badge_abs}\" alt=\"cast\"></a>"
+    );
 
     let f_crumb = forge.clone();
     let o_crumb = repo.owner.clone();
@@ -800,13 +1041,32 @@ fn RepoDetailView(
     let o_rm = repo.owner.clone();
     let c_rm = transport.clone();
 
+    let full_live = repo.full_name.clone();
+    let c_live = transport.clone();
+
+    let full_bquery = repo.full_name.clone();
+    let c_bquery = transport.clone();
+
+    let full_ref_trig = repo.full_name.clone();
+    let f_ref_trig = forge.clone();
+    let o_ref_trig = repo.owner.clone();
+    let n_ref_trig = repo.name.clone();
+    let c_ref_trig = transport.clone();
+
+    let full_disp = repo.full_name.clone();
+    let f_disp = forge.clone();
+    let o_disp = repo.owner.clone();
+    let n_disp = repo.name.clone();
+    let c_disp = transport.clone();
+    let wf_inputs_for_submit = workflow_inputs.clone();
+
     let section_note = if failed_total > 0 {
         format!(
             "{} · {failed_total} failed",
-            plural(runs.len(), "build", "builds")
+            plural(total_all, "build", "builds")
         )
     } else {
-        plural(runs.len(), "build", "builds")
+        plural(total_all, "build", "builds")
     };
 
     rsx! {
@@ -846,6 +1106,29 @@ fn RepoDetailView(
                 }
             },
             summary: rsx! {
+                LiveStatusPill {
+                    label: if live_enabled() { "Live".to_owned() } else { "Paused".to_owned() },
+                    active: live_enabled(),
+                    tone: if running_total > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                    on_toggle: move |_| live_enabled.set(!live_enabled()),
+                    on_refresh: move |_| {
+                        let client = c_live.clone();
+                        let full = full_live.clone();
+                        let br = branch_filter().trim().to_owned();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            st.refresh(&client).await;
+                            let br_opt = (!br.is_empty()).then_some(br.as_str());
+                            st.load_repo_runs(&client, &full, br_opt).await;
+                            store.set(st);
+                        });
+                    },
+                }
+                img {
+                    class: "cast-badge-img",
+                    src: "/badge/{repo.owner}/{repo.name}.svg",
+                    alt: "cast status badge",
+                }
                 if let Some(l) = latest {
                     Badge { label: l.status.clone(), tone: status_tone(&l.status) }
                 }
@@ -854,45 +1137,237 @@ fn RepoDetailView(
                 if !repo.url.is_empty() { code { "{repo.url}" } }
             },
         }
-        if is_admin {
-            div { class: "actions",
-                if repo.enabled {
-                    button {
-                        r#type: "button",
-                        class: "small",
-                        onclick: move |_| {
-                            let client = c_trig.clone();
-                            let req = TriggerRunReq {
-                                repo: full_trig.clone(),
-                                branch: None,
-                                commit: None,
-                            };
-                            let f = f_trig.clone();
-                            let o = o_trig.clone();
-                            let n = n_trig.clone();
-                            spawn(async move {
-                                let mut st = store.read().clone();
-                                match st.trigger_run(&client, req).await {
-                                    Ok(res) => {
-                                        if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
-                                            st.load_run(&client, run_id.clone()).await;
-                                            route.set(RepoRoute::Build {
-                                                forge: f,
-                                                owner: o,
-                                                name: n,
-                                                run_id,
-                                            });
-                                        }
-                                        store.set(st);
-                                        on_flash.call(Flash::success(res.message));
+        div { class: "actions",
+            if is_admin && repo.enabled {
+                button {
+                    r#type: "button",
+                    class: "small",
+                    onclick: move |_| {
+                        let client = c_trig.clone();
+                        let req = TriggerRunReq {
+                            repo: full_trig.clone(),
+                            branch: None,
+                            commit: None,
+                        };
+                        let f = f_trig.clone();
+                        let o = o_trig.clone();
+                        let n = n_trig.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            match st.trigger_run(&client, req).await {
+                                Ok(res) => {
+                                    if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
+                                        st.load_run(&client, run_id.clone()).await;
+                                        route.set(RepoRoute::Build {
+                                            forge: f,
+                                            owner: o,
+                                            name: n,
+                                            run_id,
+                                        });
                                     }
-                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                    store.set(st);
+                                    on_flash.call(Flash::success(res.message));
                                 }
-                            });
-                        },
-                        "Build now"
+                                Err(e) => on_flash.call(Flash::error(e.message)),
+                            }
+                        });
+                    },
+                    "Build now"
+                }
+                details { class: "reveal ghost",
+                    summary {
+                        Icon { name: "builds".to_owned(), size: 14 }
+                        "Trigger ref / inputs"
+                    }
+                    div { class: "panel",
+                        if !workflow_inputs.is_empty() {
+                            form {
+                                class: "fields",
+                                onsubmit: move |e: Event<FormData>| {
+                                    e.prevent_default();
+                                    let client = c_disp.clone();
+                                    let full = full_disp.clone();
+                                    let f = f_disp.clone();
+                                    let o = o_disp.clone();
+                                    let n = n_disp.clone();
+                                    let mut map = BTreeMap::new();
+                                    let cur = dispatch_inputs();
+                                    for spec in &wf_inputs_for_submit {
+                                        let v = cur
+                                            .get(&spec.name)
+                                            .cloned()
+                                            .unwrap_or_else(|| spec.default.clone());
+                                        map.insert(spec.name.clone(), v);
+                                    }
+                                    let req = DispatchRunReq {
+                                        inputs: map,
+                                        r#ref: None,
+                                    };
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.dispatch_run(&client, &full, req).await {
+                                            Ok(res) => {
+                                                if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
+                                                    st.load_run(&client, run_id.clone()).await;
+                                                    route.set(RepoRoute::Build {
+                                                        forge: f,
+                                                        owner: o,
+                                                        name: n,
+                                                        run_id,
+                                                    });
+                                                }
+                                                store.set(st);
+                                                on_flash.call(Flash::success(res.message));
+                                            }
+                                            Err(err) => on_flash.call(Flash::error(err.message)),
+                                        }
+                                    });
+                                },
+                                for spec in &workflow_inputs {
+                                    {
+                                        let sname = spec.name.clone();
+                                        let sname_in = spec.name.clone();
+                                        let val = dispatch_inputs()
+                                            .get(&sname)
+                                            .cloned()
+                                            .unwrap_or_else(|| spec.default.clone());
+                                        rsx! {
+                                            label {
+                                                "{spec.name}"
+                                                if !spec.description.is_empty() {
+                                                    " "
+                                                    span { class: "mute", "({spec.description})" }
+                                                }
+                                            }
+                                            if !spec.options.is_empty() {
+                                                select {
+                                                    value: "{val}",
+                                                    onchange: move |e| {
+                                                        let mut next = dispatch_inputs();
+                                                        next.insert(sname_in.clone(), e.value());
+                                                        dispatch_inputs.set(next);
+                                                    },
+                                                    for opt in &spec.options {
+                                                        option { value: "{opt}", selected: val == *opt, "{opt}" }
+                                                    }
+                                                }
+                                            } else {
+                                                input {
+                                                    required: spec.required,
+                                                    placeholder: "{spec.default}",
+                                                    value: "{val}",
+                                                    oninput: move |e| {
+                                                        let mut next = dispatch_inputs();
+                                                        next.insert(sname_in.clone(), e.value());
+                                                        dispatch_inputs.set(next);
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                span {}
+                                button { r#type: "submit", class: "small", "Dispatch workflow" }
+                            }
+                            hr { class: "cast-sep" }
+                        }
+                        form {
+                            class: "fields",
+                            onsubmit: move |e: Event<FormData>| {
+                                e.prevent_default();
+                                let client = c_ref_trig.clone();
+                                let full = full_ref_trig.clone();
+                                let f = f_ref_trig.clone();
+                                let o = o_ref_trig.clone();
+                                let n = n_ref_trig.clone();
+                                let commit_val = trig_commit().trim().to_owned();
+                                let req = TriggerRefReq {
+                                    kind: trig_kind(),
+                                    r#ref: trig_ref().trim().to_owned(),
+                                    commit: (!commit_val.is_empty()).then_some(commit_val),
+                                };
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.trigger_ref(&client, &full, req).await {
+                                        Ok(res) => {
+                                            if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
+                                                st.load_run(&client, run_id.clone()).await;
+                                                route.set(RepoRoute::Build {
+                                                    forge: f,
+                                                    owner: o,
+                                                    name: n,
+                                                    run_id,
+                                                });
+                                            }
+                                            store.set(st);
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(err) => on_flash.call(Flash::error(err.message)),
+                                    }
+                                });
+                            },
+                            label { "kind" }
+                            select {
+                                value: "{trig_kind}",
+                                onchange: move |e| trig_kind.set(e.value()),
+                                option { value: "push", selected: trig_kind() == "push", "push (branch)" }
+                                option { value: "tag", selected: trig_kind() == "tag", "tag" }
+                            }
+                            label { "ref" }
+                            input {
+                                required: true,
+                                placeholder: "main or v1.0.0",
+                                value: "{trig_ref}",
+                                oninput: move |e| trig_ref.set(e.value()),
+                            }
+                            label { "commit (optional)" }
+                            input {
+                                placeholder: "full or short git SHA",
+                                value: "{trig_commit}",
+                                oninput: move |e| trig_commit.set(e.value()),
+                            }
+                            span {}
+                            button { r#type: "submit", class: "small", "Trigger ref" }
+                        }
                     }
                 }
+            }
+            details { class: "reveal ghost",
+                summary {
+                    Icon { name: "tag".to_owned(), size: 14 }
+                    "Status badge"
+                }
+                div { class: "panel",
+                    div { class: "badge-preview",
+                        img {
+                            class: "cast-badge-img",
+                            src: "{badge_rel}",
+                            alt: "cast status badge preview",
+                        }
+                        input {
+                            placeholder: "optional branch (default: {repo.default_branch})",
+                            value: "{badge_branch}",
+                            oninput: move |e| badge_branch.set(e.value()),
+                        }
+                    }
+                    div { class: "badge-snippet",
+                        span { class: "mute", "Markdown" }
+                        code { "{badge_md}" }
+                        CopyButton { text: badge_md.clone(), title: "Copy Markdown".to_owned() }
+                    }
+                    div { class: "badge-snippet",
+                        span { class: "mute", "HTML" }
+                        code { "{badge_html}" }
+                        CopyButton { text: badge_html.clone(), title: "Copy HTML".to_owned() }
+                    }
+                    div { class: "badge-snippet",
+                        span { class: "mute", "URL" }
+                        code { "{badge_abs}" }
+                        CopyButton { text: badge_abs.clone(), title: "Copy URL".to_owned() }
+                    }
+                }
+            }
+            if is_admin {
                 button {
                     r#type: "button",
                     class: if repo.enabled { "ghost small" } else { "small" },
@@ -940,14 +1415,11 @@ fn RepoDetailView(
                 {
                     let ltone = status_tone(&l.status);
                     let lcls = format!("tile {}", ltone.css_class());
-                    let summary_tone = if broken > 0 {
-                        if ltone == StatusTone::Fail {
-                            StatusTone::Fail
-                        } else {
-                            StatusTone::Warn
-                        }
-                    } else {
-                        StatusTone::Ok
+                    let summary_tone = match pass_rate_pct {
+                        Some(p) if p >= 90 => StatusTone::Ok,
+                        Some(p) if p >= 60 => StatusTone::Warn,
+                        Some(_) => StatusTone::Fail,
+                        None => StatusTone::None,
                     };
                     let scls = format!("tile {}", summary_tone.css_class());
                     let lid = l.id.clone();
@@ -961,6 +1433,9 @@ fn RepoDetailView(
                         is_active_status(&l.status),
                     );
                     let last_took_disp = if last_took.is_empty() { "—" } else { &last_took };
+                    let pass_disp = pass_rate_pct
+                        .map(|p| format!("{p}%"))
+                        .unwrap_or_else(|| "—".to_owned());
                     rsx! {
                         div { class: "{lcls}",
                             h3 { StatusDot { tone: ltone } "Latest build" }
@@ -999,15 +1474,16 @@ fn RepoDetailView(
                         div { class: "{scls}",
                             h3 {
                                 StatusDot { tone: summary_tone }
-                                "Last {plural(recent.len(), \"build\", \"builds\")}"
+                                "Pass rate"
+                                Badge { label: pass_disp.clone(), tone: summary_tone }
                             }
                             dl {
+                                dt { "window" }
+                                dd { "last {plural(recent.len(), \"build\", \"builds\")}" }
                                 dt { "passed" }
                                 dd { "{passed}" }
                                 dt { "failed" }
                                 dd { "{broken}" }
-                                dt { "other" }
-                                dd { "{other}" }
                             }
                         }
                         div { class: "tile",
@@ -1016,7 +1492,7 @@ fn RepoDetailView(
                                 dt { "last" }
                                 dd { "{last_took_disp}" }
                                 dt { "trend" }
-                                dd { Sparkline { values: durations } }
+                                dd { Sparkline { points: spark_points, width: 136, height: 28 } }
                             }
                         }
                     }
@@ -1039,8 +1515,58 @@ fn RepoDetailView(
                 span { class: "note", "{section_note}" }
             }
             div {
-                if runs.is_empty() {
-                    div { class: "empty", "no builds yet: push a commit" }
+                div { class: "tb",
+                    for (key, lbl, cnt) in [
+                        ("all", "All", total_all),
+                        ("failed", "Failed", failed_total),
+                        ("running", "Running", running_total),
+                        ("succeeded", "Succeeded", ok_total),
+                    ] {
+                        {
+                            let k = key.to_owned();
+                            let cls = if status_pill() == key { "fpill on" } else { "fpill" };
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "{cls}",
+                                    onclick: move |_| status_pill.set(k.clone()),
+                                    "{lbl}"
+                                    b { "{cnt}" }
+                                }
+                            }
+                        }
+                    }
+                    span { class: "spacer" }
+                    form {
+                        class: "row inline",
+                        onsubmit: move |e: Event<FormData>| {
+                            e.prevent_default();
+                            let client = c_bquery.clone();
+                            let full = full_bquery.clone();
+                            let br = branch_filter().trim().to_owned();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                let br_opt = (!br.is_empty()).then_some(br.as_str());
+                                st.load_repo_runs(&client, &full, br_opt).await;
+                                store.set(st);
+                            });
+                        },
+                        input {
+                            placeholder: "Filter branch…",
+                            value: "{branch_filter}",
+                            oninput: move |e| branch_filter.set(e.value()),
+                        }
+                        button { r#type: "submit", class: "ghost small", "Fetch" }
+                    }
+                }
+                if filtered_runs.is_empty() {
+                    div { class: "empty",
+                        if per_repo_runs.is_empty() {
+                            "no builds yet: push a commit"
+                        } else {
+                            "no builds match the active filter"
+                        }
+                    }
                 } else {
                     table {
                         thead {
@@ -1054,7 +1580,7 @@ fn RepoDetailView(
                             }
                         }
                         tbody {
-                            for b in runs {
+                            for b in filtered_runs {
                                 {
                                     let bid = b.id.clone();
                                     let f_b = forge.clone();

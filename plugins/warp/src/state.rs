@@ -5,12 +5,13 @@ use crate::protocol::{
     AddPostureDefReq, AddRoleReq, AddSshPolicyReq, AddSubnetRouteReq, AddTagDefReq,
     AddTunnelRuleReq, AuditVerifyResult, CreateApiKeyReq, CreateEdgeReq, CreateNetworkReq,
     CreateOrgReq, CreateP2pMeshReq, CreateRelayReq, CreateServeReq, CreateTunnelReq,
-    DeviceConsentReq, DeviceExitNodeReq, DeviceLabelReq, DeviceTagReq, InviteUserReq,
-    JoinP2pMeshReq, KillSshReq, MigrationResult, MintEnrollTokenReq, MintP2pInviteReq,
-    MintServiceTokenReq, MintTtlReq, MintedWarpToken, P2pPeerActionReq, PolicySimResult,
-    PostureRecheckReq, RemoveP2pFirewallRuleReq, RotateCaReq, SetPostureEnforcementReq,
-    SetUserRoleReq, SimulatePolicyReq, SshRecording, StopServeReq, StopTunnelReq,
-    TransferActionReq, UpgradeP2pReq, VerifyAuditReq, WarpDevice, WarpSnapshot,
+    DeviceConsentReq, DeviceExitNodeReq, DeviceExpiryReq, DeviceLabelReq, DeviceTagReq,
+    InviteUserReq, JoinP2pMeshReq, KillSshReq, MigrationResult, MintEnrollTokenReq,
+    MintP2pInviteReq, MintServiceTokenReq, MintTtlReq, MintedWarpToken, P2pPeerActionReq,
+    PolicySimResult, PostureRecheckReq, RemoveP2pFirewallRuleReq, RotateCaReq,
+    SetPostureEnforcementReq, SetUserRoleReq, SimulatePolicyReq, SshRecording, StopServeReq,
+    StopTunnelReq, TransferActionReq, UpgradeP2pReq, ValidateNetworkResult, VerifyAuditReq,
+    WarpDevice, WarpSnapshot,
 };
 use halo_core::{HaloTransport, HaloTransportExt};
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
@@ -44,6 +45,7 @@ pub struct WarpStore {
     pub active_recording: Option<SshRecording>,
     pub policy_sim: Option<PolicySimResult>,
     pub last_migration: Option<MigrationResult>,
+    pub last_network_validation: Option<ValidateNetworkResult>,
 }
 
 impl WarpStore {
@@ -144,6 +146,17 @@ impl WarpStore {
         let path = format!("/bff/v1/warp/networks/{}", encode_segment(id));
         let res: ActionResult = api.delete_json(&path).await?;
         self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn validate_network<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        id: &str,
+    ) -> Result<ValidateNetworkResult, UiError> {
+        let path = format!("/bff/v1/warp/networks/{}/validate", encode_segment(id));
+        let res: ValidateNetworkResult = api.post_empty(&path).await?;
+        self.last_network_validation = Some(res.clone());
         Ok(res)
     }
 
@@ -309,6 +322,23 @@ impl WarpStore {
             encode_segment(endpoint_id)
         );
         let res: ActionResult = api.post_json(&path, &DeviceConsentReq { mode }).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn set_device_expiry<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        endpoint_id: &str,
+        expires_in: String,
+    ) -> Result<ActionResult, UiError> {
+        let path = format!(
+            "/bff/v1/warp/devices/{}/expiry",
+            encode_segment(endpoint_id)
+        );
+        let res: ActionResult = api
+            .patch_json(&path, &DeviceExpiryReq { expires_in })
+            .await?;
         self.refresh(api).await;
         Ok(res)
     }
@@ -781,6 +811,17 @@ impl WarpStore {
         id: &str,
     ) -> Result<ActionResult, UiError> {
         let path = format!("/bff/v1/warp/api-keys/{}/revoke", encode_segment(id));
+        let res: ActionResult = api.post_empty(&path).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn revoke_auth_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        jti: &str,
+    ) -> Result<ActionResult, UiError> {
+        let path = format!("/bff/v1/warp/auth-tokens/{}/revoke", encode_segment(jti));
         let res: ActionResult = api.post_empty(&path).await?;
         self.refresh(api).await;
         Ok(res)

@@ -1,22 +1,24 @@
 //! Repository collaboration views: Issues, Patches, Releases, and Wiki.
 
 use crate::protocol::{
-    BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseReq, GitIssue,
-    GitPatch, GitRepoSummary, IssueComment, MergePatchReq, PatchReview, RepoTab, ReviewPatchReq,
-    SaveWikiReq, SetStateReq, UpdateIssueMetaReq,
+    BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseLinkReq,
+    CreateReleaseReq, GitIssue, GitPatch, GitRepoSummary, IssueComment, MergePatchReq, PatchReview,
+    RepoTab, ReviewPatchReq, SaveWikiReq, SetStateReq, TriggerCiReq, UpdateIssueMetaReq,
+    UpdatePatchReq,
 };
 use crate::state::VecoStore;
 use crate::web::{
-    archive_href, fmt_when, mini_avatar, rel_time, render_diff_table, rss_href, short_rid,
+    archive_href, fmt_when, mini_avatar, rel_time, render_diff_table,
+    render_diff_table_interactive, rss_href, short_rid,
 };
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, StatusDot},
+    kit::{Badge, ConfirmButton, CopyButton, Icon, StatusDot},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[component]
 pub fn RepoCollabSection(
@@ -628,12 +630,21 @@ fn PatchesSection(
                 || p.author.to_ascii_lowercase().contains(&q_low)
         })
         .collect();
-    let open_n = matched.iter().filter(|p| p.state == "open").count();
+    let open_n = matched
+        .iter()
+        .filter(|p| p.state == "open" || p.state == "draft")
+        .count();
     let merged_n = matched.iter().filter(|p| p.state == "merged").count();
     let closed_n = matched.iter().filter(|p| p.state == "closed").count();
     let shown: Vec<GitPatch> = matched
         .into_iter()
-        .filter(|p| p.state == state_filter())
+        .filter(|p| {
+            if state_filter() == "open" {
+                p.state == "open" || p.state == "draft"
+            } else {
+                p.state == state_filter()
+            }
+        })
         .cloned()
         .collect();
 
@@ -779,6 +790,9 @@ fn PatchesSection(
                                         span { class: "mute", "#{patch.number}" }
                                         span { class: "tag-list",
                                             Badge { label: patch.state.clone(), tone: st_tone }
+                                            if patch.is_draft && patch.state != "draft" {
+                                                Badge { label: "draft".to_owned(), tone: StatusTone::Warn }
+                                            }
                                             for l in &patch.labels {
                                                 Badge { label: l.clone(), tone: StatusTone::None }
                                             }
@@ -833,54 +847,87 @@ fn PatchDetailView(
     let mut sub = use_signal(|| "conversation".to_owned());
     let mut split = use_signal(|| false);
     let mut merge_method = use_signal(|| "merge".to_owned());
+    let mut delete_branch = use_signal(|| false);
     let mut verdict = use_signal(|| "comment".to_owned());
     let mut rev_path = use_signal(String::new);
     let mut rev_line = use_signal(String::new);
+    let mut rev_side = use_signal(|| "new".to_owned());
     let mut rev_body = use_signal(String::new);
+    let mut rev_reply_to = use_signal(|| None::<(String, String)>);
     let mut active_inline_file = use_signal(|| None::<String>);
     let mut inline_line = use_signal(String::new);
+    let mut inline_side = use_signal(|| "new".to_owned());
     let mut inline_body = use_signal(String::new);
+    let mut inline_reply_to = use_signal(|| None::<(String, String)>);
     let mut selected_diff_file = use_signal(|| None::<String>);
+    let mut viewed_files = use_signal(BTreeSet::<String>::new);
+    let mut collapsed_files = use_signal(BTreeSet::<String>::new);
+    let mut interdiff_base = use_signal(String::new);
+    let mut interdiff_head = use_signal(String::new);
+    let mut show_interdiff = use_signal(|| false);
+    let mut show_update_rev = use_signal(|| false);
+    let mut upd_head = use_signal(|| patch.head_branch.clone());
+    let mut upd_desc = use_signal(String::new);
 
-    let rn_cmp = repo.full_name.clone();
-    let base_cmp = patch.base_branch.clone();
-    let head_cmp = patch.head_branch.clone();
-    let t_cmp = transport.clone();
-    use_effect(move || {
-        if base_cmp.is_empty() || head_cmp.is_empty() || base_cmp == head_cmp {
-            return;
-        }
-        let client = t_cmp.clone();
-        let rname = rn_cmp.clone();
-        let b = base_cmp.clone();
-        let h = head_cmp.clone();
-        spawn(async move {
-            let mut st = store.read().clone();
-            if st.compare_base != b || st.compare_head != h || st.compare.data().is_none() {
-                let _ = st.load_compare(&client, &rname, &b, &h).await;
-                store.set(st);
-            }
-        });
-    });
-
-    let cmp_data = store.read().compare.data().cloned();
-    let patch_commits = cmp_data
-        .as_ref()
-        .map(|c| c.commits.clone())
-        .unwrap_or_default();
-    let effective_files = if !patch.files.is_empty() {
-        patch.files.clone()
-    } else {
-        cmp_data.map(|c| c.files).unwrap_or_default()
-    };
-
-    let total_add: u32 = effective_files.iter().map(|f| f.additions).sum();
-    let total_del: u32 = effective_files.iter().map(|f| f.deletions).sum();
     let patch_id = if patch.id.is_empty() {
         patch.number.to_string()
     } else {
         patch.id.clone()
     };
+
+    let rn_cmp = repo.full_name.clone();
+    let base_cmp = patch.base_branch.clone();
+    let head_cmp = patch.head_branch.clone();
+    let pid_eff = patch_id.clone();
+    let t_cmp = transport.clone();
+    use_effect(move || {
+        let client = t_cmp.clone();
+        let rname = rn_cmp.clone();
+        let b = base_cmp.clone();
+        let h = head_cmp.clone();
+        let pid = pid_eff.clone();
+        spawn(async move {
+            let mut st = store.read().clone();
+            let _ = st.load_patch_mergeable(&client, &rname, &pid).await;
+            let _ = st.load_patch_diff(&client, &rname, &pid).await;
+            if !b.is_empty()
+                && !h.is_empty()
+                && b != h
+                && (st.compare_base != b || st.compare_head != h || st.compare.data().is_none())
+            {
+                let _ = st.load_compare(&client, &rname, &b, &h).await;
+            }
+            store.set(st);
+        });
+    });
+
+    let snap = store.read().clone();
+    let cmp_data = snap.compare.data().cloned();
+    let patch_diff_data = snap.patch_diff.data().cloned();
+    let interdiff_data = snap.interdiff.data().cloned();
+    let patch_commits = patch_diff_data
+        .as_ref()
+        .filter(|d| !d.commits.is_empty())
+        .map(|d| d.commits.clone())
+        .or_else(|| cmp_data.as_ref().map(|c| c.commits.clone()))
+        .unwrap_or_default();
+    let effective_files = if !patch.files.is_empty() {
+        patch.files.clone()
+    } else if let Some(d) = patch_diff_data.as_ref().filter(|d| !d.files.is_empty()) {
+        d.files.clone()
+    } else {
+        cmp_data.map(|c| c.files).unwrap_or_default()
+    };
+
+    let (is_mergeable, conflicts) = match snap.patch_mergeability.as_ref() {
+        Some(m) => (m.mergeable, m.conflicts.clone()),
+        None => (patch.mergeable, patch.conflicts.clone()),
+    };
+    let is_draft = patch.is_draft || patch.state == "draft";
+    let is_open_or_draft = patch.state == "open" || patch.state == "draft";
+
+    let total_add: u32 = effective_files.iter().map(|f| f.additions).sum();
+    let total_del: u32 = effective_files.iter().map(|f| f.deletions).sum();
 
     let mut latest_reviewers: BTreeMap<String, String> = BTreeMap::new();
     for r in &patch.reviews {
@@ -926,9 +973,16 @@ fn PatchDetailView(
                     label: patch.state.clone(),
                     tone: match patch.state.as_str() {
                         "open" => StatusTone::Ok,
+                        "draft" => StatusTone::Warn,
                         "closed" => StatusTone::Fail,
                         _ => StatusTone::None,
                     },
+                }
+                if is_draft && patch.state != "draft" {
+                    Badge { label: "draft".to_owned(), tone: StatusTone::Warn }
+                }
+                if !patch.revisions.is_empty() {
+                    Badge { label: format!("Rev {}", patch.revisions.len()), tone: StatusTone::None }
                 }
                 span {
                     code { "{patch.head_branch}" }
@@ -1025,19 +1079,234 @@ fn PatchDetailView(
                 }
             }
         } else if sub() == "files" {
+            if !patch.revisions.is_empty() || signed_in {
+                div { class: "gbox", style: "margin-bottom:var(--s3)",
+                    div { class: "gbox-head",
+                        span { class: "inline-actions",
+                            Icon { name: "history".to_owned(), size: 14 }
+                            span { "Revisions ({patch.revisions.len().max(1)})" }
+                        }
+                        div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                            if patch.revisions.len() >= 2 {
+                                select {
+                                    value: "{interdiff_base}",
+                                    onchange: move |e| interdiff_base.set(e.value()),
+                                    option { value: "", "Base revision…" }
+                                    for rev in &patch.revisions {
+                                        option { value: "{rev.oid}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                    }
+                                }
+                                span { class: "mute", "→" }
+                                select {
+                                    value: "{interdiff_head}",
+                                    onchange: move |e| interdiff_head.set(e.value()),
+                                    option { value: "", "Head revision…" }
+                                    for rev in &patch.revisions {
+                                        option { value: "{rev.oid}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                    }
+                                }
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm",
+                                            onclick: move |_| {
+                                                let b = interdiff_base();
+                                                let h = interdiff_head();
+                                                if b.is_empty() || h.is_empty() || b == h {
+                                                    on_flash.call(Flash::error("Select two different revisions for interdiff."));
+                                                    return;
+                                                }
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                show_interdiff.set(true);
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    if let Err(e) = st.load_diff(&client, &rname, &b, &h).await {
+                                                        on_flash.call(Flash::error(e.message));
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Interdiff"
+                                        }
+                                    }
+                                }
+                                if show_interdiff() {
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| show_interdiff.set(false),
+                                        "Back to full diff"
+                                    }
+                                }
+                            }
+                            if signed_in && is_open_or_draft {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm",
+                                    onclick: move |_| show_update_rev.set(!show_update_rev()),
+                                    Icon { name: "refresh".to_owned(), size: 13 }
+                                    span { "Update Revision" }
+                                }
+                            }
+                        }
+                    }
+                    if !patch.revisions.is_empty() {
+                        div { class: "gbox-body rev-pills",
+                            for rev in &patch.revisions {
+                                {
+                                    let short_oid: String = rev.oid.chars().take(7).collect();
+                                    rsx! {
+                                        span { class: "pill", title: "{rev.description}",
+                                            b { "Rev {rev.index}" }
+                                            " "
+                                            code { "{short_oid}" }
+                                            if !rev.timestamp.is_empty() {
+                                                span { class: "mute", " · {rel_time(&rev.timestamp)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if signed_in && show_update_rev() {
+                        div { class: "gbox-body", style: "border-top:1px solid var(--line)",
+                            div { class: "stack",
+                                div { class: "fields",
+                                    label { "head ref / commit" }
+                                    input {
+                                        placeholder: "branch or commit SHA",
+                                        value: "{upd_head}",
+                                        oninput: move |e| upd_head.set(e.value()),
+                                    }
+                                    label { "revision note" }
+                                    input {
+                                        placeholder: "What changed in this revision?",
+                                        value: "{upd_desc}",
+                                        oninput: move |e| upd_desc.set(e.value()),
+                                    }
+                                }
+                                div { class: "actions",
+                                    {
+                                        let rn = repo.full_name.clone();
+                                        let pid = patch_id.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let h = upd_head().trim().to_owned();
+                                                    let d = upd_desc().trim().to_owned();
+                                                    let req = UpdatePatchReq {
+                                                        id: pid.clone(),
+                                                        head: (!h.is_empty()).then_some(h),
+                                                        description: (!d.is_empty()).then_some(d),
+                                                    };
+                                                    let client = c.clone();
+                                                    let rname = rn.clone();
+                                                    let pid_async = pid.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.update_patch(&client, &rname, req).await {
+                                                            Ok(r) => {
+                                                                upd_desc.set(String::new());
+                                                                show_update_rev.set(false);
+                                                                let _ = st.load_patch_diff(&client, &rname, &pid_async).await;
+                                                                let _ = st.load_patch_mergeable(&client, &rname, &pid_async).await;
+                                                                on_flash.call(Flash::success(r.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Push Revision"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if show_interdiff() {
+                if let Some(idiff) = &interdiff_data {
+                    div { class: "gbox", style: "margin-bottom:var(--s4)",
+                        div { class: "gbox-head",
+                            span { "Interdiff ({idiff.files.len()} file(s))" }
+                            span { class: "nowrap",
+                                span { class: "diff-stat-add", "+{idiff.total_additions}" }
+                                " / "
+                                span { class: "diff-stat-del", "-{idiff.total_deletions}" }
+                            }
+                        }
+                        if idiff.files.is_empty() {
+                            div { class: "gbox-body empty", "No differences between the selected revisions." }
+                        }
+                    }
+                    for f in &idiff.files {
+                        details { class: "diff-card", open: true,
+                            summary { class: "diff-head",
+                                span { class: "inline-actions",
+                                    Icon { name: "chevron-down".to_owned(), size: 14, class: "diff-chev".to_owned() }
+                                    code { "{f.path}" }
+                                }
+                                span { class: "nowrap",
+                                    span { class: "diff-stat-add", "+{f.additions}" }
+                                    " / "
+                                    span { class: "diff-stat-del", "-{f.deletions}" }
+                                }
+                            }
+                            {render_diff_table(&f.patch, Some(&f.path), split())}
+                        }
+                    }
+                } else {
+                    div { class: "gbox", div { class: "gbox-body empty", "Loading interdiff…" } }
+                }
+            } else {
             div { class: "gbox", style: "margin-bottom:var(--s4)",
                 div { class: "gbox-head",
                     span { class: "inline-actions",
                         Icon { name: "file-diff".to_owned(), size: 15 }
                         span { "Changed files ({effective_files.len()})" }
+                        if !effective_files.is_empty() {
+                            span { class: "mute", style: "font-weight:400;font-size:var(--site-font-tiny)",
+                                "Viewed {viewed_files.read().len()}/{effective_files.len()}"
+                            }
+                        }
                     }
-                    div { class: "inline-actions",
+                    div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
                         if selected_diff_file().is_some() {
                             button {
                                 r#type: "button",
                                 class: "gbtn sm",
                                 onclick: move |_| selected_diff_file.set(None),
                                 "All files"
+                            }
+                        }
+                        if !effective_files.is_empty() {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm ghost",
+                                onclick: move |_| collapsed_files.set(BTreeSet::new()),
+                                "Expand all"
+                            }
+                            {
+                                let all_paths: BTreeSet<String> = effective_files.iter().map(|f| f.path.clone()).collect();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| collapsed_files.set(all_paths.clone()),
+                                        "Collapse all"
+                                    }
+                                }
                             }
                         }
                         span { class: "nowrap",
@@ -1098,12 +1367,25 @@ fn PatchDetailView(
                             let fp_view = f.path.clone();
                             let fp_rev = f.path.clone();
                             let fp_submit = f.path.clone();
+                            let fp_viewed = f.path.clone();
+                            let fp_gutter = f.path.clone();
                             let rn_view = repo.full_name.clone();
                             let rf_view = patch.head_branch.clone();
                             let c_view = transport.clone();
                             let is_inline_open = active_inline_file().as_deref() == Some(f.path.as_str());
+                            let is_viewed = viewed_files.read().contains(&f.path);
+                            let is_open_card = !collapsed_files.read().contains(&f.path) && !is_viewed;
+                            let gutter_cb = signed_in.then(|| {
+                                let fp = fp_gutter.clone();
+                                EventHandler::new(move |(ln, sd): (u32, String)| {
+                                    active_inline_file.set(Some(fp.clone()));
+                                    inline_line.set(ln.to_string());
+                                    inline_side.set(sd);
+                                    inline_reply_to.set(None);
+                                })
+                            });
                             rsx! {
-                                details { class: "diff-card", open: true,
+                                details { class: if is_viewed { "diff-card diff-viewed" } else { "diff-card" }, open: is_open_card,
                                     summary { class: "diff-head",
                                         span { class: "inline-actions",
                                             Icon { name: "chevron-down".to_owned(), size: 14, class: "diff-chev".to_owned() }
@@ -1123,6 +1405,22 @@ fn PatchDetailView(
                                                 span { class: "diff-stat-add", "+{f.additions}" }
                                                 " / "
                                                 span { class: "diff-stat-del", "-{f.deletions}" }
+                                            }
+                                            label {
+                                                class: "diff-viewed-chk",
+                                                onclick: move |e| e.stop_propagation(),
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: is_viewed,
+                                                    onchange: move |_| {
+                                                        let mut s = viewed_files.read().clone();
+                                                        if !s.remove(&fp_viewed) {
+                                                            s.insert(fp_viewed.clone());
+                                                        }
+                                                        viewed_files.set(s);
+                                                    },
+                                                }
+                                                span { "Viewed" }
                                             }
                                             button {
                                                 r#type: "button",
@@ -1153,6 +1451,7 @@ fn PatchDetailView(
                                                             active_inline_file.set(None);
                                                         } else {
                                                             active_inline_file.set(Some(fp_rev.clone()));
+                                                            inline_reply_to.set(None);
                                                         }
                                                     },
                                                     Icon { name: "comment".to_owned(), size: 13 }
@@ -1161,32 +1460,63 @@ fn PatchDetailView(
                                             }
                                         }
                                     }
-                                    {render_diff_table(&f.patch, Some(&f.path), split())}
+                                    {render_diff_table_interactive(&f.patch, Some(&f.path), split(), gutter_cb)}
                                     if !file_reviews.is_empty() {
                                         div { class: "gbox-body", style: "border-top:1px solid var(--line);display:grid;gap:8px",
                                             for r in file_reviews {
-                                                div { class: "tcard", style: "margin:0",
-                                                    div { class: "th",
-                                                        span { class: "inline-actions",
-                                                            b { "{r.author}" }
-                                                            if let Some(ln) = r.line {
-                                                                code { "L{ln}" }
+                                                {
+                                                    let rid_rep = r.id.clone();
+                                                    let rauth_rep = r.author.clone();
+                                                    let rpath_rep = f.path.clone();
+                                                    let rline_rep = r.line;
+                                                    let rside_rep = r.side.clone();
+                                                    rsx! {
+                                                        div { class: "tcard", style: "margin:0",
+                                                            div { class: "th",
+                                                                span { class: "inline-actions",
+                                                                    b { "{r.author}" }
+                                                                    if let Some(ln) = r.line {
+                                                                        code { "L{ln}" }
+                                                                    }
+                                                                    if let Some(sd) = &r.side {
+                                                                        Badge { label: sd.clone(), tone: StatusTone::None }
+                                                                    }
+                                                                    Badge {
+                                                                        label: r.verdict.replace('_', " "),
+                                                                        tone: match r.verdict.as_str() {
+                                                                            "approved" => StatusTone::Ok,
+                                                                            "changes_requested" => StatusTone::Fail,
+                                                                            _ => StatusTone::None,
+                                                                        },
+                                                                    }
+                                                                }
+                                                                span { class: "inline-actions", style: "gap:6px",
+                                                                    span { class: "mute", "{rel_time(&r.created_at)}" }
+                                                                    if signed_in && !rid_rep.is_empty() {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "gbtn sm ghost",
+                                                                            onclick: move |_| {
+                                                                                active_inline_file.set(Some(rpath_rep.clone()));
+                                                                                if let Some(ln) = rline_rep {
+                                                                                    inline_line.set(ln.to_string());
+                                                                                }
+                                                                                if let Some(sd) = &rside_rep {
+                                                                                    inline_side.set(sd.clone());
+                                                                                }
+                                                                                inline_reply_to.set(Some((rid_rep.clone(), rauth_rep.clone())));
+                                                                            },
+                                                                            "Reply"
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
-                                                            Badge {
-                                                                label: r.verdict.replace('_', " "),
-                                                                tone: match r.verdict.as_str() {
-                                                                    "approved" => StatusTone::Ok,
-                                                                    "changes_requested" => StatusTone::Fail,
-                                                                    _ => StatusTone::None,
-                                                                },
+                                                            if let Some(html) = &r.body_html {
+                                                                div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                                            } else {
+                                                                div { class: "tb prose", "{r.body}" }
                                                             }
                                                         }
-                                                        span { class: "mute", "{rel_time(&r.created_at)}" }
-                                                    }
-                                                    if let Some(html) = &r.body_html {
-                                                        div { class: "tb prose", dangerous_inner_html: "{html}" }
-                                                    } else {
-                                                        div { class: "tb prose", "{r.body}" }
                                                     }
                                                 }
                                             }
@@ -1195,6 +1525,17 @@ fn PatchDetailView(
                                     if signed_in && is_inline_open {
                                         div { class: "gbox-body", style: "border-top:1px solid var(--line)",
                                             div { class: "stack",
+                                                if let Some((_, who)) = inline_reply_to() {
+                                                    div { class: "inline-actions",
+                                                        span { class: "mute", "Replying to @{who}" }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "gbtn sm ghost",
+                                                            onclick: move |_| inline_reply_to.set(None),
+                                                            "×"
+                                                        }
+                                                    }
+                                                }
                                                 div { class: "fields",
                                                     label { "line number" }
                                                     input {
@@ -1202,6 +1543,13 @@ fn PatchDetailView(
                                                         placeholder: "1",
                                                         value: "{inline_line}",
                                                         oninput: move |e| inline_line.set(e.value()),
+                                                    }
+                                                    label { "side" }
+                                                    select {
+                                                        value: "{inline_side}",
+                                                        onchange: move |e| inline_side.set(e.value()),
+                                                        option { value: "new", "new (head)" }
+                                                        option { value: "old", "old (base)" }
                                                     }
                                                 }
                                                 textarea {
@@ -1229,6 +1577,8 @@ fn PatchDetailView(
                                                                         body,
                                                                         path: Some(fp_btn.clone()),
                                                                         line: inline_line().trim().parse::<u32>().ok().or(Some(1)),
+                                                                        side: Some(inline_side()),
+                                                                        reply_to: inline_reply_to().map(|(id, _)| id),
                                                                     };
                                                                     let client = c.clone();
                                                                     let rname = rn.clone();
@@ -1238,6 +1588,7 @@ fn PatchDetailView(
                                                                             Ok(r) => {
                                                                                 inline_body.set(String::new());
                                                                                 inline_line.set(String::new());
+                                                                                inline_reply_to.set(None);
                                                                                 active_inline_file.set(None);
                                                                                 on_flash.call(Flash::success(r.message));
                                                                             }
@@ -1259,6 +1610,7 @@ fn PatchDetailView(
                         }
                     }
                 }
+            }
             }
         } else {
             div { class: "cols detail-cols", style: "grid-template-columns:minmax(0,1fr) 260px",
@@ -1283,38 +1635,55 @@ fn PatchDetailView(
 
                         for entry in timeline {
                             match entry {
-                                PatchTimelineEntry::Review(r) => rsx! {
-                                    div { class: "tcard",
-                                        div { class: "th",
-                                            span { class: "inline-actions",
-                                                b { "{r.author}" }
-                                                Badge {
-                                                    label: r.verdict.replace('_', " "),
-                                                    tone: match r.verdict.as_str() {
-                                                        "approved" => StatusTone::Ok,
-                                                        "changes_requested" => StatusTone::Fail,
-                                                        _ => StatusTone::None,
-                                                    },
+                                PatchTimelineEntry::Review(r) => {
+                                    let rid_rep = r.id.clone();
+                                    let rauth_rep = r.author.clone();
+                                    rsx! {
+                                        div { class: "tcard",
+                                            div { class: "th",
+                                                span { class: "inline-actions",
+                                                    b { "{r.author}" }
+                                                    Badge {
+                                                        label: r.verdict.replace('_', " "),
+                                                        tone: match r.verdict.as_str() {
+                                                            "approved" => StatusTone::Ok,
+                                                            "changes_requested" => StatusTone::Fail,
+                                                            _ => StatusTone::None,
+                                                        },
+                                                    }
+                                                    if let Some(p) = &r.path {
+                                                        {
+                                                            let loc = match r.line {
+                                                                Some(l) => format!("{p}:{l}"),
+                                                                None => p.clone(),
+                                                            };
+                                                            rsx! { code { "{loc}" } }
+                                                        }
+                                                    }
+                                                    if let Some(sd) = &r.side {
+                                                        Badge { label: sd.clone(), tone: StatusTone::None }
+                                                    }
                                                 }
-                                                if let Some(p) = &r.path {
-                                                    {
-                                                        let loc = match r.line {
-                                                            Some(l) => format!("{p}:{l}"),
-                                                            None => p.clone(),
-                                                        };
-                                                        rsx! { code { "{loc}" } }
+                                                span { class: "inline-actions", style: "gap:6px",
+                                                    span { class: "mute", "{rel_time(&r.created_at)}" }
+                                                    if signed_in && !rid_rep.is_empty() {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "gbtn sm ghost",
+                                                            onclick: move |_| rev_reply_to.set(Some((rid_rep.clone(), rauth_rep.clone()))),
+                                                            "Reply"
+                                                        }
                                                     }
                                                 }
                                             }
-                                            span { class: "mute", "{rel_time(&r.created_at)}" }
-                                        }
-                                        if let Some(html) = &r.body_html {
-                                            div { class: "tb prose", dangerous_inner_html: "{html}" }
-                                        } else {
-                                            div { class: "tb prose", "{r.body}" }
+                                            if let Some(html) = &r.body_html {
+                                                div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                            } else {
+                                                div { class: "tb prose", "{r.body}" }
+                                            }
                                         }
                                     }
-                                },
+                                }
                                 PatchTimelineEntry::Comment(c) => rsx! {
                                     div { class: "tcard",
                                         div { class: "th",
@@ -1335,15 +1704,52 @@ fn PatchDetailView(
                         }
                     }
 
-                    if !patch.checks.is_empty() {
+                    if !patch.checks.is_empty() || signed_in {
                         div { class: "checks-box",
                             div { class: "gbox-head",
                                 span { class: "inline-actions",
-                                    StatusDot { tone: check_tone }
+                                    StatusDot { tone: if patch.checks.is_empty() { StatusTone::None } else { check_tone } }
                                     span { "CI Checks" }
                                 }
-                                Badge { label: format!("{ok_checks}/{} passed", patch.checks.len()), tone: check_tone }
+                                div { class: "inline-actions", style: "gap:6px",
+                                    if !patch.checks.is_empty() {
+                                        Badge { label: format!("{ok_checks}/{} passed", patch.checks.len()), tone: check_tone }
+                                    }
+                                    if signed_in {
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let hb = patch.head_branch.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let head_b = hb.clone();
+                                                        spawn(async move {
+                                                            let st = store.read().clone();
+                                                            match st.trigger_ci(&client, &rname, TriggerCiReq {
+                                                                git_ref: Some(head_b),
+                                                                commit: None,
+                                                            }).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    Icon { name: "play".to_owned(), size: 12 }
+                                                    span { "Trigger CI" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                            if patch.checks.is_empty() {
+                                div { class: "gbox-body empty", "No CI checks reported yet." }
+                            } else {
                             for chk in &patch.checks {
                                 {
                                     let t = match chk.state.as_str() {
@@ -1369,21 +1775,40 @@ fn PatchDetailView(
                                     }
                                 }
                             }
+                            }
                         }
                     }
 
-                    if signed_in && patch.state == "open" {
+                    if signed_in && is_open_or_draft {
                         div { class: "gbox", style: "margin-bottom:var(--s4)",
                             div { class: "gbox-head",
                                 span { class: "inline-actions",
-                                    StatusDot { tone: if patch.mergeable { StatusTone::Ok } else { StatusTone::Warn } }
-                                    span { if patch.mergeable { "Ready to merge" } else { "Check mergeability" } }
+                                    StatusDot { tone: if is_mergeable && !is_draft { StatusTone::Ok } else if !is_mergeable { StatusTone::Fail } else { StatusTone::Warn } }
+                                    span {
+                                        if is_draft {
+                                            "Draft patch — mark ready before merging"
+                                        } else if is_mergeable {
+                                            "Ready to merge"
+                                        } else {
+                                            "Merge conflicts detected"
+                                        }
+                                    }
                                 }
                                 span { class: "mute", code { "{patch.head_branch}" } " → " code { "{patch.base_branch}" } }
                             }
+                            if !conflicts.is_empty() {
+                                div { class: "gbox-body", style: "border-bottom:1px solid var(--line)",
+                                    div { class: "mute", style: "margin-bottom:4px", "Conflicting files:" }
+                                    div { class: "tag-list",
+                                        for cf in &conflicts {
+                                            code { "{cf}" }
+                                        }
+                                    }
+                                }
+                            }
                             div { class: "gbox-body",
-                                div { class: "inline-actions", style: "justify-content:space-between;flex-wrap:wrap",
-                                    div { class: "inline-actions", style: "gap:8px",
+                                div { class: "inline-actions", style: "justify-content:space-between;flex-wrap:wrap;gap:8px",
+                                    div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
                                         select {
                                             value: "{merge_method}",
                                             onchange: move |e| merge_method.set(e.value()),
@@ -1391,20 +1816,31 @@ fn PatchDetailView(
                                             option { value: "squash", "Squash & merge" }
                                             option { value: "rebase", "Rebase & merge" }
                                         }
+                                        label { class: "inline-actions", style: "gap:5px;font-size:var(--site-font-tiny)",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: delete_branch(),
+                                                onchange: move |_| delete_branch.set(!delete_branch()),
+                                            }
+                                            span { "Delete head branch" }
+                                        }
                                         {
                                             let rn = repo.full_name.clone();
                                             let pid = patch_id.clone();
                                             let c = transport.clone();
+                                            let can_merge = is_mergeable && !is_draft;
                                             rsx! {
                                                 button {
                                                     r#type: "button",
                                                     class: "small",
+                                                    disabled: !can_merge,
                                                     onclick: move |_| {
                                                         let client = c.clone();
                                                         let rname = rn.clone();
                                                         let req = MergePatchReq {
                                                             id: pid.clone(),
                                                             strategy: merge_method(),
+                                                            delete_branch: delete_branch(),
                                                         };
                                                         spawn(async move {
                                                             let mut st = store.read().clone();
@@ -1421,32 +1857,63 @@ fn PatchDetailView(
                                             }
                                         }
                                     }
-                                    {
-                                        let rn = repo.full_name.clone();
-                                        let pid = patch_id.clone();
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                class: "small danger",
-                                                onclick: move |_| {
-                                                    let client = c.clone();
-                                                    let rname = rn.clone();
-                                                    let req = SetStateReq {
-                                                        id: pid.clone(),
-                                                        state: "closed".to_owned(),
-                                                    };
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.set_patch_state(&client, &rname, req).await {
-                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                Icon { name: "pr-closed".to_owned(), size: 14 }
-                                                span { "Close Patch" }
+                                    div { class: "inline-actions", style: "gap:6px",
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            let target_state = if is_draft { "open" } else { "draft" };
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let req = SetStateReq {
+                                                            id: pid.clone(),
+                                                            state: target_state.to_owned(),
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.set_patch_state(&client, &rname, req).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    if is_draft { "Ready for review" } else { "Mark as draft" }
+                                                }
+                                            }
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small danger",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let req = SetStateReq {
+                                                            id: pid.clone(),
+                                                            state: "closed".to_owned(),
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.set_patch_state(&client, &rname, req).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    Icon { name: "pr-closed".to_owned(), size: 14 }
+                                                    span { "Close Patch" }
+                                                }
                                             }
                                         }
                                     }
@@ -1502,6 +1969,17 @@ fn PatchDetailView(
                             }
                             div { class: "gbox-body",
                                 div { class: "stack",
+                                    if let Some((_, who)) = rev_reply_to() {
+                                        div { class: "inline-actions",
+                                            span { class: "mute", "Replying to @{who}" }
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| rev_reply_to.set(None),
+                                                "×"
+                                            }
+                                        }
+                                    }
                                     div { class: "fields",
                                         label { "verdict" }
                                         select {
@@ -1527,6 +2005,13 @@ fn PatchDetailView(
                                             value: "{rev_line}",
                                             oninput: move |e| rev_line.set(e.value()),
                                         }
+                                        label { "side" }
+                                        select {
+                                            value: "{rev_side}",
+                                            onchange: move |e| rev_side.set(e.value()),
+                                            option { value: "new", "new (head)" }
+                                            option { value: "old", "old (base)" }
+                                        }
                                     }
                                     textarea {
                                         placeholder: "Leave review feedback…",
@@ -1547,12 +2032,15 @@ fn PatchDetailView(
                                                             return;
                                                         }
                                                         let p = rev_path().trim().to_owned();
+                                                        let has_path = !p.is_empty();
                                                         let req = ReviewPatchReq {
                                                             id: pid.clone(),
                                                             verdict: verdict(),
                                                             body,
-                                                            path: (!p.is_empty()).then_some(p),
+                                                            path: has_path.then_some(p),
                                                             line: rev_line().trim().parse::<u32>().ok(),
+                                                            side: has_path.then_some(rev_side()),
+                                                            reply_to: rev_reply_to().map(|(id, _)| id),
                                                         };
                                                         let client = c.clone();
                                                         let rname = rn.clone();
@@ -1562,6 +2050,7 @@ fn PatchDetailView(
                                                                 Ok(r) => {
                                                                     rev_body.set(String::new());
                                                                     rev_line.set(String::new());
+                                                                    rev_reply_to.set(None);
                                                                     on_flash.call(Flash::success(r.message));
                                                                 }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
@@ -1619,8 +2108,8 @@ fn PatchDetailView(
                                 dt { "Mergeable" }
                                 dd {
                                     Badge {
-                                        label: if patch.mergeable { "clean".to_owned() } else { "check".to_owned() },
-                                        tone: if patch.mergeable { StatusTone::Ok } else { StatusTone::Warn },
+                                        label: if is_mergeable { "clean".to_owned() } else { format!("{} conflict(s)", conflicts.len().max(1)) },
+                                        tone: if is_mergeable { StatusTone::Ok } else { StatusTone::Fail },
                                     }
                                 }
                                 dt { "Diff" } dd { "{effective_files.len()} files (+{total_add} / -{total_del})" }
@@ -1643,7 +2132,7 @@ fn PatchDetailView(
                         }
                     }
 
-                    if repo.radicle_published && let Some(rid) = &repo.radicle_rid {
+                    if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
                         div { class: "gbox",
                             div { class: "gbox-head",
                                 span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Radicle Bridge" } }
@@ -1680,6 +2169,13 @@ fn ReleasesSection(
     let mut body = use_signal(String::new);
     let mut prerelease = use_signal(|| false);
     let mut draft = use_signal(|| false);
+    let mut link_tag = use_signal(|| None::<String>);
+    let mut link_name = use_signal(String::new);
+    let mut link_url = use_signal(String::new);
+    let mut link_platform = use_signal(String::new);
+    let mut link_sha256 = use_signal(String::new);
+    let mut link_size = use_signal(String::new);
+    let mut link_ct = use_signal(String::new);
 
     let releases = store.read().releases.data().cloned().unwrap_or_default();
     let c_tags = transport.clone();
@@ -1809,7 +2305,10 @@ fn ReleasesSection(
                         let rn = repo.full_name.clone();
                         let c1 = transport.clone();
                         let c2 = transport.clone();
-                        let total_assets = rel.assets.len() + 2;
+                        let total_assets = rel.assets.len() + rel.links.len() + 2;
+                        let tag_for_link = rel.tag_name.clone();
+                        let tag_for_link_btn = rel.tag_name.clone();
+                        let is_link_open = link_tag().as_deref() == Some(rel.tag_name.as_str());
                         rsx! {
                             article { class: "release-entry",
                                 div { class: "release-meta-col",
@@ -1885,6 +2384,64 @@ fn ReleasesSection(
                                                     span { class: "mute nowrap", style: "font-size:var(--site-font-tiny)", "{format_bytes(a.size_bytes)}" }
                                                 }
                                             }
+                                            for lk in &rel.links {
+                                                {
+                                                    let short_sha: String = lk.sha256.chars().take(12).collect();
+                                                    let rn_dl = repo.full_name.clone();
+                                                    let tg_dl = rel.tag_name.clone();
+                                                    let nm_dl = lk.name.clone();
+                                                    let c_dl = transport.clone();
+                                                    rsx! {
+                                                        div { class: "gbox-row",
+                                                            div { class: "inline-actions", style: "gap:7px;flex-wrap:wrap",
+                                                                a {
+                                                                    class: "inline-actions",
+                                                                    style: "gap:6px",
+                                                                    href: "{lk.url}",
+                                                                    target: "_blank",
+                                                                    rel: "noreferrer noopener",
+                                                                    Icon { name: "link".to_owned(), size: 14 }
+                                                                    span { class: "mono", "{lk.name}" }
+                                                                }
+                                                                if !lk.platform.is_empty() {
+                                                                    Badge { label: lk.platform.clone(), tone: StatusTone::None }
+                                                                }
+                                                                if !lk.sha256.is_empty() {
+                                                                    span { class: "inline-actions", style: "gap:4px",
+                                                                        code { class: "mute", title: "SHA-256: {lk.sha256}", "sha256:{short_sha}…" }
+                                                                        CopyButton { text: lk.sha256.clone(), title: "Copy SHA-256".to_owned() }
+                                                                    }
+                                                                }
+                                                            }
+                                                            div { class: "inline-actions", style: "gap:6px",
+                                                                if lk.size > 0 {
+                                                                    span { class: "mute nowrap", style: "font-size:var(--site-font-tiny)", "{format_bytes(lk.size)}" }
+                                                                }
+                                                                if signed_in {
+                                                                    ConfirmButton {
+                                                                        label: "Remove".to_owned(),
+                                                                        class: "blob-icon-btn danger".to_owned(),
+                                                                        on_confirm: move |_| {
+                                                                            let client = c_dl.clone();
+                                                                            let rname = rn_dl.clone();
+                                                                            let tg = tg_dl.clone();
+                                                                            let nm = nm_dl.clone();
+                                                                            spawn(async move {
+                                                                                let mut st = store.read().clone();
+                                                                                match st.delete_release_link(&client, &rname, &tg, &nm).await {
+                                                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                }
+                                                                                store.set(st);
+                                                                            });
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             div { class: "gbox-row",
                                                 a { class: "inline-actions", style: "gap:7px", href: "{archive_href(&repo.full_name, &rel.tag_name, \"zip\")}",
                                                     Icon { name: "download".to_owned(), size: 14 }
@@ -1898,6 +2455,91 @@ fn ReleasesSection(
                                                     span { "Source code (TAR.GZ)" }
                                                 }
                                                 span { class: "mute nowrap", style: "font-size:var(--site-font-tiny)", "archive" }
+                                            }
+                                            if signed_in {
+                                                div { class: "gbox-row",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "gbtn sm ghost",
+                                                        onclick: move |_| {
+                                                            if link_tag().as_deref() == Some(tag_for_link_btn.as_str()) {
+                                                                link_tag.set(None);
+                                                            } else {
+                                                                link_tag.set(Some(tag_for_link_btn.clone()));
+                                                            }
+                                                        },
+                                                        Icon { name: "link".to_owned(), size: 13 }
+                                                        span { "Attach external link (bank binary)" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if signed_in && is_link_open {
+                                            div { class: "gbox", style: "margin-top:8px",
+                                                div { class: "gbox-body",
+                                                    div { class: "stack",
+                                                        div { class: "fields",
+                                                            label { "name" }
+                                                            input { placeholder: "app-linux-x86_64.tar.zst", value: "{link_name}", oninput: move |e| link_name.set(e.value()) }
+                                                            label { "url" }
+                                                            input { placeholder: "https://bank.example/...", value: "{link_url}", oninput: move |e| link_url.set(e.value()) }
+                                                            label { "platform" }
+                                                            input { placeholder: "linux-x86_64", value: "{link_platform}", oninput: move |e| link_platform.set(e.value()) }
+                                                            label { "sha256" }
+                                                            input { placeholder: "optional hex checksum", value: "{link_sha256}", oninput: move |e| link_sha256.set(e.value()) }
+                                                            label { "size (bytes)" }
+                                                            input { r#type: "number", placeholder: "0", value: "{link_size}", oninput: move |e| link_size.set(e.value()) }
+                                                            label { "content type" }
+                                                            input { placeholder: "application/octet-stream", value: "{link_ct}", oninput: move |e| link_ct.set(e.value()) }
+                                                        }
+                                                        div { class: "actions",
+                                                            {
+                                                                let rn_lk = repo.full_name.clone();
+                                                                let tg_lk = tag_for_link.clone();
+                                                                let c_lk = transport.clone();
+                                                                rsx! {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        onclick: move |_| {
+                                                                            let sha_s = link_sha256().trim().to_owned();
+                                                                            let ct_s = link_ct().trim().to_owned();
+                                                                            let plat_s = link_platform().trim().to_owned();
+                                                                            let req = CreateReleaseLinkReq {
+                                                                                tag: tg_lk.clone(),
+                                                                                name: link_name().trim().to_owned(),
+                                                                                url: link_url().trim().to_owned(),
+                                                                                sha256: (!sha_s.is_empty()).then_some(sha_s),
+                                                                                size: link_size().trim().parse::<u64>().ok(),
+                                                                                content_type: (!ct_s.is_empty()).then_some(ct_s),
+                                                                                platform: (!plat_s.is_empty()).then_some(plat_s),
+                                                                            };
+                                                                            let client = c_lk.clone();
+                                                                            let rname = rn_lk.clone();
+                                                                            spawn(async move {
+                                                                                let mut st = store.read().clone();
+                                                                                match st.create_release_link(&client, &rname, req).await {
+                                                                                    Ok(r) => {
+                                                                                        link_name.set(String::new());
+                                                                                        link_url.set(String::new());
+                                                                                        link_platform.set(String::new());
+                                                                                        link_sha256.set(String::new());
+                                                                                        link_size.set(String::new());
+                                                                                        link_ct.set(String::new());
+                                                                                        link_tag.set(None);
+                                                                                        on_flash.call(Flash::success(r.message));
+                                                                                    }
+                                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                }
+                                                                                store.set(st);
+                                                                            });
+                                                                        },
+                                                                        "Attach link"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

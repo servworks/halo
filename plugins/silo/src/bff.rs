@@ -1,29 +1,30 @@
 //! BFF plugin, control client, and native SigV4 S3 client with STS presigning for `silo`.
 
 use crate::protocol::{
-    BatchDeleteReq, BucketConfig, BucketSummary, ClusterInfo, CopyObjectReq, CorsRule,
-    CreateAccessKeyReq, CreateBucketReq, CreateFolderReq, CreatedAccessKey, DiskInfo, IdpProvider,
-    LifecyclePutReq, LifecycleRule, ObjectEntry, ObjectListResult, ObjectStat, ObjectTagsReq,
-    PresignReq, S3KeySummary, ServerNodeInfo, ShareLink, SiloClusterStatus, SiloOverview,
-    UpdateBucketReq,
+    BatchDeleteReq, BucketConfig, BucketEncryptionPutReq, BucketPolicyPutReq, BucketSummary,
+    BucketTagsPutReq, ClusterInfo, CopyObjectReq, CorsPutReq, CorsRule, CreateAccessKeyReq,
+    CreateBucketReq, CreateFolderReq, CreatedAccessKey, DiskInfo, IdpProvider, LifecyclePutReq,
+    LifecycleRule, MintedStsCredentials, MultipartPartItem, MultipartUploadItem, ObjectEntry,
+    ObjectListResult, ObjectMetadataReq, ObjectStat, ObjectTagsReq, PresignReq, S3KeySummary,
+    ServerNodeInfo, ShareLink, SiloAccess, SiloClusterStatus, SiloMetrics, SiloOverview,
+    SiloPrefixPermissions, StsCredentialsReq, UpdateBucketReq,
 };
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Multipart, Path as AxumPath, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{delete, get, post, put},
 };
 use bytes::Bytes;
 use chrono::Utc;
-use halo_core::format::{
-    epoch_to_iso, parse_iso_to_epoch, parse_ttl, validate_bucket, validate_s3_key,
-    validate_s3_prefix,
-};
+use halo_core::format::{epoch_to_iso, validate_bucket, validate_s3_key, validate_s3_prefix};
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
-    check_readyz, env_cred_or_path, env_str, fetch_readyz, proxy_add_ssh_key, proxy_delete_ssh_key,
-    proxy_list_ssh_keys, send_json_with_token, send_text_with_token, unix_now,
+    check_readyz, env_cred_or_path, env_str, fetch_readyz, proxy_add_ssh_key_body,
+    proxy_delete_ssh_key, proxy_list_ssh_keys_with_query, send_json_with_token,
+    send_text_with_token, unix_now,
 };
 use halo_protocol::{
     ActionResult, CreateSshKeyReq, Identity, PluginManifest, SshKeyItem, routes::encode_segment,
@@ -41,12 +42,16 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
+use tokio::task::JoinSet;
 use url::Url;
 
 type HmacSha256 = Hmac<Sha256>;
 
 const VERSION_TOKEN_SEP: char = '\u{1f}';
+const MAX_OVERVIEW_CONCURRENCY: usize = 8;
+const STS_MIN_TTL_SECS: u64 = 60;
+const STS_MAX_TTL_SECS: u64 = 43_200;
 
 #[derive(Debug, Clone)]
 pub struct SiloPluginConfig {
@@ -90,7 +95,7 @@ impl SiloPluginConfig {
 pub struct SiloPlugin {
     config: SiloPluginConfig,
     http: reqwest::Client,
-    token: TokenFileLoader,
+    no_token: TokenFileLoader,
 }
 
 impl SiloPlugin {
@@ -101,11 +106,10 @@ impl SiloPlugin {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let token = TokenFileLoader::new(config.token_file.clone());
         Self {
             config,
             http,
-            token,
+            no_token: TokenFileLoader::new(None),
         }
     }
 
@@ -133,6 +137,21 @@ impl SiloPlugin {
 struct SiloRouteState {
     host: Arc<BffHost>,
     backend: Arc<SiloBackend>,
+}
+
+fn ssh_proxy_headers(id: &Identity) -> BffResult<Vec<(&'static str, String)>> {
+    let user = id
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BffError::unauthorized("signed-in username required"))?;
+    let mut out = vec![("X-Forwarded-Preferred-Username", user.to_owned())];
+    if !id.roles.is_empty() {
+        let groups: Vec<&str> = id.roles.iter().map(String::as_str).collect();
+        out.push(("X-Forwarded-Groups", groups.join(",")));
+    }
+    Ok(out)
 }
 
 impl HaloBffPlugin for SiloPlugin {
@@ -178,6 +197,10 @@ impl HaloBffPlugin for SiloPlugin {
                 put(silo_set_object_tags),
             )
             .route(
+                "/bff/v1/silo/buckets/{bucket}/object/metadata",
+                put(silo_update_object_metadata),
+            )
+            .route(
                 "/bff/v1/silo/buckets/{bucket}/object/copy",
                 post(silo_copy_object),
             )
@@ -191,10 +214,29 @@ impl HaloBffPlugin for SiloPlugin {
                 post(silo_upload_object),
             )
             .route(
+                "/bff/v1/silo/buckets/{bucket}/uploads",
+                get(silo_list_multipart_uploads).delete(silo_abort_multipart_upload),
+            )
+            .route(
+                "/bff/v1/silo/buckets/{bucket}/uploads/parts",
+                get(silo_list_multipart_parts),
+            )
+            .route(
                 "/bff/v1/silo/buckets/{bucket}/lifecycle",
                 put(silo_put_lifecycle),
             )
+            .route("/bff/v1/silo/buckets/{bucket}/cors", put(silo_put_cors))
+            .route("/bff/v1/silo/buckets/{bucket}/policy", put(silo_put_policy))
+            .route(
+                "/bff/v1/silo/buckets/{bucket}/encryption",
+                put(silo_put_encryption),
+            )
+            .route(
+                "/bff/v1/silo/buckets/{bucket}/tags",
+                put(silo_put_bucket_tags),
+            )
             .route("/bff/v1/silo/presign", post(silo_presign))
+            .route("/bff/v1/silo/sts-credentials", post(silo_mint_sts))
             .route(
                 "/bff/v1/silo/keys",
                 get(silo_list_keys).post(silo_create_key),
@@ -211,34 +253,66 @@ impl HaloBffPlugin for SiloPlugin {
         })
     }
 
-    fn list_ssh_keys(&self, _id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
+    fn list_ssh_keys(&self, id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
         Some(Box::pin(async move {
-            proxy_list_ssh_keys(&self.http, &self.token, &self.config.control_url, &[]).await
+            let hdrs_owned = ssh_proxy_headers(&id)?;
+            let hdrs: Vec<(&str, &str)> =
+                hdrs_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let query = id.is_admin_for("silo").then_some("all=true");
+            proxy_list_ssh_keys_with_query(
+                &self.http,
+                &self.no_token,
+                &self.config.control_url,
+                query,
+                &hdrs,
+            )
+            .await
         }))
     }
 
     fn add_ssh_key(
         &self,
-        _id: Identity,
+        id: Identity,
         req: CreateSshKeyReq,
     ) -> Option<BoxFuture<'_, BffResult<SshKeyItem>>> {
         Some(Box::pin(async move {
-            proxy_add_ssh_key(&self.http, &self.token, &self.config.control_url, &req, &[]).await
+            let hdrs_owned = ssh_proxy_headers(&id)?;
+            let hdrs: Vec<(&str, &str)> =
+                hdrs_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let name = req.title.trim();
+            let pubkey = req.public_key.trim();
+            let body = serde_json::json!({
+                "name": name,
+                "public_key": pubkey,
+            });
+            proxy_add_ssh_key_body(
+                &self.http,
+                &self.no_token,
+                &self.config.control_url,
+                name,
+                pubkey,
+                &body,
+                &hdrs,
+            )
+            .await
         }))
     }
 
     fn delete_ssh_key(
         &self,
-        _id: Identity,
+        id: Identity,
         key_id: String,
     ) -> Option<BoxFuture<'_, BffResult<ActionResult>>> {
         Some(Box::pin(async move {
+            let hdrs_owned = ssh_proxy_headers(&id)?;
+            let hdrs: Vec<(&str, &str)> =
+                hdrs_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
             proxy_delete_ssh_key(
                 &self.http,
-                &self.token,
+                &self.no_token,
                 &self.config.control_url,
                 &key_id,
-                &[],
+                &hdrs,
             )
             .await?;
             Ok(ActionResult {
@@ -342,6 +416,8 @@ struct ListObjectsQuery {
     token: Option<String>,
     #[serde(default)]
     versions: Option<String>,
+    #[serde(default)]
+    recursive: Option<String>,
 }
 
 async fn silo_list_objects(
@@ -355,10 +431,14 @@ async fn silo_list_objects(
         .versions
         .as_deref()
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let recursive = q
+        .recursive
+        .as_deref()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     Ok(Json(
         state
             .backend
-            .list_objects(&bucket, &q.prefix, q.token.as_deref(), versions)
+            .list_objects(&bucket, &q.prefix, q.token.as_deref(), versions, recursive)
             .await?,
     ))
 }
@@ -395,6 +475,18 @@ async fn silo_set_object_tags(
     Ok(Json(state.backend.set_object_tags(&bucket, &req).await?))
 }
 
+async fn silo_update_object_metadata(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Json(req): Json<ObjectMetadataReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = require_silo_write_mutation(&state.host, &headers)?;
+    Ok(Json(
+        state.backend.update_object_metadata(&bucket, &req).await?,
+    ))
+}
+
 async fn silo_copy_object(
     State(state): State<Arc<SiloRouteState>>,
     headers: HeaderMap,
@@ -412,11 +504,13 @@ async fn silo_raw_object(
     Query(q): Query<KeyQuery>,
 ) -> BffResult<Response> {
     let _ = require_silo_read(&state.host, &headers)?;
-    serve_object_bytes(
+    let range = extract_range_header(&headers);
+    serve_object_stream(
         &state.backend,
         &bucket,
         &q.key,
         q.version_id.as_deref(),
+        range.as_deref(),
         true,
     )
     .await
@@ -429,24 +523,45 @@ async fn silo_download_object(
     Query(q): Query<KeyQuery>,
 ) -> BffResult<Response> {
     let _ = require_silo_read(&state.host, &headers)?;
-    serve_object_bytes(
+    let range = extract_range_header(&headers);
+    serve_object_stream(
         &state.backend,
         &bucket,
         &q.key,
         q.version_id.as_deref(),
+        range.as_deref(),
         false,
     )
     .await
 }
 
-async fn serve_object_bytes(
+fn extract_range_header(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::RANGE)?.to_str().ok()?.trim();
+    if raw.len() <= 128
+        && raw.starts_with("bytes=")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'=' || b == b'-' || b == b',' || b == b' ')
+    {
+        Some(raw.to_owned())
+    } else {
+        None
+    }
+}
+
+async fn serve_object_stream(
     backend: &SiloBackend,
     bucket: &str,
     key: &str,
     version_id: Option<&str>,
+    range: Option<&str>,
     inline: bool,
 ) -> BffResult<Response> {
-    let (s3_headers, bytes) = backend.download_object(bucket, key, version_id).await?;
+    let upstream = backend
+        .stream_object(bucket, key, version_id, range)
+        .await?;
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    let s3_headers = upstream.headers().clone();
     let filename = sanitize_disposition_filename(key);
     let content_type = if inline {
         infer_raw_content_type(
@@ -461,7 +576,10 @@ async fn serve_object_bytes(
         if inline { "inline" } else { "attachment" },
         filename
     );
-    let mut resp = (StatusCode::OK, bytes).into_response();
+
+    let body = Body::from_stream(upstream.bytes_stream());
+    let mut resp = Response::new(body);
+    *resp.status_mut() = status;
     let hdrs = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(content_type) {
         hdrs.insert(header::CONTENT_TYPE, v);
@@ -469,9 +587,27 @@ async fn serve_object_bytes(
     if let Ok(v) = HeaderValue::from_str(&disp) {
         hdrs.insert(header::CONTENT_DISPOSITION, v);
     }
+    if let Some(cr) = s3_headers.get("content-range")
+        && let Ok(v) = HeaderValue::from_bytes(cr.as_bytes())
+    {
+        hdrs.insert(header::CONTENT_RANGE, v);
+    }
+    if let Some(cl) = s3_headers.get("content-length")
+        && let Ok(v) = HeaderValue::from_bytes(cl.as_bytes())
+    {
+        hdrs.insert(header::CONTENT_LENGTH, v);
+    }
+    if let Some(et) = s3_headers.get("etag")
+        && let Ok(v) = HeaderValue::from_bytes(et.as_bytes())
+    {
+        hdrs.insert(header::ETAG, v);
+    }
+    hdrs.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     hdrs.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("sandbox; default-src 'none'; img-src 'self'"),
+        HeaderValue::from_static(
+            "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; object-src 'self'",
+        ),
     );
     hdrs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(resp)
@@ -487,7 +623,9 @@ async fn silo_upload_object(
     let mut prefix = String::new();
     let mut key = String::new();
     let mut file_name = String::new();
-    let mut content_type: Option<String> = None;
+    let mut explicit_content_type: Option<String> = None;
+    let mut file_content_type: Option<String> = None;
+    let mut cache_control: Option<String> = None;
     let mut data: Option<Bytes> = None;
     while let Some(field) = multipart
         .next_field()
@@ -501,11 +639,23 @@ async fn silo_upload_object(
             Some("key") => {
                 key = field.text().await.unwrap_or_default().trim().to_owned();
             }
+            Some("content_type") => {
+                let ct = field.text().await.unwrap_or_default().trim().to_owned();
+                if !ct.is_empty() {
+                    explicit_content_type = Some(ct);
+                }
+            }
+            Some("cache_control") => {
+                let cc = field.text().await.unwrap_or_default().trim().to_owned();
+                if !cc.is_empty() {
+                    cache_control = Some(cc);
+                }
+            }
             Some("file") => {
                 if let Some(fname) = field.file_name() {
                     file_name = fname.to_owned();
                 }
-                content_type = field.content_type().map(str::to_owned);
+                file_content_type = field.content_type().map(str::to_owned);
                 data = Some(
                     field
                         .bytes()
@@ -534,10 +684,17 @@ async fn silo_upload_object(
     } else {
         file_name
     };
+    let content_type = explicit_content_type.or(file_content_type);
     Ok(Json(
         state
             .backend
-            .upload_object(&bucket, &final_key, content_type.as_deref(), body)
+            .upload_object(
+                &bucket,
+                &final_key,
+                content_type.as_deref(),
+                cache_control.as_deref(),
+                body,
+            )
             .await?,
     ))
 }
@@ -562,6 +719,51 @@ async fn silo_delete_objects(
     Ok(Json(state.backend.delete_objects(&bucket, &req).await?))
 }
 
+#[derive(Deserialize)]
+struct UploadIdQuery {
+    key: String,
+    upload_id: String,
+}
+
+async fn silo_list_multipart_uploads(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+) -> BffResult<Json<Vec<MultipartUploadItem>>> {
+    let _ = require_silo_read(&state.host, &headers)?;
+    Ok(Json(state.backend.list_multipart_uploads(&bucket).await?))
+}
+
+async fn silo_list_multipart_parts(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Query(q): Query<UploadIdQuery>,
+) -> BffResult<Json<Vec<MultipartPartItem>>> {
+    let _ = require_silo_read(&state.host, &headers)?;
+    Ok(Json(
+        state
+            .backend
+            .list_multipart_parts(&bucket, &q.key, &q.upload_id)
+            .await?,
+    ))
+}
+
+async fn silo_abort_multipart_upload(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Query(q): Query<UploadIdQuery>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = require_silo_write_mutation(&state.host, &headers)?;
+    Ok(Json(
+        state
+            .backend
+            .abort_multipart_upload(&bucket, &q.key, &q.upload_id)
+            .await?,
+    ))
+}
+
 async fn silo_presign(
     State(state): State<Arc<SiloRouteState>>,
     headers: HeaderMap,
@@ -569,6 +771,15 @@ async fn silo_presign(
 ) -> BffResult<Json<ShareLink>> {
     let _ = state.host.require_admin_mutation(&headers, "silo")?;
     Ok(Json(state.backend.presign(&req).await?))
+}
+
+async fn silo_mint_sts(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<StsCredentialsReq>,
+) -> BffResult<Json<MintedStsCredentials>> {
+    let _ = state.host.require_admin_mutation(&headers, "silo")?;
+    Ok(Json(state.backend.mint_sts_credentials(&req).await?))
 }
 
 async fn silo_put_lifecycle(
@@ -580,6 +791,58 @@ async fn silo_put_lifecycle(
     let _ = state.host.require_admin_mutation(&headers, "silo")?;
     Ok(Json(
         state.backend.put_lifecycle(&bucket, &req.rules).await?,
+    ))
+}
+
+async fn silo_put_cors(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Json(req): Json<CorsPutReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "silo")?;
+    Ok(Json(state.backend.put_cors(&bucket, &req.rules).await?))
+}
+
+async fn silo_put_policy(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Json(req): Json<BucketPolicyPutReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "silo")?;
+    Ok(Json(
+        state
+            .backend
+            .put_bucket_policy(&bucket, req.policy.as_deref())
+            .await?,
+    ))
+}
+
+async fn silo_put_encryption(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Json(req): Json<BucketEncryptionPutReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "silo")?;
+    Ok(Json(
+        state
+            .backend
+            .put_bucket_encryption(&bucket, req.enabled)
+            .await?,
+    ))
+}
+
+async fn silo_put_bucket_tags(
+    State(state): State<Arc<SiloRouteState>>,
+    headers: HeaderMap,
+    AxumPath(bucket): AxumPath<String>,
+    Json(req): Json<BucketTagsPutReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "silo")?;
+    Ok(Json(
+        state.backend.put_bucket_tags(&bucket, &req.tags).await?,
     ))
 }
 
@@ -625,9 +888,25 @@ pub struct SiloBackend {
     public_s3_url: String,
     region: String,
     idp_endpoint: String,
-    token: TokenFileLoader,
-    creds: RwLock<Option<EphemeralCreds>>,
+    token: Arc<TokenFileLoader>,
+    creds: Arc<RwLock<Option<EphemeralCreds>>>,
     cache: BffCache,
+}
+
+impl Clone for SiloBackend {
+    fn clone(&self) -> Self {
+        Self {
+            http: self.http.clone(),
+            control_url: self.control_url.clone(),
+            s3_url: self.s3_url.clone(),
+            public_s3_url: self.public_s3_url.clone(),
+            region: self.region.clone(),
+            idp_endpoint: self.idp_endpoint.clone(),
+            token: Arc::clone(&self.token),
+            creds: Arc::clone(&self.creds),
+            cache: self.cache.clone(),
+        }
+    }
 }
 
 impl SiloBackend {
@@ -650,13 +929,17 @@ impl SiloBackend {
             public_s3_url: public.trim_end_matches('/').to_owned(),
             region,
             idp_endpoint,
-            token,
-            creds: RwLock::new(None),
+            token: Arc::new(token),
+            creds: Arc::new(RwLock::new(None)),
             cache,
         }
     }
 
-    async fn mint_s3_creds(&self, ttl_seconds: Option<u64>) -> BffResult<EphemeralCreds> {
+    async fn mint_s3_creds(
+        &self,
+        ttl_seconds: Option<u64>,
+        access: Option<&SiloAccess>,
+    ) -> BffResult<EphemeralCreds> {
         #[derive(Deserialize)]
         struct CredReply {
             access_key_id: String,
@@ -668,10 +951,19 @@ impl SiloBackend {
             region: Option<String>,
         }
         let url = format!("{}/api/v1/auth/s3-credentials", self.control_url);
-        let payload = match ttl_seconds {
-            Some(ttl) => serde_json::json!({ "ttl_seconds": ttl }),
-            None => serde_json::json!({}),
-        };
+        let mut map = serde_json::Map::new();
+        if let Some(ttl) = ttl_seconds {
+            map.insert("ttl_seconds".to_owned(), serde_json::Value::from(ttl));
+        }
+        if let Some(acc) = access
+            && !acc.is_empty()
+        {
+            map.insert(
+                "access".to_owned(),
+                serde_json::to_value(acc).map_err(|e| BffError::bad_request(e.to_string()))?,
+            );
+        }
+        let payload = serde_json::Value::Object(map);
         let reply: CredReply = send_json_with_token(
             &self.http,
             &self.token,
@@ -690,6 +982,25 @@ impl SiloBackend {
         })
     }
 
+    pub async fn mint_sts_credentials(
+        &self,
+        req: &StsCredentialsReq,
+    ) -> BffResult<MintedStsCredentials> {
+        let ttl = req
+            .ttl_seconds
+            .map(|t| t.clamp(STS_MIN_TTL_SECS, STS_MAX_TTL_SECS));
+        let access = req.access.as_ref().filter(|a| !a.is_empty());
+        let creds = self.mint_s3_creds(ttl, access).await?;
+        Ok(MintedStsCredentials {
+            access_key_id: creds.access_key_id,
+            secret_access_key: creds.secret_access_key,
+            session_token: creds.session_token,
+            expires_at: creds.expires_at,
+            region: creds.region.unwrap_or_else(|| self.region.clone()),
+            endpoint: self.public_s3_url.clone(),
+        })
+    }
+
     /// Mints or returns cached ephemeral STS S3 credentials via `/api/v1/auth/s3-credentials`.
     async fn s3_creds(&self, force_refresh: bool) -> BffResult<EphemeralCreds> {
         let now = unix_now();
@@ -699,7 +1010,7 @@ impl SiloBackend {
         {
             return Ok(c.clone());
         }
-        let creds = self.mint_s3_creds(None).await?;
+        let creds = self.mint_s3_creds(None, None).await?;
         *self.creds.write().await = Some(creds.clone());
         Ok(creds)
     }
@@ -736,6 +1047,106 @@ impl SiloBackend {
             Ok((_, xml)) => parse_cors_xml(&xml).unwrap_or_default(),
             Err(_) => Vec::new(),
         }
+    }
+
+    async fn get_bucket_policy(&self, bucket: &str) -> Option<String> {
+        match self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("policy", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await
+        {
+            Ok((_, body)) => {
+                let trimmed = body.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn get_policy_status(&self, bucket: &str) -> bool {
+        match self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("policyStatus", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await
+        {
+            Ok((_, xml)) => parse_policy_status_xml(&xml),
+            Err(_) => false,
+        }
+    }
+
+    async fn get_bucket_encryption(&self, bucket: &str) -> String {
+        match self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("encryption", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await
+        {
+            Ok((_, xml)) => parse_encryption_xml(&xml),
+            Err(_) => "Not configured".to_owned(),
+        }
+    }
+
+    async fn get_bucket_tags(&self, bucket: &str) -> BTreeMap<String, String> {
+        match self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("tagging", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await
+        {
+            Ok((_, xml)) => parse_tags_xml(&xml).unwrap_or_default(),
+            Err(_) => BTreeMap::new(),
+        }
+    }
+
+    async fn get_lifecycle(&self, bucket: &str) -> Vec<LifecycleRule> {
+        match self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("lifecycle", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await
+        {
+            Ok((_, body)) => parse_lifecycle_xml(&body).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    async fn fetch_metrics(&self) -> Option<SiloMetrics> {
+        let url = format!("{}/metrics", self.control_url);
+        let text = send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &[])
+            .await
+            .ok()?;
+        parse_prometheus_metrics(&text)
     }
 
     async fn count_bucket_objects(&self, bucket: &str) -> Option<(u64, u64)> {
@@ -784,110 +1195,131 @@ impl SiloBackend {
         Some((count, bytes))
     }
 
-    pub async fn overview(&self) -> BffResult<SiloOverview> {
-        const KEY: &str = "silo:overview";
-        if let Some(ov) = self.cache.get_json::<SiloOverview>(KEY).await {
-            return Ok(ov);
+    async fn fetch_bucket_summary(&self, b: serde_json::Value) -> Option<BucketSummary> {
+        let name = b
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        if name.is_empty() {
+            return None;
         }
-        let url = format!("{}/api/v1/buckets", self.control_url);
-        let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &[]).await?;
-        let readyz = fetch_readyz(&self.http, &self.control_url, "silo").await;
-        let arr = val
-            .get("buckets")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut total_used = 0u64;
-        let mut buckets = Vec::with_capacity(arr.len());
-        for b in arr {
-            let name = b
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned();
-            if name.is_empty() {
-                continue;
-            }
-            let detail_url = format!(
-                "{}/api/v1/buckets/{}",
-                self.control_url,
-                encode_segment(&name)
-            );
-            let detail = send_json_with_token::<serde_json::Value>(
+        let detail_url = format!(
+            "{}/api/v1/buckets/{}",
+            self.control_url,
+            encode_segment(&name)
+        );
+        let (detail_res, counts, versioning_s3) = tokio::join!(
+            send_json_with_token::<serde_json::Value>(
                 &self.http,
                 &self.token,
                 Method::GET,
                 &detail_url,
                 None,
                 &[],
-            )
-            .await
-            .unwrap_or_else(|_| b.clone());
-            let counts = self.count_bucket_objects(&name).await;
-            let versioning_s3 = self.get_versioning(&name).await;
-            let versioning = if versioning_s3 != "Disabled" {
-                versioning_s3
-            } else {
-                detail
-                    .get("versioning")
-                    .or_else(|| b.get("versioning"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Disabled")
-                    .to_owned()
-            };
-
-            let used = detail
-                .get("used_bytes")
-                .or_else(|| b.get("used_bytes"))
-                .and_then(|v| v.as_u64())
-                .or_else(|| counts.map(|(_, bytes)| bytes));
-            let objects = counts
-                .map(|(cnt, _)| cnt)
-                .or_else(|| detail.get("objects").and_then(|v| v.as_u64()))
-                .or_else(|| b.get("objects").and_then(|v| v.as_u64()));
-            if let Some(u) = used {
-                total_used = total_used.saturating_add(u);
-            }
-            let public_read = detail
-                .get("public_read")
-                .or_else(|| b.get("public_read"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let anonymous = detail
-                .get("anonymous")
-                .or_else(|| b.get("anonymous"))
+            ),
+            self.count_bucket_objects(&name),
+            self.get_versioning(&name),
+        );
+        let detail = detail_res.unwrap_or_else(|_| b.clone());
+        let versioning = if versioning_s3 != "Disabled" {
+            versioning_s3
+        } else {
+            detail
+                .get("versioning")
+                .or_else(|| b.get("versioning"))
                 .and_then(|v| v.as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if public_read {
-                        "download".to_owned()
-                    } else {
-                        "none".to_owned()
-                    }
-                });
+                .unwrap_or("Disabled")
+                .to_owned()
+        };
+        let used = detail
+            .get("used_bytes")
+            .or_else(|| b.get("used_bytes"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| counts.map(|(_, bytes)| bytes));
+        let objects = counts
+            .map(|(cnt, _)| cnt)
+            .or_else(|| detail.get("objects").and_then(|v| v.as_u64()))
+            .or_else(|| b.get("objects").and_then(|v| v.as_u64()));
+        let public_read = detail
+            .get("public_read")
+            .or_else(|| b.get("public_read"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let anonymous = if public_read { "download" } else { "none" }.to_owned();
 
-            buckets.push(BucketSummary {
-                name,
-                owner_sub: detail
-                    .get("owner_sub")
-                    .or_else(|| b.get("owner_sub"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned),
-                created_at: detail
-                    .get("created_at")
-                    .or_else(|| b.get("created_at"))
-                    .and_then(parse_timestamp_opt),
-                objects,
-                size_bytes: used,
-                public_read,
-                anonymous: Some(anonymous),
-                versioning: Some(versioning),
-                quota_bytes: detail
-                    .get("quota_bytes")
-                    .or_else(|| b.get("quota_bytes"))
-                    .and_then(|v| v.as_u64()),
+        Some(BucketSummary {
+            name,
+            owner_sub: detail
+                .get("owner_sub")
+                .or_else(|| b.get("owner_sub"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            created_at: detail
+                .get("created_at")
+                .or_else(|| b.get("created_at"))
+                .and_then(parse_timestamp_opt),
+            objects,
+            size_bytes: used,
+            public_read,
+            anonymous: Some(anonymous),
+            versioning: Some(versioning),
+            quota_bytes: detail
+                .get("quota_bytes")
+                .or_else(|| b.get("quota_bytes"))
+                .and_then(|v| v.as_u64()),
+        })
+    }
+
+    pub async fn overview(&self) -> BffResult<SiloOverview> {
+        const KEY: &str = "silo:overview";
+        if let Some(ov) = self.cache.get_json::<SiloOverview>(KEY).await {
+            return Ok(ov);
+        }
+        let url = format!("{}/api/v1/buckets", self.control_url);
+        let (val_res, readyz) = tokio::join!(
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &url,
+                None,
+                &[],
+            ),
+            fetch_readyz(&self.http, &self.control_url, "silo"),
+        );
+        let val = val_res?;
+        let arr = val
+            .get("buckets")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        // Prime cached STS creds once before fanning out concurrent S3 calls.
+        if !arr.is_empty() {
+            let _ = self.s3_creds(false).await;
+        }
+
+        let sem = Arc::new(Semaphore::new(MAX_OVERVIEW_CONCURRENCY));
+        let mut join_set = JoinSet::new();
+        for b in arr {
+            let backend = self.clone();
+            let permit = Arc::clone(&sem);
+            join_set.spawn(async move {
+                let _guard = permit.acquire_owned().await.ok()?;
+                backend.fetch_bucket_summary(b).await
             });
+        }
+
+        let mut total_used = 0u64;
+        let mut buckets = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some(summary)) = res {
+                if let Some(u) = summary.size_bytes {
+                    total_used = total_used.saturating_add(u);
+                }
+                buckets.push(summary);
+            }
         }
         buckets.sort_by(|a, b| a.name.cmp(&b.name));
         let ov = SiloOverview {
@@ -905,14 +1337,18 @@ impl SiloBackend {
 
     pub async fn cluster_info(&self) -> BffResult<ClusterInfo> {
         let start = Instant::now();
-        let readyz = fetch_readyz(&self.http, &self.control_url, "silo").await;
+        let (readyz, metrics, ov_res) = tokio::join!(
+            fetch_readyz(&self.http, &self.control_url, "silo"),
+            self.fetch_metrics(),
+            self.overview(),
+        );
         let latency_ms = (start.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
         let ready = matches!(
             readyz.status.as_str(),
             "ready" | "ok" | "online" | "healthy"
         );
 
-        let ov = self.overview().await.unwrap_or_default();
+        let ov = ov_res.unwrap_or_default();
         let used_bytes: u64 = ov.buckets.iter().filter_map(|b| b.size_bytes).sum();
         let objects: u64 = ov.buckets.iter().filter_map(|b| b.objects).sum();
         let endpoint = Url::parse(&self.s3_url)
@@ -980,6 +1416,7 @@ impl SiloBackend {
                 enabled: true,
                 endpoint: self.idp_endpoint.clone(),
             }],
+            metrics,
         })
     }
 
@@ -992,9 +1429,36 @@ impl SiloBackend {
             self.control_url,
             encode_segment(bucket)
         );
-        let val: serde_json::Value =
-            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &[]).await?;
-        let versioning_s3 = self.get_versioning(bucket).await;
+        let _ = self.s3_creds(false).await;
+        let (
+            val_res,
+            versioning_s3,
+            lifecycle_rules,
+            cors_rules,
+            policy,
+            policy_is_public,
+            encryption,
+            tags,
+            counts,
+        ) = tokio::join!(
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &url,
+                None,
+                &[],
+            ),
+            self.get_versioning(bucket),
+            self.get_lifecycle(bucket),
+            self.get_cors(bucket),
+            self.get_bucket_policy(bucket),
+            self.get_policy_status(bucket),
+            self.get_bucket_encryption(bucket),
+            self.get_bucket_tags(bucket),
+            self.count_bucket_objects(bucket),
+        );
+        let val = val_res?;
         let versioning = if versioning_s3 != "Disabled" {
             versioning_s3
         } else {
@@ -1003,37 +1467,11 @@ impl SiloBackend {
                 .unwrap_or("Disabled")
                 .to_owned()
         };
-        let lifecycle_rules = match self
-            .s3_request(
-                Method::GET,
-                &format!("/{bucket}"),
-                &[("lifecycle", "")],
-                Bytes::new(),
-                None,
-                &[],
-            )
-            .await
-        {
-            Ok((_, body)) => parse_lifecycle_xml(&body).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        let cors_rules = self.get_cors(bucket).await;
-        let counts = self.count_bucket_objects(bucket).await;
         let public_read = val
             .get("public_read")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let anonymous = val
-            .get("anonymous")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if public_read {
-                    "download".to_owned()
-                } else {
-                    "none".to_owned()
-                }
-            });
+        let anonymous = if public_read { "download" } else { "none" }.to_owned();
         let used_bytes = val
             .get("used_bytes")
             .and_then(|v| v.as_u64())
@@ -1052,22 +1490,12 @@ impl SiloBackend {
             quota_bytes: val.get("quota_bytes").and_then(|v| v.as_u64()),
             used_bytes,
             objects,
-            encryption: val
-                .get("encryption")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Not configured")
-                .to_owned(),
-            object_lock_enabled: val
-                .get("object_lock_enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            default_retention: val
-                .get("default_retention")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned),
+            encryption,
+            policy,
+            policy_is_public,
+            tags,
             lifecycle_rules,
             cors_rules,
-            event_rules: Vec::new(),
         })
     }
 
@@ -1075,20 +1503,16 @@ impl SiloBackend {
         if !validate_bucket(&req.name) {
             return Err(BffError::bad_request("invalid bucket name"));
         }
-        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
-        if req.object_lock {
-            extra_headers.push(("x-amz-bucket-object-lock-enabled", "true"));
-        }
         self.s3_request(
             Method::PUT,
             &format!("/{}", req.name),
             &[],
             Bytes::new(),
             None,
-            &extra_headers,
+            &[],
         )
         .await?;
-        if req.versioning || req.object_lock {
+        if req.versioning {
             let xml = r#"<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>"#;
             self.s3_request(
                 Method::PUT,
@@ -1131,16 +1555,11 @@ impl SiloBackend {
             encode_segment(bucket)
         );
         let mut body = serde_json::Map::new();
-        if let Some(ref policy) = req.anonymous {
-            if policy.eq_ignore_ascii_case("upload") {
-                return Err(BffError::bad_request(
-                    "silo supports private (none) or public-read (download) buckets",
-                ));
-            }
+        if let Some(pr) = req.public_read {
+            body.insert("public_read".to_owned(), serde_json::Value::Bool(pr));
+        } else if let Some(ref policy) = req.anonymous {
             let pr =
                 policy.eq_ignore_ascii_case("download") || policy.eq_ignore_ascii_case("public");
-            body.insert("public_read".to_owned(), serde_json::Value::Bool(pr));
-        } else if let Some(pr) = req.public_read {
             body.insert("public_read".to_owned(), serde_json::Value::Bool(pr));
         }
         if let Some(q) = req.quota_bytes {
@@ -1216,7 +1635,10 @@ impl SiloBackend {
     async fn empty_versions(&self, bucket: &str) {
         let mut token: Option<String> = None;
         for _ in 0..50 {
-            let Ok(list) = self.list_objects(bucket, "", token.as_deref(), true).await else {
+            let Ok(list) = self
+                .list_objects(bucket, "", token.as_deref(), true, false)
+                .await
+            else {
                 break;
             };
             if list.entries.is_empty() {
@@ -1299,6 +1721,7 @@ impl SiloBackend {
         prefix: &str,
         token: Option<&str>,
         versions: bool,
+        recursive: bool,
     ) -> BffResult<ObjectListResult> {
         if !validate_bucket(bucket) || !validate_s3_prefix(prefix) {
             return Err(BffError::bad_request("invalid bucket or prefix"));
@@ -1335,7 +1758,10 @@ impl SiloBackend {
             return parse_list_object_versions_xml(bucket, prefix, &body);
         }
 
-        let mut query = vec![("list-type", "2"), ("delimiter", "/"), ("max-keys", "200")];
+        let mut query = vec![("list-type", "2"), ("max-keys", "200")];
+        if !recursive {
+            query.push(("delimiter", "/"));
+        }
         if !prefix.is_empty() {
             query.push(("prefix", prefix));
         }
@@ -1352,7 +1778,9 @@ impl SiloBackend {
                 &[],
             )
             .await?;
-        parse_list_objects_xml(bucket, prefix, &body)
+        let mut res = parse_list_objects_xml(bucket, prefix, &body)?;
+        res.recursive = recursive;
+        Ok(res)
     }
 
     pub async fn object_stat(
@@ -1384,6 +1812,18 @@ impl SiloBackend {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_owned();
+        let cache_control = headers
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let content_disposition = headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let content_encoding = headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let etag = headers
             .get("etag")
             .and_then(|v| v.to_str().ok())
@@ -1421,6 +1861,9 @@ impl SiloBackend {
             key: key.to_owned(),
             size_bytes,
             content_type,
+            cache_control,
+            content_disposition,
+            content_encoding,
             etag,
             last_modified,
             version_id: version_id_out,
@@ -1430,12 +1873,13 @@ impl SiloBackend {
         })
     }
 
-    pub async fn download_object(
+    pub async fn stream_object(
         &self,
         bucket: &str,
         key: &str,
         version_id: Option<&str>,
-    ) -> BffResult<(reqwest::header::HeaderMap, Bytes)> {
+        range: Option<&str>,
+    ) -> BffResult<reqwest::Response> {
         if !validate_bucket(bucket) || !validate_s3_key(key) {
             return Err(BffError::bad_request("invalid bucket or object key"));
         }
@@ -1444,7 +1888,11 @@ impl SiloBackend {
         if let Some(vid) = version_id.filter(|s| !s.is_empty()) {
             query.push(("versionId", vid));
         }
-        self.s3_request_raw(Method::GET, &path, &query, Bytes::new(), None, &[])
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(r) = range.filter(|s| !s.is_empty()) {
+            extra.push(("range", r));
+        }
+        self.s3_request_stream(Method::GET, &path, &query, Bytes::new(), None, &extra)
             .await
     }
 
@@ -1496,6 +1944,95 @@ impl SiloBackend {
         })
     }
 
+    pub async fn update_object_metadata(
+        &self,
+        bucket: &str,
+        req: &ObjectMetadataReq,
+    ) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) || !validate_s3_key(&req.key) {
+            return Err(BffError::bad_request("invalid bucket or object key"));
+        }
+        let ct = req.content_type.trim();
+        if ct.is_empty() || !is_safe_header_value(ct) {
+            return Err(BffError::bad_request("invalid Content-Type"));
+        }
+        let mut copy_source = format!(
+            "/{}/{}",
+            encode_segment(bucket),
+            encode_s3_key_path(&req.key)
+        );
+        if let Some(ref vid) = req.version_id
+            && !vid.is_empty()
+        {
+            copy_source.push_str("?versionId=");
+            copy_source.push_str(&encode_segment(vid));
+        }
+
+        let mut owned_headers: Vec<(String, String)> = vec![
+            ("x-amz-copy-source".to_owned(), copy_source),
+            ("x-amz-metadata-directive".to_owned(), "REPLACE".to_owned()),
+        ];
+        if let Some(cc) = req
+            .cache_control
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !is_safe_header_value(cc) {
+                return Err(BffError::bad_request("invalid Cache-Control"));
+            }
+            owned_headers.push(("cache-control".to_owned(), cc.to_owned()));
+        }
+        if let Some(cd) = req
+            .content_disposition
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !is_safe_header_value(cd) {
+                return Err(BffError::bad_request("invalid Content-Disposition"));
+            }
+            owned_headers.push(("content-disposition".to_owned(), cd.to_owned()));
+        }
+        if let Some(ce) = req
+            .content_encoding
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !is_safe_header_value(ce) {
+                return Err(BffError::bad_request("invalid Content-Encoding"));
+            }
+            owned_headers.push(("content-encoding".to_owned(), ce.to_owned()));
+        }
+        for (k, v) in &req.metadata {
+            let kt = k.trim().to_ascii_lowercase();
+            let vt = v.trim();
+            if kt.is_empty() {
+                continue;
+            }
+            if !is_valid_meta_key(&kt) || !is_safe_header_value(vt) {
+                return Err(BffError::bad_request(format!(
+                    "invalid custom metadata entry: {kt}"
+                )));
+            }
+            owned_headers.push((format!("x-amz-meta-{kt}"), vt.to_owned()));
+        }
+
+        let extra: Vec<(&str, &str)> = owned_headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let path = format!("/{bucket}/{}", encode_s3_key_path(&req.key));
+        self.s3_request(Method::PUT, &path, &[], Bytes::new(), Some(ct), &extra)
+            .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: "metadata updated".to_owned(),
+            redirect: None,
+        })
+    }
+
     pub async fn copy_object(&self, bucket: &str, req: &CopyObjectReq) -> BffResult<ActionResult> {
         let dst_bucket = req.dest_bucket.trim();
         let dst_key = req.dest_key.trim();
@@ -1506,11 +2043,17 @@ impl SiloBackend {
         {
             return Err(BffError::bad_request("invalid source or destination"));
         }
-        let copy_source = format!(
+        let mut copy_source = format!(
             "/{}/{}",
             encode_segment(bucket),
             encode_s3_key_path(&req.key)
         );
+        if let Some(ref vid) = req.version_id
+            && !vid.is_empty()
+        {
+            copy_source.push_str("?versionId=");
+            copy_source.push_str(&encode_segment(vid));
+        }
         let dst_path = format!("/{dst_bucket}/{}", encode_s3_key_path(dst_key));
         self.s3_request(
             Method::PUT,
@@ -1527,9 +2070,15 @@ impl SiloBackend {
                 .await?;
         }
         self.cache.invalidate("silo:overview").await;
+        let is_restore = req.version_id.as_deref().is_some_and(|v| !v.is_empty())
+            && bucket == dst_bucket
+            && req.key == dst_key
+            && !req.move_object;
         Ok(ActionResult {
             ok: true,
-            message: if req.move_object {
+            message: if is_restore {
+                format!("restored {dst_key}")
+            } else if req.move_object {
                 format!("moved to {dst_bucket}/{dst_key}")
             } else {
                 format!("copied to {dst_bucket}/{dst_key}")
@@ -1543,13 +2092,27 @@ impl SiloBackend {
         bucket: &str,
         key: &str,
         content_type: Option<&str>,
+        cache_control: Option<&str>,
         body: Bytes,
     ) -> BffResult<ActionResult> {
         if !validate_bucket(bucket) || !validate_s3_key(key) {
             return Err(BffError::bad_request("invalid bucket or object key"));
         }
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(cc) = cache_control.map(str::trim).filter(|s| !s.is_empty()) {
+            if !is_safe_header_value(cc) {
+                return Err(BffError::bad_request("invalid Cache-Control"));
+            }
+            extra.push(("cache-control", cc));
+        }
+        let ct = content_type.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(c) = ct
+            && !is_safe_header_value(c)
+        {
+            return Err(BffError::bad_request("invalid Content-Type"));
+        }
         let path = format!("/{bucket}/{}", encode_s3_key_path(key));
-        self.s3_request(Method::PUT, &path, &[], body, content_type, &[])
+        self.s3_request(Method::PUT, &path, &[], body, ct, &extra)
             .await?;
         self.cache.invalidate("silo:overview").await;
         Ok(ActionResult {
@@ -1614,7 +2177,7 @@ impl SiloBackend {
             self.cache.invalidate("silo:overview").await;
             return Ok(ActionResult {
                 ok: true,
-                message: format!("deleted {} object(s)", total),
+                message: format!("deleted {total} object(s)"),
                 redirect: None,
             });
         }
@@ -1654,18 +2217,110 @@ impl SiloBackend {
         })
     }
 
-    /// Generates a SigV4 presigned URL clamped strictly to the ephemeral STS credential expiry.
+    pub async fn list_multipart_uploads(
+        &self,
+        bucket: &str,
+    ) -> BffResult<Vec<MultipartUploadItem>> {
+        if !validate_bucket(bucket) {
+            return Err(BffError::bad_request("invalid bucket name"));
+        }
+        let (_, xml) = self
+            .s3_request(
+                Method::GET,
+                &format!("/{bucket}"),
+                &[("uploads", "")],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await?;
+        parse_multipart_uploads_xml(&xml)
+    }
+
+    pub async fn list_multipart_parts(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+    ) -> BffResult<Vec<MultipartPartItem>> {
+        if !validate_bucket(bucket) || !validate_s3_key(key) || upload_id.trim().is_empty() {
+            return Err(BffError::bad_request("invalid bucket, key, or upload_id"));
+        }
+        let path = format!("/{bucket}/{}", encode_s3_key_path(key));
+        let (_, xml) = self
+            .s3_request(
+                Method::GET,
+                &path,
+                &[("uploadId", upload_id)],
+                Bytes::new(),
+                None,
+                &[],
+            )
+            .await?;
+        parse_multipart_parts_xml(&xml)
+    }
+
+    pub async fn abort_multipart_upload(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+    ) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) || !validate_s3_key(key) || upload_id.trim().is_empty() {
+            return Err(BffError::bad_request("invalid bucket, key, or upload_id"));
+        }
+        let path = format!("/{bucket}/{}", encode_s3_key_path(key));
+        self.s3_request(
+            Method::DELETE,
+            &path,
+            &[("uploadId", upload_id)],
+            Bytes::new(),
+            None,
+            &[],
+        )
+        .await?;
+        self.cache.invalidate("silo:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("aborted multipart upload for {key}"),
+            redirect: None,
+        })
+    }
+
+    /// Generates a SigV4 presigned URL backed by an STS token scoped strictly to the target object and HTTP method.
     pub async fn presign(&self, req: &PresignReq) -> BffResult<ShareLink> {
         if !validate_bucket(&req.bucket) || !validate_s3_key(&req.key) {
             return Err(BffError::bad_request("invalid bucket or object key"));
         }
-        let method = if req.method.eq_ignore_ascii_case("PUT") {
-            "PUT"
-        } else {
-            "GET"
+        let method = match req.method.trim().to_ascii_uppercase().as_str() {
+            "GET" => "GET",
+            "PUT" => "PUT",
+            "HEAD" => "HEAD",
+            "DELETE" => "DELETE",
+            other => {
+                return Err(BffError::bad_request(format!(
+                    "unsupported presign method: {other} (expected GET, PUT, HEAD, or DELETE)"
+                )));
+            }
+        };
+        let mut prefixes = BTreeMap::new();
+        prefixes.insert(
+            format!("{}/{}", req.bucket, req.key),
+            SiloPrefixPermissions {
+                read: method == "GET" || method == "HEAD",
+                write: method == "PUT",
+                delete: method == "DELETE",
+            },
+        );
+        let scoped_access = SiloAccess {
+            create_bucket: false,
+            buckets: BTreeMap::new(),
+            prefixes,
         };
         let requested_ttl = req.ttl_seconds.clamp(60, 7 * 86400);
-        let creds = self.mint_s3_creds(Some(requested_ttl)).await?;
+        let creds = self
+            .mint_s3_creds(Some(requested_ttl), Some(&scoped_access))
+            .await?;
         let now = unix_now();
         let remaining = (creds.expires_at - now).max(1) as u64;
         let ttl = req.ttl_seconds.clamp(1, remaining.min(7 * 86400));
@@ -1734,6 +2389,204 @@ impl SiloBackend {
         })
     }
 
+    pub async fn put_cors(&self, bucket: &str, rules: &[CorsRule]) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) {
+            return Err(BffError::bad_request("invalid bucket name"));
+        }
+        if rules.is_empty() {
+            match self
+                .s3_request(
+                    Method::DELETE,
+                    &format!("/{bucket}"),
+                    &[("cors", "")],
+                    Bytes::new(),
+                    None,
+                    &[],
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if e.0.status == 404 => {}
+                Err(e) => return Err(e),
+            }
+            return Ok(ActionResult {
+                ok: true,
+                message: "CORS rules cleared".to_owned(),
+                redirect: None,
+            });
+        }
+        let xml = serialize_cors_xml(rules)?;
+        self.s3_request(
+            Method::PUT,
+            &format!("/{bucket}"),
+            &[("cors", "")],
+            Bytes::from(xml),
+            Some("application/xml"),
+            &[],
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("saved {} CORS rule(s)", rules.len()),
+            redirect: None,
+        })
+    }
+
+    pub async fn put_bucket_policy(
+        &self,
+        bucket: &str,
+        policy: Option<&str>,
+    ) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) {
+            return Err(BffError::bad_request("invalid bucket name"));
+        }
+        let cleaned = policy.map(str::trim).filter(|s| !s.is_empty());
+        match cleaned {
+            None => {
+                match self
+                    .s3_request(
+                        Method::DELETE,
+                        &format!("/{bucket}"),
+                        &[("policy", "")],
+                        Bytes::new(),
+                        None,
+                        &[],
+                    )
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) if e.0.status == 404 => {}
+                    Err(e) => return Err(e),
+                }
+                Ok(ActionResult {
+                    ok: true,
+                    message: "bucket policy deleted".to_owned(),
+                    redirect: None,
+                })
+            }
+            Some(json_str) => {
+                let parsed: serde_json::Value = serde_json::from_str(json_str)
+                    .map_err(|e| BffError::bad_request(format!("invalid policy JSON: {e}")))?;
+                if !parsed.is_object() {
+                    return Err(BffError::bad_request("bucket policy must be a JSON object"));
+                }
+                self.s3_request(
+                    Method::PUT,
+                    &format!("/{bucket}"),
+                    &[("policy", "")],
+                    Bytes::from(json_str.to_owned()),
+                    Some("application/json"),
+                    &[],
+                )
+                .await?;
+                Ok(ActionResult {
+                    ok: true,
+                    message: "bucket policy saved".to_owned(),
+                    redirect: None,
+                })
+            }
+        }
+    }
+
+    pub async fn put_bucket_encryption(
+        &self,
+        bucket: &str,
+        enabled: bool,
+    ) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) {
+            return Err(BffError::bad_request("invalid bucket name"));
+        }
+        if !enabled {
+            match self
+                .s3_request(
+                    Method::DELETE,
+                    &format!("/{bucket}"),
+                    &[("encryption", "")],
+                    Bytes::new(),
+                    None,
+                    &[],
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if e.0.status == 404 => {}
+                Err(e) => return Err(e),
+            }
+            return Ok(ActionResult {
+                ok: true,
+                message: "default bucket encryption disabled".to_owned(),
+                redirect: None,
+            });
+        }
+        let xml = r#"<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>"#;
+        self.s3_request(
+            Method::PUT,
+            &format!("/{bucket}"),
+            &[("encryption", "")],
+            Bytes::from(xml),
+            Some("application/xml"),
+            &[],
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: "default bucket encryption enabled (AES256)".to_owned(),
+            redirect: None,
+        })
+    }
+
+    pub async fn put_bucket_tags(
+        &self,
+        bucket: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> BffResult<ActionResult> {
+        if !validate_bucket(bucket) {
+            return Err(BffError::bad_request("invalid bucket name"));
+        }
+        for (k, v) in tags {
+            if !is_valid_tag_key(k) || !is_valid_tag_value(v) {
+                return Err(BffError::bad_request("invalid bucket tag key or value"));
+            }
+        }
+        if tags.is_empty() {
+            match self
+                .s3_request(
+                    Method::DELETE,
+                    &format!("/{bucket}"),
+                    &[("tagging", "")],
+                    Bytes::new(),
+                    None,
+                    &[],
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if e.0.status == 404 => {}
+                Err(e) => return Err(e),
+            }
+            return Ok(ActionResult {
+                ok: true,
+                message: "bucket tags cleared".to_owned(),
+                redirect: None,
+            });
+        }
+        let xml = serialize_tags_xml(tags)?;
+        self.s3_request(
+            Method::PUT,
+            &format!("/{bucket}"),
+            &[("tagging", "")],
+            Bytes::from(xml),
+            Some("application/xml"),
+            &[],
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("saved {} bucket tag(s)", tags.len()),
+            redirect: None,
+        })
+    }
+
     pub async fn list_keys(&self) -> BffResult<Vec<S3KeySummary>> {
         let url = format!("{}/api/v1/keys?all=true", self.control_url);
         let val: serde_json::Value =
@@ -1745,33 +2598,14 @@ impl SiloBackend {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(arr.len());
         for k in arr {
-            let scopes = k
-                .get("scopes")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
             let revoked_at = k
                 .get("revoked_at")
                 .and_then(|v| v.as_i64())
                 .filter(|t| *t > 0);
             let revoked =
                 k.get("revoked").and_then(|v| v.as_bool()).unwrap_or(false) || revoked_at.is_some();
-            let ephemeral = k
-                .get("is_ephemeral")
-                .or_else(|| k.get("ephemeral"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
             let access_key_id = k
                 .get("access_key_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned();
-            let description = k
-                .get("description")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned();
@@ -1780,27 +2614,18 @@ impl SiloBackend {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if !description.is_empty() {
-                        description.clone()
-                    } else {
-                        access_key_id.clone()
-                    }
-                });
+                .unwrap_or_else(|| access_key_id.clone());
             out.push(S3KeySummary {
                 access_key_id,
                 owner_sub: k
-                    .get("owner_sub")
-                    .or_else(|| k.get("subject"))
+                    .get("subject")
+                    .or_else(|| k.get("owner_sub"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("admin")
                     .to_owned(),
                 name,
-                description,
                 revoked,
                 revoked_at,
-                ephemeral,
-                scopes,
                 created_at: k.get("created_at").and_then(parse_timestamp_opt),
                 last_used_at: k.get("last_used_at").and_then(parse_timestamp_opt),
                 expires_at: k.get("expires_at").and_then(parse_timestamp_opt),
@@ -1811,78 +2636,27 @@ impl SiloBackend {
 
     pub async fn create_key(&self, req: &CreateAccessKeyReq) -> BffResult<CreatedAccessKey> {
         let url = format!("{}/api/v1/keys", self.control_url);
-        let chosen_name = if !req.name.trim().is_empty() {
-            req.name.trim()
-        } else if !req.description.trim().is_empty() {
-            req.description.trim()
-        } else {
+        let chosen_name = req.name.trim();
+        let chosen_name = if chosen_name.is_empty() {
             "ui-key"
+        } else {
+            chosen_name
         };
         let mut body = serde_json::Map::new();
         body.insert(
             "name".to_owned(),
             serde_json::Value::String(chosen_name.chars().take(128).collect()),
         );
-        if !req.description.trim().is_empty() {
-            body.insert(
-                "description".to_owned(),
-                serde_json::Value::String(req.description.trim().to_owned()),
-            );
-        }
-        if let Some(ak) = req
-            .access_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            body.insert(
-                "access_key_id".to_owned(),
-                serde_json::Value::String(ak.to_owned()),
-            );
-        }
-        if let Some(sk) = req
-            .secret_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if sk.len() < 8 {
-                return Err(BffError::bad_request(
-                    "secret key must be at least 8 characters",
-                ));
-            }
-            body.insert(
-                "secret_access_key".to_owned(),
-                serde_json::Value::String(sk.to_owned()),
-            );
-        }
-        if !req.scopes.is_empty() {
-            body.insert(
-                "scopes".to_owned(),
-                serde_json::Value::Array(
-                    req.scopes
-                        .iter()
-                        .cloned()
-                        .map(serde_json::Value::String)
-                        .collect(),
-                ),
-            );
-        }
-        let ttl = req.ttl_seconds.or_else(|| {
-            req.expiry
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|exp| {
-                    parse_ttl(exp).ok().or_else(|| {
-                        let epoch = parse_iso_to_epoch(exp)?;
-                        let delta = epoch - unix_now();
-                        (delta > 0).then_some(delta as u64)
-                    })
-                })
-        });
-        if let Some(t) = ttl {
+        if let Some(t) = req.ttl_seconds.filter(|&v| v > 0) {
             body.insert("ttl_seconds".to_owned(), serde_json::Value::from(t));
+        }
+        if let Some(ref access) = req.access
+            && !access.is_empty()
+        {
+            body.insert(
+                "access".to_owned(),
+                serde_json::to_value(access).map_err(|e| BffError::bad_request(e.to_string()))?,
+            );
         }
 
         let val: serde_json::Value = send_json_with_token(
@@ -1929,18 +2703,6 @@ impl SiloBackend {
         })
     }
 
-    pub async fn list_ssh_keys(&self) -> BffResult<Vec<SshKeyItem>> {
-        proxy_list_ssh_keys(&self.http, &self.token, &self.control_url, &[]).await
-    }
-
-    pub async fn add_ssh_key(&self, req: &CreateSshKeyReq) -> BffResult<SshKeyItem> {
-        proxy_add_ssh_key(&self.http, &self.token, &self.control_url, req, &[]).await
-    }
-
-    pub async fn delete_ssh_key(&self, id: &str) -> BffResult<()> {
-        proxy_delete_ssh_key(&self.http, &self.token, &self.control_url, id, &[]).await
-    }
-
     async fn s3_request(
         &self,
         method: Method,
@@ -1950,8 +2712,8 @@ impl SiloBackend {
         content_type: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> BffResult<(reqwest::header::HeaderMap, String)> {
-        let (headers, raw) = self
-            .s3_request_raw(
+        let res = self
+            .s3_request_stream(
                 method,
                 canonical_uri,
                 query,
@@ -1960,10 +2722,12 @@ impl SiloBackend {
                 extra_headers,
             )
             .await?;
-        Ok((headers, String::from_utf8_lossy(&raw).into_owned()))
+        let resp_headers = res.headers().clone();
+        let raw = res.bytes().await.unwrap_or_default();
+        Ok((resp_headers, String::from_utf8_lossy(&raw).into_owned()))
     }
 
-    async fn s3_request_raw(
+    async fn s3_request_stream(
         &self,
         method: Method,
         canonical_uri: &str,
@@ -1971,7 +2735,7 @@ impl SiloBackend {
         body: Bytes,
         content_type: Option<&str>,
         extra_headers: &[(&str, &str)],
-    ) -> BffResult<(reqwest::header::HeaderMap, Bytes)> {
+    ) -> BffResult<reqwest::Response> {
         for attempt in 0..2 {
             let creds = self.s3_creds(attempt == 1).await?;
             let parsed = Url::parse(&self.s3_url)
@@ -2005,6 +2769,9 @@ impl SiloBackend {
                     "x-amz-security-token".to_owned(),
                     creds.session_token.clone(),
                 );
+            }
+            if let Some(ct) = content_type {
+                headers_map.insert("content-type".to_owned(), ct.trim().to_owned());
             }
             for (k, v) in extra_headers {
                 headers_map.insert(k.to_ascii_lowercase(), (*v).trim().to_owned());
@@ -2073,19 +2840,19 @@ impl SiloBackend {
                 .await
                 .map_err(|e| BffError::upstream(format!("S3 request failed: {e}")))?;
             let status = res.status();
-            let resp_headers = res.headers().clone();
-            let raw_bytes = res.bytes().await.unwrap_or_default();
             if (status == reqwest::StatusCode::FORBIDDEN
                 || status == reqwest::StatusCode::UNAUTHORIZED)
                 && attempt == 0
             {
+                let _ = res.bytes().await;
                 continue;
             }
             if !status.is_success() {
+                let raw_bytes = res.bytes().await.unwrap_or_default();
                 let text = String::from_utf8_lossy(&raw_bytes);
                 return Err(BffError::from_upstream_response(status, &text));
             }
-            return Ok((resp_headers, raw_bytes));
+            return Ok(res);
         }
         Err(BffError::forbidden("S3 rejected request"))
     }
@@ -2096,6 +2863,18 @@ fn parse_timestamp_opt(v: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
         .or_else(|| v.as_i64().map(epoch_to_iso))
         .filter(|s| !s.is_empty())
+}
+
+fn is_safe_header_value(val: &str) -> bool {
+    !val.bytes().any(|b| b < 0x20 || b == 0x7f) && val.len() <= 1024
+}
+
+fn is_valid_meta_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 fn is_valid_tag_key(key: &str) -> bool {
@@ -2146,6 +2925,36 @@ fn infer_raw_content_type(key: &str, upstream: Option<&str>) -> &'static str {
     if lower.ends_with(".svg") {
         return "image/svg+xml";
     }
+    if lower.ends_with(".pdf") {
+        return "application/pdf";
+    }
+    if lower.ends_with(".mp3") {
+        return "audio/mpeg";
+    }
+    if lower.ends_with(".wav") {
+        return "audio/wav";
+    }
+    if lower.ends_with(".ogg") || lower.ends_with(".oga") {
+        return "audio/ogg";
+    }
+    if lower.ends_with(".flac") {
+        return "audio/flac";
+    }
+    if lower.ends_with(".m4a") {
+        return "audio/mp4";
+    }
+    if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
+        return "video/mp4";
+    }
+    if lower.ends_with(".webm") {
+        return "video/webm";
+    }
+    if lower.ends_with(".ogv") {
+        return "video/ogg";
+    }
+    if lower.ends_with(".mov") {
+        return "video/quicktime";
+    }
     if let Some(ct) = upstream {
         let ct_low = ct.to_ascii_lowercase();
         if ct_low.starts_with("image/png") {
@@ -2160,6 +2969,36 @@ fn infer_raw_content_type(key: &str, upstream: Option<&str>) -> &'static str {
         if ct_low.starts_with("image/webp") {
             return "image/webp";
         }
+        if ct_low.starts_with("application/pdf") {
+            return "application/pdf";
+        }
+        if ct_low.starts_with("audio/mpeg") {
+            return "audio/mpeg";
+        }
+        if ct_low.starts_with("audio/wav") {
+            return "audio/wav";
+        }
+        if ct_low.starts_with("audio/ogg") {
+            return "audio/ogg";
+        }
+        if ct_low.starts_with("audio/flac") {
+            return "audio/flac";
+        }
+        if ct_low.starts_with("audio/mp4") {
+            return "audio/mp4";
+        }
+        if ct_low.starts_with("audio/webm") {
+            return "audio/webm";
+        }
+        if ct_low.starts_with("video/mp4") {
+            return "video/mp4";
+        }
+        if ct_low.starts_with("video/webm") {
+            return "video/webm";
+        }
+        if ct_low.starts_with("video/ogg") {
+            return "video/ogg";
+        }
         if ct_low.starts_with("text/")
             || ct_low.contains("json")
             || ct_low.contains("xml")
@@ -2170,7 +3009,7 @@ fn infer_raw_content_type(key: &str, upstream: Option<&str>) -> &'static str {
     }
     if [
         ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".nix", ".lua", ".ts", ".js", ".py",
-        ".rs", ".sh", ".log", ".csv", ".ini",
+        ".rs", ".sh", ".log", ".csv", ".tsv", ".ini", ".sql", ".css", ".conf", ".cfg", ".env",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
@@ -2261,6 +3100,43 @@ fn build_presigned_url(
     ))
 }
 
+/// Parses Prometheus exposition text from `silo /metrics`.
+pub fn parse_prometheus_metrics(text: &str) -> Option<SiloMetrics> {
+    let mut metrics = SiloMetrics::default();
+    let mut found = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(name) = parts.next() else { continue };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(val) = val_str.parse::<u64>() else {
+            continue;
+        };
+        let metric_name = name.split('{').next().unwrap_or(name);
+        match metric_name {
+            "silo_s3_requests_total" => {
+                metrics.s3_requests_total = val;
+                found = true;
+            }
+            "silo_s3_authz_denied_total" => {
+                metrics.s3_authz_denied_total = val;
+                found = true;
+            }
+            "silo_tokens_issued_total" => {
+                metrics.tokens_issued_total = val;
+                found = true;
+            }
+            _ => {}
+        }
+    }
+    found.then_some(metrics)
+}
+
 /// Parses S3 `VersioningConfiguration` XML (`Enabled` / `Suspended` / `Disabled`).
 pub fn parse_versioning_xml(xml: &str) -> String {
     let mut reader = Reader::from_str(xml);
@@ -2288,7 +3164,53 @@ pub fn parse_versioning_xml(xml: &str) -> String {
     "Disabled".to_owned()
 }
 
-/// Parses S3 `CORSConfiguration` XML.
+/// Parses S3 `PolicyStatus` XML (`<IsPublic>true</IsPublic>`).
+pub fn parse_policy_status_xml(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut in_public = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                in_public = e.name().as_ref() == b"IsPublic";
+            }
+            Ok(Event::Text(e)) if in_public => {
+                let text = e.decode().map(|c| c.into_owned()).unwrap_or_default();
+                return text.eq_ignore_ascii_case("true");
+            }
+            Ok(Event::End(_)) => in_public = false,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Parses S3 `ServerSideEncryptionConfiguration` XML.
+pub fn parse_encryption_xml(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut in_alg = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                in_alg = e.name().as_ref() == b"SSEAlgorithm";
+            }
+            Ok(Event::Text(e)) if in_alg => {
+                let text = e.decode().map(|c| c.into_owned()).unwrap_or_default();
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+            Ok(Event::End(_)) => in_alg = false,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    "Not configured".to_owned()
+}
+
+/// Parses S3 `CORSConfiguration` XML including `ExposeHeader` and `MaxAgeSeconds`.
 pub fn parse_cors_xml(xml: &str) -> BffResult<Vec<CorsRule>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -2314,6 +3236,7 @@ pub fn parse_cors_xml(xml: &str) -> BffResult<Vec<CorsRule>> {
                     "AllowedOrigin" => cur.origins.push(text),
                     "AllowedMethod" => cur.methods.push(text),
                     "AllowedHeader" => cur.headers.push(text),
+                    "ExposeHeader" => cur.expose_headers.push(text),
                     "MaxAgeSeconds" => cur.max_age_seconds = text.parse().ok(),
                     _ => {}
                 }
@@ -2332,6 +3255,174 @@ pub fn parse_cors_xml(xml: &str) -> BffResult<Vec<CorsRule>> {
         }
     }
     Ok(rules)
+}
+
+/// Serializes `CorsRule` list to S3 `CORSConfiguration` XML.
+pub fn serialize_cors_xml(rules: &[CorsRule]) -> BffResult<String> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let write_el =
+        |w: &mut Writer<Cursor<Vec<u8>>>, tag: &str, val: &str| -> Result<(), quick_xml::Error> {
+            w.write_event(Event::Start(BytesStart::new(tag)))?;
+            w.write_event(Event::Text(BytesText::new(val)))?;
+            w.write_event(Event::End(BytesEnd::new(tag)))?;
+            Ok(())
+        };
+
+    let mut root = BytesStart::new("CORSConfiguration");
+    root.push_attribute(("xmlns", "http://s3.amazonaws.com/doc/2006-03-01/"));
+    writer
+        .write_event(Event::Start(root))
+        .map_err(|e| BffError::internal(e.to_string()))?;
+
+    for rule in rules {
+        writer
+            .write_event(Event::Start(BytesStart::new("CORSRule")))
+            .map_err(|e| BffError::internal(e.to_string()))?;
+        for origin in &rule.origins {
+            write_el(&mut writer, "AllowedOrigin", origin)
+                .map_err(|e| BffError::internal(e.to_string()))?;
+        }
+        for method in &rule.methods {
+            write_el(&mut writer, "AllowedMethod", method)
+                .map_err(|e| BffError::internal(e.to_string()))?;
+        }
+        for header in &rule.headers {
+            write_el(&mut writer, "AllowedHeader", header)
+                .map_err(|e| BffError::internal(e.to_string()))?;
+        }
+        for expose in &rule.expose_headers {
+            write_el(&mut writer, "ExposeHeader", expose)
+                .map_err(|e| BffError::internal(e.to_string()))?;
+        }
+        if let Some(age) = rule.max_age_seconds {
+            write_el(&mut writer, "MaxAgeSeconds", &age.to_string())
+                .map_err(|e| BffError::internal(e.to_string()))?;
+        }
+        writer
+            .write_event(Event::End(BytesEnd::new("CORSRule")))
+            .map_err(|e| BffError::internal(e.to_string()))?;
+    }
+
+    writer
+        .write_event(Event::End(BytesEnd::new("CORSConfiguration")))
+        .map_err(|e| BffError::internal(e.to_string()))?;
+    String::from_utf8(writer.into_inner().into_inner())
+        .map_err(|e| BffError::internal(e.to_string()))
+}
+
+/// Parses S3 `ListMultipartUploadsResult` XML.
+pub fn parse_multipart_uploads_xml(xml: &str) -> BffResult<Vec<MultipartUploadItem>> {
+    let mut reader = Reader::from_str(xml);
+    let mut out = Vec::new();
+    let mut in_upload = false;
+    let mut cur_tag = String::new();
+    let mut buf = String::new();
+    let mut cur = MultipartUploadItem::default();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                buf.clear();
+                if name == "Upload" {
+                    in_upload = true;
+                    cur = MultipartUploadItem::default();
+                } else {
+                    cur_tag = name;
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if let Ok(t) = e.decode() {
+                    buf.push_str(&t);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Ok(name) = e.decode() {
+                    buf.push_str(&decode_xml_entity(&name));
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if name == "Upload" {
+                    in_upload = false;
+                    if !cur.upload_id.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                } else if in_upload && !cur_tag.is_empty() && cur_tag == name {
+                    let text = std::mem::take(&mut buf);
+                    match cur_tag.as_str() {
+                        "Key" => cur.key = text,
+                        "UploadId" => cur.upload_id = text.trim().to_owned(),
+                        "Initiated" => cur.initiated = Some(text.trim().to_owned()),
+                        "StorageClass" => cur.storage_class = Some(text.trim().to_owned()),
+                        _ => {}
+                    }
+                }
+                cur_tag.clear();
+                buf.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(BffError::upstream(format!(
+                    "malformed multipart uploads XML: {e}"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Parses S3 `ListPartsResult` XML.
+pub fn parse_multipart_parts_xml(xml: &str) -> BffResult<Vec<MultipartPartItem>> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut out = Vec::new();
+    let mut in_part = false;
+    let mut cur_tag = String::new();
+    let mut cur = MultipartPartItem::default();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if name == "Part" {
+                    in_part = true;
+                    cur = MultipartPartItem::default();
+                } else {
+                    cur_tag = name;
+                }
+            }
+            Ok(Event::Text(e)) if in_part => {
+                let text = e.decode().map(|c| c.into_owned()).unwrap_or_default();
+                match cur_tag.as_str() {
+                    "PartNumber" => cur.part_number = text.parse().unwrap_or(0),
+                    "Size" => cur.size_bytes = text.parse().unwrap_or(0),
+                    "ETag" => cur.etag = Some(text.trim_matches('"').to_owned()),
+                    "LastModified" => cur.last_modified = Some(text),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if name == "Part" {
+                    in_part = false;
+                    if cur.part_number > 0 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                cur_tag.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(BffError::upstream(format!(
+                    "malformed multipart parts XML: {e}"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// Parses S3 `ListObjectsV2` XML response using `quick-xml`.
@@ -2429,6 +3520,7 @@ pub fn parse_list_objects_xml(
         next_continuation_token: next_token,
         is_truncated,
         versions: false,
+        recursive: false,
     })
 }
 
@@ -2551,6 +3643,7 @@ pub fn parse_list_object_versions_xml(
         next_continuation_token: next_token,
         is_truncated,
         versions: true,
+        recursive: false,
     })
 }
 
@@ -2929,9 +4022,10 @@ pub fn parse_tags_xml(xml: &str) -> BffResult<BTreeMap<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn parses_versioning_and_cors_xml() {
+    fn parses_versioning_cors_policy_status_and_encryption_xml() {
         assert_eq!(
             parse_versioning_xml(
                 "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
@@ -2948,13 +4042,69 @@ mod tests {
             parse_versioning_xml("<VersioningConfiguration/>"),
             "Disabled"
         );
+        assert!(parse_policy_status_xml(
+            "<PolicyStatus><IsPublic>true</IsPublic></PolicyStatus>"
+        ));
+        assert!(!parse_policy_status_xml(
+            "<PolicyStatus><IsPublic>false</IsPublic></PolicyStatus>"
+        ));
+        assert_eq!(
+            parse_encryption_xml(
+                "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>"
+            ),
+            "AES256"
+        );
 
-        let cors_xml = r#"<CORSConfiguration><CORSRule><AllowedOrigin>https://silo.bresilla.com</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedHeader>*</AllowedHeader><MaxAgeSeconds>3600</MaxAgeSeconds></CORSRule></CORSConfiguration>"#;
-        let cors = parse_cors_xml(cors_xml).unwrap();
-        assert_eq!(cors.len(), 1);
-        assert_eq!(cors[0].origins, vec!["https://silo.bresilla.com"]);
-        assert_eq!(cors[0].methods, vec!["GET", "PUT"]);
-        assert_eq!(cors[0].max_age_seconds, Some(3600));
+        let rules = vec![CorsRule {
+            origins: vec!["https://silo.bresilla.com".into()],
+            methods: vec!["GET".into(), "PUT".into()],
+            headers: vec!["*".into()],
+            expose_headers: vec!["ETag".into(), "x-amz-version-id".into()],
+            max_age_seconds: Some(3600),
+        }];
+        let xml = serialize_cors_xml(&rules).unwrap();
+        let parsed = parse_cors_xml(&xml).unwrap();
+        assert_eq!(parsed, rules);
+    }
+
+    #[test]
+    fn parses_multipart_uploads_parts_and_prometheus_metrics() {
+        let uploads_xml = r#"<ListMultipartUploadsResult>
+            <Upload>
+                <Key>backups/2026 &amp; final.tar</Key>
+                <UploadId>up-123</UploadId>
+                <Initiated>2026-12-01T10:00:00Z</Initiated>
+                <StorageClass>STANDARD</StorageClass>
+            </Upload>
+        </ListMultipartUploadsResult>"#;
+        let uploads = parse_multipart_uploads_xml(uploads_xml).unwrap();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].key, "backups/2026 & final.tar");
+        assert_eq!(uploads[0].upload_id, "up-123");
+
+        let parts_xml = r#"<ListPartsResult>
+            <Part>
+                <PartNumber>1</PartNumber>
+                <LastModified>2026-12-01T10:01:00Z</LastModified>
+                <ETag>"etag1"</ETag>
+                <Size>5242880</Size>
+            </Part>
+        </ListPartsResult>"#;
+        let parts = parse_multipart_parts_xml(parts_xml).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].part_number, 1);
+        assert_eq!(parts[0].size_bytes, 5_242_880);
+        assert_eq!(parts[0].etag.as_deref(), Some("etag1"));
+
+        let prom = "# HELP silo_s3_requests_total Total\n\
+            # TYPE silo_s3_requests_total counter\n\
+            silo_s3_requests_total 421\n\
+            silo_s3_authz_denied_total 3\n\
+            silo_tokens_issued_total 19\n";
+        let m = parse_prometheus_metrics(prom).unwrap();
+        assert_eq!(m.s3_requests_total, 421);
+        assert_eq!(m.s3_authz_denied_total, 3);
+        assert_eq!(m.tokens_issued_total, 19);
     }
 
     #[test]
@@ -3010,5 +4160,158 @@ mod tests {
             sanitize_disposition_filename("dir/evil\r\n\";name.txt"),
             "evilname.txt"
         );
+    }
+
+    #[test]
+    fn ssh_proxy_headers_include_user_and_groups() {
+        let id = Identity {
+            user: Some("bresilla".into()),
+            roles: BTreeSet::from(["silo_admin".into(), "admin".into()]),
+        };
+        let hdrs = ssh_proxy_headers(&id).unwrap();
+        assert_eq!(
+            hdrs[0],
+            ("X-Forwarded-Preferred-Username", "bresilla".into())
+        );
+        assert_eq!(hdrs[1].0, "X-Forwarded-Groups");
+        assert!(hdrs[1].1.contains("silo_admin"));
+    }
+
+    #[tokio::test]
+    async fn create_key_and_presign_send_strict_silo_payloads() {
+        use axum::routing::post as axum_post;
+        use serde_json::Value;
+        use std::sync::Mutex;
+
+        #[derive(Default, Clone)]
+        struct SeenSsh {
+            user: Option<String>,
+            groups: Option<String>,
+            has_auth: bool,
+        }
+
+        let seen_key_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let seen_sts_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let seen_ssh_hdrs: Arc<Mutex<SeenSsh>> = Arc::new(Mutex::new(SeenSsh::default()));
+
+        let kb = Arc::clone(&seen_key_body);
+        let sb = Arc::clone(&seen_sts_body);
+        let sh = Arc::clone(&seen_ssh_hdrs);
+
+        let app = Router::new()
+            .route(
+                "/api/v1/keys",
+                axum_post(move |Json(val): Json<Value>| {
+                    let kb = Arc::clone(&kb);
+                    async move {
+                        *kb.lock().unwrap() = Some(val);
+                        Json(serde_json::json!({
+                            "access_key_id": "SILO123",
+                            "secret_access_key": "sec123",
+                            "name": "backup"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/auth/s3-credentials",
+                axum_post(move |Json(val): Json<Value>| {
+                    let sb = Arc::clone(&sb);
+                    async move {
+                        *sb.lock().unwrap() = Some(val);
+                        Json(serde_json::json!({
+                            "access_key_id": "SILT123",
+                            "secret_access_key": "sec",
+                            "session_token": "tok",
+                            "expires_at": unix_now() + 3600
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/auth/ssh-keys",
+                get(move |headers: HeaderMap| {
+                    let sh = Arc::clone(&sh);
+                    async move {
+                        let user = headers
+                            .get("x-forwarded-preferred-username")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let groups = headers
+                            .get("x-forwarded-groups")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let has_auth = headers.contains_key(header::AUTHORIZATION);
+                        *sh.lock().unwrap() = SeenSsh {
+                            user,
+                            groups,
+                            has_auth,
+                        };
+                        Json(serde_json::json!({"ssh_keys": []}))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let plugin = SiloPlugin::new(SiloPluginConfig {
+            control_url: base.clone(),
+            s3_url: base,
+            public_s3_url: Some("https://silo.bresilla.com".into()),
+            region: "us-east-1".into(),
+            token_file: None,
+        });
+        let backend = plugin.backend(
+            reqwest::Client::new(),
+            BffCache::new(Duration::from_secs(5), 32),
+        );
+
+        backend
+            .create_key(&CreateAccessKeyReq {
+                name: "backup".into(),
+                ttl_seconds: Some(86400),
+                access: None,
+            })
+            .await
+            .unwrap();
+        let kbody = seen_key_body.lock().unwrap().clone().unwrap();
+        let obj = kbody.as_object().unwrap();
+        assert_eq!(obj.len(), 2);
+        assert_eq!(obj.get("name").and_then(|v| v.as_str()), Some("backup"));
+        assert_eq!(obj.get("ttl_seconds").and_then(|v| v.as_u64()), Some(86400));
+
+        let link = backend
+            .presign(&PresignReq {
+                bucket: "media".into(),
+                key: "dir/file.bin".into(),
+                method: "DELETE".into(),
+                ttl_seconds: 600,
+            })
+            .await
+            .unwrap();
+        assert_eq!(link.method, "DELETE");
+        let sbody = seen_sts_body.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            sbody["access"]["prefixes"]["media/dir/file.bin"]["delete"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            sbody["access"]["prefixes"]["media/dir/file.bin"]["read"],
+            serde_json::json!(false)
+        );
+
+        let id = Identity {
+            user: Some("alice".into()),
+            roles: BTreeSet::from(["silo_admin".into()]),
+        };
+        let _ = plugin.list_ssh_keys(id).unwrap().await.unwrap();
+        let seen = seen_ssh_hdrs.lock().unwrap().clone();
+        assert_eq!(seen.user.as_deref(), Some("alice"));
+        assert_eq!(seen.groups.as_deref(), Some("silo_admin"));
+        assert!(!seen.has_auth);
     }
 }

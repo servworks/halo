@@ -8,7 +8,7 @@ use crate::web::{
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, PageBand, StatusDot},
+    kit::{Badge, ConfirmButton, LiveStatusPill, PageBand, StatusDot},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -54,6 +54,7 @@ pub fn QueuesPage(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     mut local_tab_override: Signal<Option<String>>,
+    mut live_enabled: Signal<bool>,
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
@@ -106,6 +107,7 @@ pub fn QueuesPage(
     }
 
     let c_refresh = transport.clone();
+    let c_live_refresh = transport.clone();
     let c_stop_all = transport.clone();
     let runs_count = active_entries.len();
     let jobs_count = active_jobs.len();
@@ -116,6 +118,21 @@ pub fn QueuesPage(
             title: "Queues".to_owned(),
             icon: "builds".to_owned(),
             summary: rsx! {
+                LiveStatusPill {
+                    label: if live_enabled() { "Live".to_owned() } else { "Paused".to_owned() },
+                    active: live_enabled(),
+                    tone: if runs_count > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                    on_toggle: move |_| live_enabled.set(!live_enabled()),
+                    on_refresh: move |_| {
+                        let client = c_live_refresh.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            st.load_queues(&client).await;
+                            st.refresh(&client).await;
+                            store.set(st);
+                        });
+                    },
+                }
                 Badge {
                     label: plural(runs_count, "active build", "active builds"),
                     tone: if runs_count > 0 { StatusTone::Warn } else { StatusTone::None },

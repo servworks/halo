@@ -1,13 +1,15 @@
-//! Builders view: Systems assignment table FIRST + Machines grid with Edit/Add drawers.
+//! Builders view: Systems assignment table + Machines grid with TOFU hostkey, live telemetry, policy & probes.
 
 use crate::protocol::{
-    BuilderInput, BuilderSummary, CheckResultEntry, DEFAULT_SYSTEMS, SetSystemReq,
+    BuilderInput, BuilderInspectResult, BuilderPolicy, BuilderSummary, CheckResultEntry,
+    DEFAULT_SYSTEMS, HostkeyCandidateResult, SetSystemReq,
 };
 use crate::state::{CastStore, LoadState};
 use crate::web::plural;
 use dioxus::prelude::*;
+use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, StatusDot},
+    kit::{Badge, ConfirmButton, Icon, PageBand, StatusDot, UsageBar},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -42,6 +44,135 @@ fn CheckBadge(entry: Option<CheckResultEntry>) -> Element {
 }
 
 #[component]
+fn TelemetryCard(inspect: BuilderInspectResult) -> Element {
+    let mem_ratio = match (
+        inspect.inventory.memory_total_bytes,
+        inspect.inventory.memory_available_bytes,
+    ) {
+        (Some(tot), Some(avail)) if tot > 0 => {
+            Some((tot.saturating_sub(avail)) as f64 / tot as f64)
+        }
+        _ => None,
+    };
+    let store_used = inspect.inventory.store_used_bytes.or_else(|| {
+        match (
+            inspect.inventory.store_total_bytes,
+            inspect.inventory.store_free_bytes,
+        ) {
+            (Some(tot), Some(free)) => Some(tot.saturating_sub(free)),
+            _ => None,
+        }
+    });
+    let store_ratio = match (inspect.inventory.store_total_bytes, store_used) {
+        (Some(tot), Some(used)) if tot > 0 => Some(used as f64 / tot as f64),
+        _ => None,
+    };
+
+    let slots_text = [
+        inspect.profile.cores.map(|c| format!("{c} cores")),
+        inspect.profile.max_jobs.map(|j| format!("max-jobs {j}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+
+    rsx! {
+        div { class: "telemetry-box",
+            div { class: "telemetry-head",
+                strong { "Live telemetry" }
+                if let Some(nv) = &inspect.profile.nix_version {
+                    Badge { label: format!("nix {nv}"), tone: StatusTone::None }
+                }
+                if let Some(ps) = &inspect.package_system {
+                    Badge { label: ps.clone(), tone: StatusTone::None }
+                }
+            }
+            dl {
+                if !slots_text.is_empty() {
+                    dt { "nix slots" }
+                    dd { "{slots_text}" }
+                }
+                if inspect.inventory.processors_total.is_some() || inspect.inventory.processors_online.is_some() {
+                    dt { "processors" }
+                    dd {
+                        match (inspect.inventory.processors_online, inspect.inventory.processors_total) {
+                            (Some(on), Some(tot)) => format!("{on} / {tot} online"),
+                            (None, Some(tot)) => format!("{tot} total"),
+                            (Some(on), None) => format!("{on} online"),
+                            _ => "—".to_owned(),
+                        }
+                    }
+                }
+                if let Some(tot) = inspect.inventory.memory_total_bytes {
+                    dt { "memory" }
+                    dd {
+                        if let Some(r) = mem_ratio {
+                            UsageBar { ratio: r }
+                            " "
+                        }
+                        span { class: "mute",
+                            if let Some(avail) = inspect.inventory.memory_available_bytes {
+                                "{format_bytes(tot.saturating_sub(avail))} / {format_bytes(tot)}"
+                            } else {
+                                "{format_bytes(tot)}"
+                            }
+                        }
+                    }
+                }
+                if let Some(tot) = inspect.inventory.store_total_bytes {
+                    dt { "nix store" }
+                    dd {
+                        if let Some(r) = store_ratio {
+                            UsageBar { ratio: r }
+                            " "
+                        }
+                        span { class: "mute",
+                            if let Some(used) = store_used {
+                                "{format_bytes(used)} / {format_bytes(tot)}"
+                            } else {
+                                "{format_bytes(tot)}"
+                            }
+                        }
+                    }
+                }
+            }
+            if !inspect.caches.is_empty() {
+                div { class: "telemetry-caches",
+                    for c in &inspect.caches {
+                        {
+                            let ratio = if c.limit_bytes > 0 {
+                                Some(c.bytes as f64 / c.limit_bytes as f64)
+                            } else {
+                                None
+                            };
+                            rsx! {
+                                div { class: "telemetry-cache-row",
+                                    code { "{c.name}" }
+                                    if let Some(r) = ratio {
+                                        UsageBar { ratio: r }
+                                    }
+                                    span { class: "mute",
+                                        "{format_bytes(c.bytes)}"
+                                        if c.limit_bytes > 0 {
+                                            " / {format_bytes(c.limit_bytes)}"
+                                        }
+                                        " · {c.entries} entries"
+                                        if c.evicted_entries > 0 {
+                                            " · {c.evicted_entries} evicted ({format_bytes(c.evicted_bytes)})"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn SystemRow(
     mut store: Signal<CastStore>,
     system: String,
@@ -65,6 +196,11 @@ fn SystemRow(
         ver_status.as_str(),
         "failed" | "cancelled" | "needs verification"
     );
+    let probe_active = !assigned.is_empty()
+        && matches!(
+            ver_status.as_str(),
+            "queued" | "running" | "building" | "probing"
+        );
 
     let sys_set = system.clone();
     let c_set = transport.clone();
@@ -92,6 +228,9 @@ fn SystemRow(
     let c_ver = transport.clone();
     let sys_test = system.clone();
     let c_test = transport.clone();
+    let sys_cancel = system.clone();
+    let b_cancel = assigned.clone();
+    let c_cancel = transport.clone();
 
     rsx! {
         tr {
@@ -141,6 +280,29 @@ fn SystemRow(
                         "Verify"
                     }
                 }
+                if probe_active {
+                    " "
+                    button {
+                        r#type: "button",
+                        class: "danger small",
+                        onclick: move |_| {
+                            let client = c_cancel.clone();
+                            let bname = b_cancel.clone();
+                            let sys = sys_cancel.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                match st.cancel_probe(&client, &bname, &sys).await {
+                                    Ok(res) => {
+                                        store.set(st);
+                                        on_flash.call(Flash::success(res.message));
+                                    }
+                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                }
+                            });
+                        },
+                        "Cancel probe"
+                    }
+                }
             }
             td { CheckBadge { entry: check_entry } }
             td { class: "num",
@@ -174,6 +336,9 @@ fn MachineTile(
     machine: BuilderSummary,
     assigned_systems: Vec<String>,
     check_entry: Option<CheckResultEntry>,
+    hostkey_candidate: Option<HostkeyCandidateResult>,
+    inspect_result: Option<BuilderInspectResult>,
+    policy_cached: Option<BuilderPolicy>,
     transport: BrowserTransport,
     on_flash: EventHandler<Flash>,
 ) -> Element {
@@ -183,6 +348,23 @@ fn MachineTile(
     let mut speed = use_signal(|| machine.speed.to_string());
     let mut features = use_signal(|| machine.features.join(","));
     let mut enabled = use_signal(|| machine.enabled);
+    let mut inspecting = use_signal(|| false);
+
+    // Policy drawer fields
+    let mut policy_loaded = use_signal(|| policy_cached.is_some());
+    let mut pol_trusted = use_signal(|| policy_cached.as_ref().is_some_and(|p| p.trusted));
+    let mut pol_labels = use_signal(|| {
+        policy_cached
+            .as_ref()
+            .map(|p| p.labels.join(", "))
+            .unwrap_or_default()
+    });
+    let mut pol_slots = use_signal(|| {
+        policy_cached
+            .as_ref()
+            .map(|p| p.slots.to_string())
+            .unwrap_or_else(|| "1".to_owned())
+    });
 
     let tile_tone = if !machine.enabled {
         StatusTone::None
@@ -208,13 +390,24 @@ fn MachineTile(
     let bn_key = machine.name.clone();
     let bn_rm = machine.name.clone();
     let bn_save = machine.name.clone();
+    let bn_inspect = machine.name.clone();
+    let bn_jprobe = machine.name.clone();
+    let bn_pol_load = machine.name.clone();
+    let bn_pol_save = machine.name.clone();
+    let bn_dismiss = machine.name.clone();
     let host_key_keep = machine.host_key.clone();
     let systems_keep = machine.systems.clone();
+    let machine_for_trust = machine.clone();
 
     let c_check = transport.clone();
     let c_key = transport.clone();
     let c_rm = transport.clone();
     let c_save = transport.clone();
+    let c_trust = transport.clone();
+    let c_inspect = transport.clone();
+    let c_jprobe = transport.clone();
+    let c_pol_load = transport.clone();
+    let c_pol_save = transport.clone();
 
     let on_save = move |e: Event<FormData>| {
         e.prevent_default();
@@ -238,7 +431,35 @@ fn MachineTile(
         };
         spawn(async move {
             let mut st = store.read().clone();
-            match st.save_builder(&client, req).await {
+            match st.update_builder(&client, req).await {
+                Ok(res) => {
+                    store.set(st);
+                    on_flash.call(Flash::success(res.message));
+                }
+                Err(err) => on_flash.call(Flash::error(err.message)),
+            }
+        });
+    };
+
+    let on_save_policy = move |e: Event<FormData>| {
+        e.prevent_default();
+        let client = c_pol_save.clone();
+        let name = bn_pol_save.clone();
+        let labels: Vec<String> = pol_labels()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let slots = pol_slots().trim().parse::<u32>().unwrap_or(0);
+        let policy = BuilderPolicy {
+            trusted: pol_trusted(),
+            labels,
+            slots,
+        };
+        spawn(async move {
+            let mut st = store.read().clone();
+            match st.save_builder_policy(&client, &name, policy).await {
                 Ok(res) => {
                     store.set(st);
                     on_flash.call(Flash::success(res.message));
@@ -294,6 +515,66 @@ fn MachineTile(
                 dt { "check" }
                 dd { CheckBadge { entry: check_entry } }
             }
+            if let Some(cand) = hostkey_candidate {
+                if !cand.candidate.is_empty() {
+                    {
+                        let key_to_trust = cand.candidate.clone();
+                        let m_trust = machine_for_trust.clone();
+                        let client_t = c_trust.clone();
+                        let dismiss_name = bn_dismiss.clone();
+                        rsx! {
+                            div { class: "tofu-box",
+                                div { class: "tofu-head",
+                                    Badge { label: "TOFU candidate (not saved)", tone: StatusTone::Warn }
+                                }
+                                code { class: "tofu-key", "{cand.candidate}" }
+                                div { class: "actions",
+                                    button {
+                                        r#type: "button",
+                                        class: "small",
+                                        onclick: move |_| {
+                                            let client = client_t.clone();
+                                            let req = BuilderInput {
+                                                name: m_trust.name.clone(),
+                                                address: m_trust.address.clone(),
+                                                user: m_trust.user.clone(),
+                                                jobs: m_trust.jobs,
+                                                speed: m_trust.speed,
+                                                features: m_trust.features.clone(),
+                                                systems: m_trust.systems.clone(),
+                                                host_key: key_to_trust.clone(),
+                                                enabled: m_trust.enabled,
+                                            };
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.update_builder(&client, req).await {
+                                                    Ok(_) => {
+                                                        store.set(st);
+                                                        on_flash.call(Flash::success("host key trusted and saved"));
+                                                    }
+                                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                                }
+                                            });
+                                        },
+                                        "Trust & save"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "ghost small",
+                                        onclick: move |_| {
+                                            store.write().hostkey_candidates.remove(&dismiss_name);
+                                        },
+                                        "Dismiss"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(insp) = inspect_result {
+                TelemetryCard { inspect: insp }
+            }
             div { class: "foot",
                 button {
                     r#type: "button",
@@ -321,12 +602,35 @@ fn MachineTile(
                 button {
                     r#type: "button",
                     class: "ghost small",
+                    disabled: inspecting(),
                     onclick: move |_| {
-                        let client = c_key.clone();
-                        let name = bn_key.clone();
+                        let client = c_inspect.clone();
+                        let name = bn_inspect.clone();
+                        inspecting.set(true);
                         spawn(async move {
                             let mut st = store.read().clone();
-                            match st.refresh_hostkey(&client, &name).await {
+                            let res = st.inspect_builder(&client, &name).await;
+                            inspecting.set(false);
+                            match res {
+                                Ok(_) => {
+                                    store.set(st);
+                                    on_flash.call(Flash::info(format!("inspected {name}")));
+                                }
+                                Err(err) => on_flash.call(Flash::error(err.message)),
+                            }
+                        });
+                    },
+                    if inspecting() { "Inspecting…" } else { "Inspect" }
+                }
+                button {
+                    r#type: "button",
+                    class: "ghost small",
+                    onclick: move |_| {
+                        let client = c_jprobe.clone();
+                        let name = bn_jprobe.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            match st.job_probe_builder(&client, &name).await {
                                 Ok(res) => {
                                     store.set(st);
                                     on_flash.call(Flash::success(res.message));
@@ -335,7 +639,76 @@ fn MachineTile(
                             }
                         });
                     },
+                    "Probe CI jobs"
+                }
+                button {
+                    r#type: "button",
+                    class: "ghost small",
+                    onclick: move |_| {
+                        let client = c_key.clone();
+                        let name = bn_key.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            match st.refresh_hostkey(&client, &name).await {
+                                Ok(res) => {
+                                    store.set(st);
+                                    if res.saved {
+                                        on_flash.call(Flash::success(res.message));
+                                    } else {
+                                        on_flash.call(Flash::warn(res.message));
+                                    }
+                                }
+                                Err(err) => on_flash.call(Flash::error(err.message)),
+                            }
+                        });
+                    },
                     "Fetch host key"
+                }
+                details {
+                    class: "reveal ghost",
+                    ontoggle: move |_| {
+                        if !policy_loaded() {
+                            policy_loaded.set(true);
+                            let client = c_pol_load.clone();
+                            let name = bn_pol_load.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                if let Ok(pol) = st.load_builder_policy(&client, &name).await {
+                                    pol_trusted.set(pol.trusted);
+                                    pol_labels.set(pol.labels.join(", "));
+                                    pol_slots.set(pol.slots.to_string());
+                                    store.set(st);
+                                }
+                            });
+                        }
+                    },
+                    summary { "Policy" }
+                    div { class: "panel",
+                        form { class: "fields", onsubmit: on_save_policy,
+                            label { "trusted" }
+                            label { class: "check",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: pol_trusted(),
+                                    onchange: move |e| pol_trusted.set(e.checked()),
+                                }
+                                " allow secrets & trusted CI jobs"
+                            }
+                            label { "labels" }
+                            input {
+                                placeholder: "linux, fast, gpu",
+                                value: "{pol_labels}",
+                                oninput: move |e| pol_labels.set(e.value()),
+                            }
+                            label { "CI slots" }
+                            input {
+                                value: "{pol_slots}",
+                                oninput: move |e| pol_slots.set(e.value()),
+                            }
+                            span {}
+                            button { r#type: "submit", class: "small", "Save policy" }
+                        }
+                    }
                 }
                 ConfirmButton {
                     label: "Remove".to_owned(),
@@ -404,6 +777,7 @@ pub fn BuildersPage(
     mut store: Signal<CastStore>,
     transport: BrowserTransport,
     is_admin: bool,
+    #[props(default = false)] auto_open_add: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut new_system = use_signal(String::new);
@@ -658,7 +1032,7 @@ pub fn BuildersPage(
             h3 { "Machines" }
             div {
                 p { class: "mute",
-                    "Hive connects with the configured SSH user and a pinned host key. Any IP address Hive reaches works (LAN or NetBird). Set a machine up with "
+                    "Cast connects with the configured SSH user and a pinned host key. Any IP address Cast reaches works (LAN or NetBird). Set a machine up with "
                     code { "ci-builder setup" }
                     ", or "
                     code { "bresilla.nix.ciBuilder" }
@@ -680,6 +1054,18 @@ pub fn BuildersPage(
                                         .check_results
                                         .get(&format!("machine:{mname}"))
                                         .cloned();
+                                    let hostkey_candidate = current
+                                        .hostkey_candidates
+                                        .get(mname)
+                                        .cloned();
+                                    let inspect_result = current
+                                        .builder_inspects
+                                        .get(mname)
+                                        .cloned();
+                                    let policy_cached = current
+                                        .builder_policies
+                                        .get(mname)
+                                        .cloned();
                                     rsx! {
                                         MachineTile {
                                             key: "{mname}",
@@ -687,6 +1073,9 @@ pub fn BuildersPage(
                                             machine: (*m).clone(),
                                             assigned_systems,
                                             check_entry,
+                                            hostkey_candidate,
+                                            inspect_result,
+                                            policy_cached,
                                             transport: transport.clone(),
                                             on_flash,
                                         }
@@ -696,7 +1085,7 @@ pub fn BuildersPage(
                         }
                     }
                 }
-                details { class: "reveal",
+                details { class: "reveal", open: auto_open_add,
                     summary {
                         Icon { name: "plus".to_owned(), size: 15 }
                         "Add machine"

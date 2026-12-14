@@ -5,6 +5,8 @@ pub mod state;
 
 #[cfg(feature = "bff")]
 pub mod bff;
+#[cfg(feature = "bff")]
+mod bff_ext;
 
 #[cfg(feature = "web")]
 pub mod web;
@@ -31,18 +33,33 @@ pub fn manifest() -> PluginManifest {
         })
         .collect();
     let commands = [
-        ("caches", "Caches"),
-        ("pins", "Pins"),
-        ("tokens", "Tokens"),
-        ("artifacts", "Admin & Maintenance"),
-        ("ssh", "SSH Keys"),
+        (
+            "caches",
+            "Caches",
+            "database",
+            "Binary caches & global path search",
+        ),
+        ("pins", "Pins", "pin", "Pinned closures across caches"),
+        ("tokens", "Tokens", "key", "Auth tokens & JTI revocations"),
+        (
+            "artifacts",
+            "Admin & Maintenance",
+            "activity",
+            "Storage analytics, GC & health",
+        ),
+        (
+            "ssh",
+            "SSH Keys",
+            "shield",
+            "Authorized SSH keys for bank CLI",
+        ),
     ]
     .iter()
-    .map(|(id, label)| PluginCommand {
+    .map(|(id, label, icon, desc)| PluginCommand {
         id: format!("tab:{id}"),
         label: (*label).to_owned(),
-        description: "bank section".to_owned(),
-        icon: "database".to_owned(),
+        description: (*desc).to_owned(),
+        icon: (*icon).to_owned(),
         target: format!("tab:{id}"),
     })
     .collect();

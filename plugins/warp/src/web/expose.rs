@@ -4,16 +4,16 @@ use super::{IssuedBanner, WarpRoute, split_csv, transfer_tone};
 use crate::protocol::{
     AddSshPolicyReq, AddTunnelRuleReq, CreateServeReq, CreateTunnelReq, KillSshReq,
     MintedWarpToken, StopServeReq, StopTunnelReq, TransferActionReq, WarpSnapshot, fmt_when,
-    short_id,
+    format_cast_time, parse_asciicast_v2, short_id,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, Icon, PageBand},
+    kit::{Badge, BandTab, ConfirmButton, CopyButton, Icon, PageBand, UsageBar},
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{Flash, StatusTone, routes::encode_segment};
 use std::collections::BTreeMap;
 
 #[component]
@@ -63,13 +63,21 @@ pub fn ExposeView(
     let mut tun_sub = use_signal(String::new);
     let mut tun_edge = use_signal(String::new);
     let mut tun_auth = use_signal(String::new);
+    let mut tun_ttl = use_signal(String::new);
 
     // Add proxy rule form
     let mut rule_tun = use_signal(move || default_tun.clone());
     let mut rule_kind = use_signal(|| "path".to_owned());
     let mut rule_match = use_signal(String::new);
     let mut rule_port = use_signal(|| "8081".to_owned());
+    let mut rule_target_ep = use_signal(String::new);
     let mut rule_strip = use_signal(|| false);
+
+    // Expandable drawers and transcript viewer
+    let mut expanded_tunnel = use_signal(|| Option::<String>::None);
+    let mut expanded_serve = use_signal(|| Option::<String>::None);
+    let mut cast_search = use_signal(String::new);
+    let mut cast_raw = use_signal(|| false);
 
     // Create serve form
     let default_dev2 = enrolled_devs
@@ -92,6 +100,9 @@ pub fn ExposeView(
     let mut ssh_users = use_signal(|| "root,bresilla".to_owned());
     let mut ssh_action = use_signal(|| "allow".to_owned());
     let mut ssh_record = use_signal(|| true);
+    let mut ssh_check_secs = use_signal(String::new);
+    let mut ssh_recorder = use_signal(String::new);
+    let mut ssh_enforce_rec = use_signal(|| false);
 
     // Per-device send consent draft map
     let mut consent_drafts = use_signal(BTreeMap::<String, String>::new);
@@ -191,6 +202,7 @@ pub fn ExposeView(
                                     let ep = if tun_ep().is_empty() { fb_ep.clone() } else { tun_ep() };
                                     let edge_val = tun_edge().trim().to_owned();
                                     let auth_val = tun_auth().trim().to_owned();
+                                    let ttl_val = tun_ttl().trim().to_owned();
                                     let req = CreateTunnelReq {
                                         endpoint_id: ep,
                                         local_port: tun_port().parse().unwrap_or(8080),
@@ -198,6 +210,7 @@ pub fn ExposeView(
                                         subdomain: tun_sub(),
                                         edge_id: if edge_val.is_empty() { None } else { Some(edge_val) },
                                         basic_auth_user: if auth_val.is_empty() { None } else { Some(auth_val) },
+                                        ttl: if ttl_val.is_empty() { None } else { Some(ttl_val) },
                                     };
                                     spawn(async move {
                                         let mut st = store.read().clone();
@@ -237,6 +250,13 @@ pub fn ExposeView(
                                 }
                                 label { "basic auth user" }
                                 input { placeholder: "optional (e.g. dev)", value: "{tun_auth}", oninput: move |e| tun_auth.set(e.value()) }
+                                label { "TTL" }
+                                select { value: "{tun_ttl}", onchange: move |e| tun_ttl.set(e.value()),
+                                    option { value: "", "No expiry" }
+                                    option { value: "1h", "1 hour" }
+                                    option { value: "24h", "24 hours" }
+                                    option { value: "7d", "7 days" }
+                                }
                             }
                             div { class: "actions", button { r#type: "submit", "Open public tunnel" } }
                         }
@@ -259,11 +279,13 @@ pub fn ExposeView(
                                         ev.prevent_default();
                                         let client = c.clone();
                                         let tid = if rule_tun().is_empty() { fb_tun.clone() } else { rule_tun() };
+                                        let target_ep_val = rule_target_ep().trim().to_owned();
                                         let req = AddTunnelRuleReq {
                                             tunnel_id: tid,
                                             kind: rule_kind(),
                                             match_pattern: rule_match(),
                                             target_port: rule_port().parse().unwrap_or(8081),
+                                            target_endpoint_id: if target_ep_val.is_empty() { None } else { Some(target_ep_val) },
                                             strip_prefix: rule_strip(),
                                         };
                                         spawn(async move {
@@ -295,6 +317,13 @@ pub fn ExposeView(
                                     input { required: true, placeholder: "/api/* or :8443", value: "{rule_match}", oninput: move |e| rule_match.set(e.value()) }
                                     label { "target port" }
                                     input { r#type: "number", min: "1", max: "65535", required: true, value: "{rule_port}", oninput: move |e| rule_port.set(e.value()) }
+                                    label { "target device" }
+                                    select { value: "{rule_target_ep}", onchange: move |e| rule_target_ep.set(e.value()),
+                                        option { value: "", "Tunnel's own device" }
+                                        for d in &dev_choices {
+                                            option { value: "{d.endpoint_id}", "{d.name}" }
+                                        }
+                                    }
                                 }
                                 div { class: "options",
                                     label { class: "choice",
@@ -317,14 +346,24 @@ pub fn ExposeView(
                         div { class: "empty", "No public tunnels configured." }
                     } else {
                         table {
-                            thead { tr { th { "public url" } th { "target" } th { "protocol" } th { "status" } th { "edge" } th { "" } } }
+                            thead { tr { th { "public url" } th { "target" } th { "protocol" } th { "status" } th { "expires" } th { "edge" } th { "" } } }
                             tbody {
                                 for t in &snap.tunnels {
                                     {
                                         let dev = snap.devices.iter().find(|d| d.endpoint_id == t.endpoint_id);
                                         let edge = t.edge_id.as_deref().and_then(|eid| snap.edges.iter().find(|ed| ed.id == eid));
                                         let tid = t.id.clone();
+                                        let tid_exp = t.id.clone();
+                                        let tep = t.endpoint_id.clone();
                                         let c = transport.clone();
+                                        let logs: Vec<_> = snap
+                                            .tunnel_request_logs
+                                            .iter()
+                                            .filter(|l| l.tunnel_id == t.id)
+                                            .take(25)
+                                            .cloned()
+                                            .collect();
+                                        let is_open = expanded_tunnel().as_deref() == Some(t.id.as_str());
                                         let tone = match t.status.as_str() {
                                             "active" => StatusTone::Ok,
                                             "error" => StatusTone::Fail,
@@ -337,6 +376,9 @@ pub fn ExposeView(
                                                     a { class: "peer-link", href: "https://{t.public_hostname}", target: "_blank", rel: "noreferrer", "{t.public_hostname}" }
                                                     if let Some(u) = &t.basic_auth_user {
                                                         span { class: "sub", "basic auth: " code { "{u}" } }
+                                                    }
+                                                    if let Some(err) = &t.error_message {
+                                                        span { class: "sub", Badge { label: err.clone(), tone: StatusTone::Fail } }
                                                     }
                                                 }
                                                 td {
@@ -357,6 +399,7 @@ pub fn ExposeView(
                                                 }
                                                 td { Badge { label: t.protocol.clone(), tone: StatusTone::None } }
                                                 td { Badge { label: t.status.clone(), tone } }
+                                                td { class: "mute", "{fmt_when(t.expires_at.as_deref())}" }
                                                 td {
                                                     if let Some(ed) = edge {
                                                         "{ed.name}"
@@ -365,19 +408,72 @@ pub fn ExposeView(
                                                     }
                                                 }
                                                 td { class: "num",
-                                                    ConfirmButton {
-                                                        label: "Stop".to_owned(),
-                                                        on_confirm: move |_| {
-                                                            let client = c.clone();
-                                                            let req = StopTunnelReq { tunnel_id: tid.clone() };
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                match st.stop_tunnel(&client, req).await {
-                                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    div { class: "inline-actions",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                if is_open {
+                                                                    expanded_tunnel.set(None);
+                                                                } else {
+                                                                    expanded_tunnel.set(Some(tid_exp.clone()));
                                                                 }
-                                                                store.set(st);
-                                                            });
+                                                            },
+                                                            if is_open { "Hide traffic" } else { "Traffic ({logs.len()})" }
+                                                        }
+                                                        ConfirmButton {
+                                                            label: "Stop".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c.clone();
+                                                                let req = StopTunnelReq {
+                                                                    tunnel_id: tid.clone(),
+                                                                    endpoint_id: Some(tep.clone()),
+                                                                };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.stop_tunnel(&client, req).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if is_open {
+                                                tr { class: "drawer-row",
+                                                    td { colspan: "7",
+                                                        if logs.is_empty() {
+                                                            span { class: "mute", "No HTTP traffic logs recorded for this tunnel yet." }
+                                                        } else {
+                                                            table {
+                                                                thead { tr { th { "method" } th { "path" } th { "status" } th { class: "num", "latency" } th { "source ip" } th { "when" } } }
+                                                                tbody {
+                                                                    for l in &logs {
+                                                                        {
+                                                                            let st_tone = if l.status_code < 400 {
+                                                                                StatusTone::Ok
+                                                                            } else if l.status_code < 500 {
+                                                                                StatusTone::Warn
+                                                                            } else {
+                                                                                StatusTone::Fail
+                                                                            };
+                                                                            rsx! {
+                                                                                tr {
+                                                                                    td { code { "{l.method}" } }
+                                                                                    td { code { "{l.path}" } }
+                                                                                    td { Badge { label: l.status_code.to_string(), tone: st_tone } }
+                                                                                    td { class: "num", "{l.latency_ms} ms" }
+                                                                                    td { code { "{l.source_ip.as_deref().unwrap_or(\"—\")}" } }
+                                                                                    td { class: "mute", "{fmt_when(Some(&l.created_at))}" }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -408,12 +504,27 @@ pub fn ExposeView(
                                         let tname = tun
                                             .map(|t| t.public_hostname.clone())
                                             .unwrap_or_else(|| short_id(&r.tunnel_id, 12));
+                                        let tgt_dev = r.target_endpoint_id.as_deref().map(|ep| {
+                                            snap.devices
+                                                .iter()
+                                                .find(|d| d.endpoint_id == ep)
+                                                .map(|d| d.name.clone())
+                                                .unwrap_or_else(|| short_id(ep, 10))
+                                        });
                                         rsx! {
                                             tr {
                                                 td { class: "num", "{r.priority}" }
                                                 td { code { "{tname}" } }
                                                 td { Badge { label: r.kind.clone(), tone: StatusTone::None } }
-                                                td { code { "{r.match_pattern}" } " → " code { ":{r.target_port}" } }
+                                                td {
+                                                    code { "{r.match_pattern}" }
+                                                    " → "
+                                                    if let Some(dn) = tgt_dev {
+                                                        code { "{dn}:{r.target_port}" }
+                                                    } else {
+                                                        code { ":{r.target_port}" }
+                                                    }
+                                                }
                                                 td {
                                                     if r.strip_prefix {
                                                         Badge { label: "strip prefix", tone: StatusTone::Warn }
@@ -532,10 +643,25 @@ pub fn ExposeView(
                                         let dev = snap.devices.iter().find(|d| d.endpoint_id == s.endpoint_id);
                                         let dev_link = dev.map(|d| (d.endpoint_id.clone(), d.name.clone()));
                                         let sid = s.id.clone();
+                                        let sid_exp = s.id.clone();
+                                        let sep = s.endpoint_id.clone();
                                         let c = transport.clone();
+                                        let sess_list: Vec<_> = snap
+                                            .serve_sessions
+                                            .iter()
+                                            .filter(|ss| ss.serve_id == s.id)
+                                            .cloned()
+                                            .collect();
+                                        let is_open = expanded_serve().as_deref() == Some(s.id.as_str());
+                                        let sess_count = s.active_sessions.max(sess_list.len() as u32);
                                         rsx! {
                                             tr {
-                                                td { code { "{s.internal_hostname}" } }
+                                                td {
+                                                    code { "{s.internal_hostname}" }
+                                                    if let Some(err) = &s.error_message {
+                                                        span { class: "sub", Badge { label: err.clone(), tone: StatusTone::Fail } }
+                                                    }
+                                                }
                                                 td {
                                                     if let Some((ep, dname)) = dev_link {
                                                         a {
@@ -561,22 +687,70 @@ pub fn ExposeView(
                                                         }
                                                     }
                                                 }
-                                                td { class: "num", "{s.active_sessions}" }
+                                                td { class: "num", "{sess_count}" }
                                                 td { Badge { label: s.status.clone(), tone: if s.status == "active" { StatusTone::Ok } else { StatusTone::None } } }
                                                 td { class: "num",
-                                                    ConfirmButton {
-                                                        label: "Stop".to_owned(),
-                                                        on_confirm: move |_| {
-                                                            let client = c.clone();
-                                                            let req = StopServeReq { serve_id: sid.clone() };
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                match st.stop_serve(&client, req).await {
-                                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    div { class: "inline-actions",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                if is_open {
+                                                                    expanded_serve.set(None);
+                                                                } else {
+                                                                    expanded_serve.set(Some(sid_exp.clone()));
                                                                 }
-                                                                store.set(st);
-                                                            });
+                                                            },
+                                                            if is_open { "Hide peers" } else { "Peers ({sess_list.len()})" }
+                                                        }
+                                                        ConfirmButton {
+                                                            label: "Stop".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c.clone();
+                                                                let req = StopServeReq {
+                                                                    serve_id: sid.clone(),
+                                                                    endpoint_id: Some(sep.clone()),
+                                                                };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.stop_serve(&client, req).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if is_open {
+                                                tr { class: "drawer-row",
+                                                    td { colspan: "7",
+                                                        if sess_list.is_empty() {
+                                                            span { class: "mute", "No active peer sessions recorded for this serve." }
+                                                        } else {
+                                                            table {
+                                                                thead { tr { th { "peer" } th { "connected" } th { "bytes in / out" } th { "last seen" } } }
+                                                                tbody {
+                                                                    for ss in &sess_list {
+                                                                        {
+                                                                            let peer_lbl = ss
+                                                                                .peer_hostname
+                                                                                .clone()
+                                                                                .unwrap_or_else(|| short_id(&ss.peer_endpoint_id, 12));
+                                                                            rsx! {
+                                                                                tr {
+                                                                                    td { code { "{peer_lbl}" } }
+                                                                                    td { class: "mute", "{fmt_when(Some(&ss.connected_at))}" }
+                                                                                    td { code { "{format_bytes(ss.bytes_in)} / {format_bytes(ss.bytes_out)}" } }
+                                                                                    td { class: "mute", "{fmt_when(Some(&ss.last_seen_at))}" }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -608,6 +782,7 @@ pub fn ExposeView(
                                     ev.prevent_default();
                                     let client = c.clone();
                                     let org_val = if ssh_org().is_empty() { fb_org.clone() } else { ssh_org() };
+                                    let rec_val = ssh_recorder().trim().to_owned();
                                     let req = AddSshPolicyReq {
                                         org: org_val,
                                         name: ssh_name(),
@@ -616,6 +791,9 @@ pub fn ExposeView(
                                         allowed_users: split_csv(&ssh_users()),
                                         record_session: ssh_record(),
                                         action: ssh_action(),
+                                        recorder: if rec_val.is_empty() { None } else { Some(rec_val) },
+                                        enforce_recorder: ssh_enforce_rec(),
+                                        check_period_secs: ssh_check_secs().trim().parse().ok(),
                                     };
                                     spawn(async move {
                                         let mut st = store.read().clone();
@@ -650,12 +828,21 @@ pub fn ExposeView(
                                     option { value: "allow", "allow" }
                                     option { value: "deny", "deny" }
                                 }
+                                label { "check period (s)" }
+                                input { r#type: "number", min: "60", placeholder: "optional (e.g. 3600)", value: "{ssh_check_secs}", oninput: move |e| ssh_check_secs.set(e.value()) }
+                                label { "recorder endpoint" }
+                                input { placeholder: "optional recorder ID", value: "{ssh_recorder}", oninput: move |e| ssh_recorder.set(e.value()) }
                             }
                             div { class: "options",
                                 label { class: "choice",
                                     input { r#type: "checkbox", checked: ssh_record(), onchange: move |e| ssh_record.set(e.checked()) }
                                     b { "Record SSH session" }
                                     span { "capture asciinema/audit transcript for sessions matching this policy" }
+                                }
+                                label { class: "choice",
+                                    input { r#type: "checkbox", checked: ssh_enforce_rec(), onchange: move |e| ssh_enforce_rec.set(e.checked()) }
+                                    b { "Enforce recorder (fail-closed)" }
+                                    span { "deny SSH session if recorder is unreachable" }
                                 }
                             }
                             div { class: "actions", button { r#type: "submit", "Add SSH policy" } }
@@ -678,7 +865,9 @@ pub fn ExposeView(
                                         let src = snap.devices.iter().find(|d| d.endpoint_id == s.source_endpoint_id).map(|d| d.name.clone()).unwrap_or_else(|| short_id(&s.source_endpoint_id, 12));
                                         let dst = snap.devices.iter().find(|d| d.endpoint_id == s.target_endpoint_id).map(|d| d.name.clone()).unwrap_or_else(|| short_id(&s.target_endpoint_id, 12));
                                         let sid_kill = s.id.clone();
+                                        let sep_kill = s.target_endpoint_id.clone();
                                         let sid_play = s.id.clone();
+                                        let rec_meta = snap.ssh_recordings.iter().find(|r| r.session_id == s.id);
                                         let c1 = transport.clone();
                                         let c2 = transport.clone();
                                         let tone = match s.status.as_str() {
@@ -692,6 +881,12 @@ pub fn ExposeView(
                                                 td {
                                                     if s.recorded {
                                                         Badge { label: "recorded", tone: StatusTone::Ok }
+                                                        if let Some(rm) = rec_meta {
+                                                            if rm.s3_key.is_some() {
+                                                                " "
+                                                                Badge { label: "S3", tone: StatusTone::None }
+                                                            }
+                                                        }
                                                     } else {
                                                         span { class: "mute", "unrecorded" }
                                                     }
@@ -705,7 +900,11 @@ pub fn ExposeView(
                                                                 label: "Kill".to_owned(),
                                                                 on_confirm: move |_| {
                                                                     let client = c1.clone();
-                                                                    let req = KillSshReq { session_id: sid_kill.clone(), reason: None };
+                                                                    let req = KillSshReq {
+                                                                        session_id: sid_kill.clone(),
+                                                                        endpoint_id: Some(sep_kill.clone()),
+                                                                        reason: None,
+                                                                    };
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
                                                                         match st.kill_ssh(&client, req).await {
@@ -750,9 +949,76 @@ pub fn ExposeView(
             }
 
             if let Some(rec) = active_rec {
-                section { class: "set",
-                    h3 { "Recording {rec.session_id} ({rec.format})" }
-                    div { pre { class: "logview", "{rec.content}" } }
+                {
+                    let (hdr, lines) = parse_asciicast_v2(&rec.content);
+                    let q = cast_search().trim().to_ascii_lowercase();
+                    let filtered_lines: Vec<_> = lines
+                        .iter()
+                        .filter(|l| q.is_empty() || l.text.to_ascii_lowercase().contains(&q))
+                        .collect();
+                    let dl_href = format!(
+                        "/bff/v1/warp/ssh/{}/recording.cast",
+                        encode_segment(&rec.session_id)
+                    );
+                    let raw_mode = cast_raw();
+                    rsx! {
+                        section { class: "set",
+                            h3 { "SSH Recording · {short_id(&rec.session_id, 14)}" }
+                            div {
+                                div { class: "cast-toolbar",
+                                    div { class: "inline-actions",
+                                        Badge { label: rec.format.clone(), tone: StatusTone::None }
+                                        if let Some(h) = &hdr {
+                                            Badge { label: format!("{}×{}", h.width, h.height), tone: StatusTone::None }
+                                        }
+                                        if let Some(sha) = &rec.content_sha256 {
+                                            Badge { label: format!("sha256:{}", short_id(sha, 10)), tone: StatusTone::Ok }
+                                        }
+                                        if rec.s3_key.is_some() {
+                                            Badge { label: "S3 offloaded", tone: StatusTone::Ok }
+                                        }
+                                    }
+                                    div { class: "inline-actions",
+                                        input {
+                                            placeholder: "Search transcript…",
+                                            value: "{cast_search}",
+                                            oninput: move |e| cast_search.set(e.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ghost small",
+                                            onclick: move |_| cast_raw.set(!raw_mode),
+                                            if raw_mode { "Transcript" } else { "Raw" }
+                                        }
+                                        a {
+                                            class: "button ghost small",
+                                            href: "{dl_href}",
+                                            download: "{rec.session_id}.cast",
+                                            "Download .cast"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ghost small",
+                                            onclick: move |_| store.write().active_recording = None,
+                                            "Close"
+                                        }
+                                    }
+                                }
+                                if raw_mode || lines.is_empty() {
+                                    pre { class: "logview", "{rec.content}" }
+                                } else {
+                                    div { class: "cast-viewer",
+                                        for line in filtered_lines {
+                                            div { class: "cast-line",
+                                                span { class: "cast-ts", "{format_cast_time(line.time_secs)}" }
+                                                span { class: "cast-txt", "{line.text}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -763,7 +1029,7 @@ pub fn ExposeView(
                         div { class: "empty", "No SSH access policies configured." }
                     } else {
                         table {
-                            thead { tr { th { class: "num", "prio" } th { "policy" } th { "action" } th { "match" } th { "users" } th { "recording" } th { "" } } }
+                            thead { tr { th { class: "num", "prio" } th { "policy" } th { "action" } th { "match" } th { "users" } th { "recording & check" } th { "" } } }
                             tbody {
                                 for p in &snap.ssh_policies {
                                     {
@@ -783,10 +1049,21 @@ pub fn ExposeView(
                                                     }
                                                 }
                                                 td {
-                                                    if p.record_session {
-                                                        Badge { label: "recorded", tone: StatusTone::Ok }
-                                                    } else {
-                                                        span { class: "mute", "no" }
+                                                    span { class: "tag-list",
+                                                        if p.record_session {
+                                                            Badge { label: "recorded", tone: StatusTone::Ok }
+                                                        } else {
+                                                            span { class: "mute", "no" }
+                                                        }
+                                                        if p.enforce_recorder {
+                                                            Badge { label: "enforced", tone: StatusTone::Warn }
+                                                        }
+                                                        if let Some(secs) = p.check_period_secs {
+                                                            Badge { label: format!("check {secs}s"), tone: StatusTone::None }
+                                                        }
+                                                        if let Some(rec) = &p.recorder {
+                                                            Badge { label: format!("rec:{}", short_id(rec, 8)), tone: StatusTone::None }
+                                                        }
                                                     }
                                                 }
                                                 td { class: "num",
@@ -825,7 +1102,7 @@ pub fn ExposeView(
                         div { class: "empty", "No file transfers recorded." }
                     } else {
                         table {
-                            thead { tr { th { "file" } th { class: "num", "size" } th { "route" } th { "status" } th { "created" } th { "decision" } } }
+                            thead { tr { th { "file" } th { class: "num", "size" } th { "progress" } th { "route" } th { "status" } th { "created" } th { "decision" } } }
                             tbody {
                                 for x in &snap.transfers {
                                     {
@@ -833,13 +1110,36 @@ pub fn ExposeView(
                                         let to = snap.devices.iter().find(|d| d.endpoint_id == x.receiver_endpoint_id).map(|d| d.name.clone()).unwrap_or_else(|| short_id(&x.receiver_endpoint_id, 12));
                                         let tid1 = x.id.clone();
                                         let tid2 = x.id.clone();
+                                        let recv1 = x.receiver_endpoint_id.clone();
+                                        let recv2 = x.receiver_endpoint_id.clone();
                                         let c1 = transport.clone();
                                         let c2 = transport.clone();
                                         let tone = transfer_tone(&x.status);
+                                        let ratio = (x.progress_pct as f64 / 100.0).clamp(0.0, 1.0);
                                         rsx! {
                                             tr {
-                                                td { b { "{x.filename}" } }
+                                                td {
+                                                    b { "{x.filename}" }
+                                                    if !x.blake3_hash.is_empty() {
+                                                        span { class: "sub",
+                                                            code { "blake3:{short_id(&x.blake3_hash, 12)}" }
+                                                            " "
+                                                            CopyButton { text: x.blake3_hash.clone(), title: "Copy BLAKE3 hash".to_owned() }
+                                                        }
+                                                    }
+                                                    if let Some(err) = &x.error {
+                                                        span { class: "sub", Badge { label: err.clone(), tone: StatusTone::Fail } }
+                                                    }
+                                                }
                                                 td { class: "num", "{format_bytes(x.size_bytes)}" }
+                                                td {
+                                                    div { class: "progress-inline",
+                                                        UsageBar { ratio }
+                                                        if x.bytes_transferred > 0 {
+                                                            span { class: "sub", "{format_bytes(x.bytes_transferred)}" }
+                                                        }
+                                                    }
+                                                }
                                                 td { code { "{from}" } " → " code { "{to}" } }
                                                 td { Badge { label: x.status.clone(), tone } }
                                                 td { class: "mute", "{fmt_when(Some(&x.created_at))}" }
@@ -851,7 +1151,10 @@ pub fn ExposeView(
                                                                 class: "small",
                                                                 onclick: move |_| {
                                                                     let client = c1.clone();
-                                                                    let req = TransferActionReq { transfer_id: tid1.clone() };
+                                                                    let req = TransferActionReq {
+                                                                        transfer_id: tid1.clone(),
+                                                                        endpoint_id: Some(recv1.clone()),
+                                                                    };
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
                                                                         match st.accept_transfer(&client, req).await {
@@ -868,7 +1171,10 @@ pub fn ExposeView(
                                                                 class: "danger small",
                                                                 onclick: move |_| {
                                                                     let client = c2.clone();
-                                                                    let req = TransferActionReq { transfer_id: tid2.clone() };
+                                                                    let req = TransferActionReq {
+                                                                        transfer_id: tid2.clone(),
+                                                                        endpoint_id: Some(recv2.clone()),
+                                                                    };
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
                                                                         match st.reject_transfer(&client, req).await {
@@ -902,7 +1208,7 @@ pub fn ExposeView(
                         div { class: "empty", "No devices enrolled." }
                     } else {
                         table {
-                            thead { tr { th { "device" } th { "mesh ip" } th { "current policy" } th { "update" } } }
+                            thead { tr { th { "device" } th { "mesh ip" } th { "inbox & blobs" } th { "current policy" } th { "update" } } }
                             tbody {
                                 for d in &snap.devices {
                                     {
@@ -936,6 +1242,13 @@ pub fn ExposeView(
                                                     }
                                                 }
                                                 td { code { "{d.assigned_ip.as_deref().unwrap_or(\"—\")}" } }
+                                                td {
+                                                    code { "{d.send_inbox_path.as_deref().unwrap_or(\"default\")}" }
+                                                    if d.send_pin_blobs {
+                                                        " "
+                                                        Badge { label: "pin", tone: StatusTone::Ok }
+                                                    }
+                                                }
                                                 td { Badge { label: cur_mode, tone } }
                                                 td {
                                                     form {

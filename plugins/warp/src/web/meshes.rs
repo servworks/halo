@@ -1,16 +1,22 @@
 //! Meshes overview, 5-tab Managed Mesh workspace, and 4-tab Direct P2P Mesh workspace.
 
-use super::{IssuedBanner, KpiStrip, PathBadge, WarpRoute, device_pill_info, split_csv};
+use super::{
+    AgentConfigGenerator, IssuedBanner, KpiStrip, PathBadge, QuickEnrollWizard, WarpRoute,
+    device_pill_info,
+};
 use crate::protocol::{
     AddHostnameRouteReq, AddP2pFirewallRuleReq, AddPolicyRuleReq, AddSubnetRouteReq,
-    CreateNetworkReq, CreateP2pMeshReq, JoinP2pMeshReq, MintEnrollTokenReq, MintP2pInviteReq,
-    MintedWarpToken, StopServeReq, StopTunnelReq, WarpSnapshot, cidr_usable_hosts, fmt_when,
+    CreateNetworkReq, CreateP2pMeshReq, JoinP2pMeshReq, MintP2pInviteReq, MintedWarpToken,
+    StopServeReq, StopTunnelReq, WarpSnapshot, cidr_usable_hosts, fmt_when, next_free_ipv4,
     short_id,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, CopyButton, Icon, PageBand, StatusDot},
+    kit::{
+        Badge, BandTab, BarSegment, ConfirmButton, CopyButton, Icon, PageBand, SegmentedBar,
+        StatusDot,
+    },
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -798,9 +804,8 @@ pub fn ManagedMeshWorkspace(
     let mut host_ep = use_signal(move || default_dev_id2.clone());
     let mut host_name = use_signal(String::new);
     let mut host_ip = use_signal(String::new);
-
-    let mut tok_ttl = use_signal(|| "60".to_owned());
-    let mut tok_tags = use_signal(String::new);
+    let mut host_wildcard = use_signal(|| false);
+    let mut host_desc = use_signal(String::new);
 
     let mut pol_name = use_signal(String::new);
     let mut pol_action = use_signal(|| "allow".to_owned());
@@ -865,6 +870,75 @@ pub fn ManagedMeshWorkspace(
         }
 
         if tab == "devices" {
+            {
+                let cap_usable = cidr_usable_hosts(&net.cidr);
+                let active_ips = devs
+                    .iter()
+                    .filter(|d| d.membership_status.as_deref() == Some("active") && d.expired_at.is_none())
+                    .count() as u64;
+                let pending_ips = devs
+                    .iter()
+                    .filter(|d| d.membership_status.as_deref() == Some("pending"))
+                    .count() as u64;
+                let expired_ips = devs
+                    .iter()
+                    .filter(|d| d.expired_at.is_some() || d.membership_status.as_deref() == Some("suspended"))
+                    .count() as u64;
+                let used_ips: Vec<String> = devs
+                    .iter()
+                    .filter_map(|d| d.assigned_ip.clone())
+                    .collect();
+                let allocated = active_ips + pending_ips + expired_ips;
+                let free_ips = cap_usable.saturating_sub(allocated);
+                let next_ip = next_free_ipv4(&net.cidr, &used_ips)
+                    .unwrap_or_else(|| "exhausted".to_owned());
+                let segments = vec![
+                    BarSegment {
+                        label: "Active".to_owned(),
+                        value: active_ips as f64,
+                        display: active_ips.to_string(),
+                        color: "var(--ok)".to_owned(),
+                    },
+                    BarSegment {
+                        label: "Pending".to_owned(),
+                        value: pending_ips as f64,
+                        display: pending_ips.to_string(),
+                        color: "var(--warn)".to_owned(),
+                    },
+                    BarSegment {
+                        label: "Expired/Susp".to_owned(),
+                        value: expired_ips as f64,
+                        display: expired_ips.to_string(),
+                        color: "var(--bad)".to_owned(),
+                    },
+                    BarSegment {
+                        label: "Reserved".to_owned(),
+                        value: 2.0,
+                        display: "2".to_owned(),
+                        color: "var(--mute)".to_owned(),
+                    },
+                    BarSegment {
+                        label: "Free".to_owned(),
+                        value: free_ips as f64,
+                        display: free_ips.to_string(),
+                        color: "var(--line-strong)".to_owned(),
+                    },
+                ];
+                rsx! {
+                    section { class: "set",
+                        h3 { "CIDR IPv4 Allocation · {net.cidr}" }
+                        div {
+                            SegmentedBar { segments, show_legend: true }
+                            div { class: "inline-actions", style: "margin-top: var(--s2); font-size: var(--site-font-tiny);",
+                                span { class: "mute", "Usable hosts: {cap_usable} · Allocated: {allocated}" }
+                                span { class: "mute", "Next free IP:" }
+                                code { "{next_ip}" }
+                            }
+                        }
+                    }
+                }
+            }
+
             section { class: "set",
                 h3 { "Enrolled Devices ({devs.len()})" }
                 div {
@@ -990,6 +1064,7 @@ pub fn ManagedMeshWorkspace(
                                 for t in &tunnels {
                                     {
                                         let tid = t.id.clone();
+                                        let tep = t.endpoint_id.clone();
                                         let c = transport.clone();
                                         let tone = match t.status.as_str() {
                                             "active" => StatusTone::Ok,
@@ -1007,7 +1082,10 @@ pub fn ManagedMeshWorkspace(
                                                         label: "Stop".to_owned(),
                                                         on_confirm: move |_| {
                                                             let client = c.clone();
-                                                            let req = StopTunnelReq { tunnel_id: tid.clone() };
+                                                            let req = StopTunnelReq {
+                                                                tunnel_id: tid.clone(),
+                                                                endpoint_id: Some(tep.clone()),
+                                                            };
                                                             spawn(async move {
                                                                 let mut st = store.read().clone();
                                                                 match st.stop_tunnel(&client, req).await {
@@ -1039,6 +1117,7 @@ pub fn ManagedMeshWorkspace(
                                 for s in &serves {
                                     {
                                         let sid = s.id.clone();
+                                        let sep = s.endpoint_id.clone();
                                         let c = transport.clone();
                                         rsx! {
                                             tr {
@@ -1058,7 +1137,10 @@ pub fn ManagedMeshWorkspace(
                                                         label: "Stop".to_owned(),
                                                         on_confirm: move |_| {
                                                             let client = c.clone();
-                                                            let req = StopServeReq { serve_id: sid.clone() };
+                                                            let req = StopServeReq {
+                                                                serve_id: sid.clone(),
+                                                                endpoint_id: Some(sep.clone()),
+                                                            };
                                                             spawn(async move {
                                                                 let mut st = store.read().clone();
                                                                 match st.stop_serve(&client, req).await {
@@ -1173,6 +1255,8 @@ pub fn ManagedMeshWorkspace(
                                         endpoint_id: ep,
                                         hostname: host_name(),
                                         target_ip: host_ip(),
+                                        is_wildcard: host_wildcard(),
+                                        description: host_desc(),
                                     };
                                     spawn(async move {
                                         let mut st = store.read().clone();
@@ -1180,6 +1264,8 @@ pub fn ManagedMeshWorkspace(
                                             Ok(r) => {
                                                 host_name.set(String::new());
                                                 host_ip.set(String::new());
+                                                host_wildcard.set(false);
+                                                host_desc.set(String::new());
                                                 on_flash.call(Flash::success(r.message));
                                             }
                                             Err(e) => on_flash.call(Flash::error(e.message)),
@@ -1203,7 +1289,7 @@ pub fn ManagedMeshWorkspace(
                                 label { "DNS hostname" }
                                 input {
                                     required: true,
-                                    placeholder: "db.internal.warp",
+                                    placeholder: "db.internal.warp or *.svc.warp",
                                     value: "{host_name}",
                                     oninput: move |e| host_name.set(e.value()),
                                 }
@@ -1213,6 +1299,23 @@ pub fn ManagedMeshWorkspace(
                                     placeholder: "10.70.0.2",
                                     value: "{host_ip}",
                                     oninput: move |e| host_ip.set(e.value()),
+                                }
+                                label { "description" }
+                                input {
+                                    placeholder: "optional note",
+                                    value: "{host_desc}",
+                                    oninput: move |e| host_desc.set(e.value()),
+                                }
+                            }
+                            div { class: "options",
+                                label { class: "choice",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: host_wildcard(),
+                                        onchange: move |e| host_wildcard.set(e.checked()),
+                                    }
+                                    b { "Wildcard DNS (*.domain)" }
+                                    span { "match all subdomains under this hostname" }
                                 }
                             }
                             div { class: "actions",
@@ -1282,7 +1385,7 @@ pub fn ManagedMeshWorkspace(
                         div { class: "empty", "No hostname routes configured." }
                     } else {
                         table {
-                            thead { tr { th { "hostname" } th { "target ip" } th { "device" } th { "state" } th { "" } } }
+                            thead { tr { th { "hostname" } th { "target ip" } th { "device" } th { "description" } th { "state" } th { "" } } }
                             tbody {
                                 for r in &host_routes {
                                     {
@@ -1296,9 +1399,16 @@ pub fn ManagedMeshWorkspace(
                                             .unwrap_or_else(|| short_id(&r.endpoint_id, 12));
                                         rsx! {
                                             tr {
-                                                td { code { "{r.hostname}" } }
+                                                td {
+                                                    code { "{r.hostname}" }
+                                                    if r.is_wildcard || r.hostname.starts_with("*.") {
+                                                        " "
+                                                        Badge { label: "wildcard", tone: StatusTone::Ok }
+                                                    }
+                                                }
                                                 td { code { "{r.target_ip}" } }
                                                 td { "{dev_name}" }
+                                                td { if r.description.is_empty() { "—" } else { "{r.description}" } }
                                                 td { Badge { label: if r.enabled { "enabled" } else { "disabled" }, tone: if r.enabled { StatusTone::Ok } else { StatusTone::None } } }
                                                 td { class: "num",
                                                     ConfirmButton {
@@ -1528,43 +1638,14 @@ pub fn ManagedMeshWorkspace(
 
         if tab == "connect" {
             section { class: "set",
-                h3 { "Mint Enrollment Token" }
+                h3 { "Quick-Enroll Wizard" }
                 div {
-                    form {
-                        class: "stack",
-                        onsubmit: {
-                            let c = transport.clone();
-                            let nid = net.id.clone();
-                            let oid = net.organization_id.clone();
-                            move |ev: FormEvent| {
-                                ev.prevent_default();
-                                let client = c.clone();
-                                let mins: u64 = tok_ttl().parse().unwrap_or(60).max(5);
-                                let req = MintEnrollTokenReq {
-                                    organization_id: oid.clone(),
-                                    network_id: nid.clone(),
-                                    tags: split_csv(&tok_tags()),
-                                    ttl_seconds: mins * 60,
-                                };
-                                spawn(async move {
-                                    let mut st = store.read().clone();
-                                    match st.mint_enroll_token(&client, req).await {
-                                        Ok(_) => on_flash.call(Flash::success("Enrollment token minted")),
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                    }
-                                    store.set(st);
-                                });
-                            }
-                        },
-                        div { class: "fields",
-                            label { "TTL (minutes)" }
-                            input { r#type: "number", min: "5", max: "10080", value: "{tok_ttl}", oninput: move |e| tok_ttl.set(e.value()) }
-                            label { "auto tags" }
-                            input { placeholder: "server,builder", value: "{tok_tags}", oninput: move |e| tok_tags.set(e.value()) }
-                        }
-                        div { class: "actions",
-                            button { r#type: "submit", "Mint enrollment token" }
-                        }
+                    QuickEnrollWizard {
+                        transport: transport.clone(),
+                        store,
+                        snap: snap.clone(),
+                        fixed_network_id: Some(net.id.clone()),
+                        on_flash,
                     }
                 }
             }
@@ -1626,28 +1707,22 @@ pub fn ManagedMeshWorkspace(
             }
 
             {
-                let enroll_cmd = format!(
-                    "sudo warp enroll --control-url {ctrl_url} --token <TOKEN>\nsudo warp service install && sudo warp service start"
-                );
                 let expose_cmd = format!(
                     "# Private mesh serve\nwarp share 3000 --allow tag:admin\n\n# Public HTTPS via *.{edge_dom}\nwarp tunnel 8080 --subdomain app\n\n# Zero-trust SSH & file send\nwarp ssh hive\nwarp send ./archive.tar.zst nas"
                 );
                 rsx! {
                     section { class: "set",
-                        h3 { "Client Setup" }
+                        h3 { "Declarative Config & Workflows" }
                         div {
                             div { class: "connect-grid",
-                                div { class: "cmd-card",
-                                    div { class: "ch", b { "1. Enroll a machine" } span { class: "mute", "managed agent" } }
-                                    div { class: "cb",
-                                        div { class: "cmd",
-                                            CopyButton { text: enroll_cmd.clone(), title: "Copy enroll command".to_owned() }
-                                            pre { "{enroll_cmd}" }
-                                        }
-                                    }
+                                AgentConfigGenerator {
+                                    control_url: ctrl_url.to_owned(),
+                                    serves: serves.clone(),
+                                    dns_records: host_routes.clone(),
+                                    subtitle: net.name.clone(),
                                 }
                                 div { class: "cmd-card",
-                                    div { class: "ch", b { "2. Expose, SSH & Send" } span { class: "mute", "mesh workflows" } }
+                                    div { class: "ch", b { "Mesh Workflows" } span { class: "mute", "*.{edge_dom}" } }
                                     div { class: "cb",
                                         div { class: "cmd",
                                             CopyButton { text: expose_cmd.clone(), title: "Copy workflow commands".to_owned() }
@@ -1673,6 +1748,43 @@ pub fn ManagedMeshWorkspace(
                         dt { "Default ACL" } dd { "{def_action}" }
                         dt { "ICMP Policy" } dd { "{net.icmp_policy.as_deref().unwrap_or(\"allow\")}" }
                         dt { "Created" } dd { "{fmt_when(Some(&net.created_at))}" }
+                    }
+                    div { class: "inline-actions", style: "margin-top: var(--s3);",
+                        button {
+                            r#type: "button",
+                            class: "small",
+                            onclick: {
+                                let c = transport.clone();
+                                let nid = net.id.clone();
+                                move |_| {
+                                    let client = c.clone();
+                                    let id = nid.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.validate_network(&client, &id).await {
+                                            Ok(res) => on_flash.call(Flash::success(format!(
+                                                "Network validated (v{}, {} devices)",
+                                                res.version, res.device_count
+                                            ))),
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                        store.set(st);
+                                    });
+                                }
+                            },
+                            Icon { name: "check".to_owned(), size: 14 }
+                            " Validate network"
+                        }
+                        if let Some(val) = store.read().last_network_validation.as_ref().filter(|v| v.network_id == net.id) {
+                            Badge {
+                                label: format!(
+                                    "valid · v{} · {} devices",
+                                    val.version,
+                                    val.device_count
+                                ),
+                                tone: StatusTone::Ok
+                            }
+                        }
                     }
                 }
             }

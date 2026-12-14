@@ -17,6 +17,7 @@ bff = [
 web = [
     "dep:dioxus",
     "dep:gloo-net",
+    "dep:js-sys",
     "dep:wasm-bindgen",
     "dep:web-sys",
 ]
@@ -39,5 +40,6 @@ zeroize = { version = "1", optional = true }
 # Optional Dioxus web frontend dependencies
 dioxus = { version = "0.7", features = ["web"], optional = true }
 gloo-net = { version = "0.6", features = ["http"], optional = true }
+js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Location", "Navigator", "Clipboard", "FormData", "Blob"], optional = true }

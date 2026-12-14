@@ -28,7 +28,7 @@ serde_json = { workspace = true }
 futures-core = { workspace = true }
 
 anyhow = { version = "1", optional = true }
-axum = { version = "0.8", optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream", "query", "multipart"], optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 tokio = { version = "1", features = ["process", "rt"], optional = true }

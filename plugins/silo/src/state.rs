@@ -1,9 +1,11 @@
 //! Renderer-agnostic state store for the `silo` S3 object storage app.
 
 use crate::protocol::{
-    BatchDeleteReq, BucketConfig, BucketSummary, ClusterInfo, CopyObjectReq, CreateAccessKeyReq,
-    CreateBucketReq, CreateFolderReq, CreatedAccessKey, LifecyclePutReq, ObjectEntry,
-    ObjectListResult, ObjectStat, ObjectTagsReq, PresignReq, S3KeySummary, ShareLink, SiloOverview,
+    BatchDeleteReq, BucketConfig, BucketEncryptionPutReq, BucketPolicyPutReq, BucketSummary,
+    BucketTagsPutReq, ClusterInfo, CopyObjectReq, CorsPutReq, CreateAccessKeyReq, CreateBucketReq,
+    CreateFolderReq, CreatedAccessKey, LifecyclePutReq, MintedStsCredentials, MultipartPartItem,
+    MultipartUploadItem, ObjectEntry, ObjectListResult, ObjectMetadataReq, ObjectStat,
+    ObjectTagsReq, PresignReq, S3KeySummary, ShareLink, SiloOverview, StsCredentialsReq,
     UpdateBucketReq,
 };
 use halo_core::{
@@ -11,10 +13,11 @@ use halo_core::{
     format::{validate_bucket, validate_s3_key, validate_s3_prefix},
 };
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_PREVIEW_TEXT_BYTES: u64 = 256 * 1024;
 pub const MAX_PREVIEW_TEXT_CHARS: usize = 65_536;
+pub const MAX_CSV_PREVIEW_ROWS: usize = 50;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoadState<T> {
@@ -42,6 +45,7 @@ impl<T> LoadState<T> {
 pub enum BucketTab {
     #[default]
     Objects,
+    Uploads,
     Settings,
 }
 
@@ -54,17 +58,37 @@ pub enum ClusterTab {
     Ops,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    Image,
+    Audio,
+    Video,
+    Pdf,
+    Json,
+    Csv { delimiter: char },
+    Code,
+    Text,
+    Binary,
+}
+
+#[derive(Debug, Clone)]
 pub struct SiloStore {
     pub overview: LoadState<SiloOverview>,
     pub bucket_filter: String,
+    pub bucket_sort_col: String,
+    pub bucket_sort_desc: bool,
     pub active_bucket: Option<String>,
     pub active_bucket_tab: BucketTab,
     pub active_prefix: String,
     pub show_versions: bool,
+    pub recursive_search: bool,
     pub object_filter: String,
+    pub object_sort_col: String,
+    pub object_sort_desc: bool,
     pub bucket_config: LoadState<BucketConfig>,
     pub objects: LoadState<ObjectListResult>,
+    pub multipart_uploads: LoadState<Vec<MultipartUploadItem>>,
+    pub multipart_parts: BTreeMap<String, LoadState<Vec<MultipartPartItem>>>,
     pub selected_keys: BTreeSet<String>,
     pub active_object: Option<String>,
     pub active_object_version: Option<String>,
@@ -75,32 +99,186 @@ pub struct SiloStore {
     pub cluster_tab: ClusterTab,
     pub keys: LoadState<Vec<S3KeySummary>>,
     pub last_created_key: Option<CreatedAccessKey>,
+    pub last_sts_creds: Option<MintedStsCredentials>,
     pub show_revoked_keys: bool,
-    pub show_ephemeral_keys: bool,
 }
 
-pub fn is_previewable_text(content_type: &str, key: &str) -> bool {
-    let ct = content_type.to_ascii_lowercase();
-    if ct.starts_with("text/") || ct.contains("json") || ct.contains("xml") || ct.contains("yaml") {
-        return true;
+impl Default for SiloStore {
+    fn default() -> Self {
+        Self {
+            overview: LoadState::Idle,
+            bucket_filter: String::new(),
+            bucket_sort_col: "name".to_owned(),
+            bucket_sort_desc: false,
+            active_bucket: None,
+            active_bucket_tab: BucketTab::Objects,
+            active_prefix: String::new(),
+            show_versions: false,
+            recursive_search: false,
+            object_filter: String::new(),
+            object_sort_col: "name".to_owned(),
+            object_sort_desc: false,
+            bucket_config: LoadState::Idle,
+            objects: LoadState::Idle,
+            multipart_uploads: LoadState::Idle,
+            multipart_parts: BTreeMap::new(),
+            selected_keys: BTreeSet::new(),
+            active_object: None,
+            active_object_version: None,
+            object_stat: LoadState::Idle,
+            object_preview_text: None,
+            share_link: None,
+            cluster: LoadState::Idle,
+            cluster_tab: ClusterTab::Overview,
+            keys: LoadState::Idle,
+            last_created_key: None,
+            last_sts_creds: None,
+            show_revoked_keys: false,
+        }
     }
+}
+
+pub fn classify_preview(content_type: &str, key: &str) -> PreviewKind {
+    let ct = content_type.to_ascii_lowercase();
     let lower = key.to_ascii_lowercase();
-    [
-        ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".nix", ".lua", ".ts", ".js", ".py",
-        ".rs", ".sh", ".log", ".csv", ".ini",
+
+    if ct.starts_with("image/")
+        || [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    {
+        return PreviewKind::Image;
+    }
+    if ct.starts_with("audio/")
+        || [".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    {
+        return PreviewKind::Audio;
+    }
+    if ct.starts_with("video/")
+        || [".mp4", ".m4v", ".webm", ".ogv", ".mov"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    {
+        return PreviewKind::Video;
+    }
+    if ct.starts_with("application/pdf") || lower.ends_with(".pdf") {
+        return PreviewKind::Pdf;
+    }
+    if ct.contains("json") || lower.ends_with(".json") {
+        return PreviewKind::Json;
+    }
+    if ct.starts_with("text/csv") || lower.ends_with(".csv") {
+        return PreviewKind::Csv { delimiter: ',' };
+    }
+    if ct.starts_with("text/tab-separated-values") || lower.ends_with(".tsv") {
+        return PreviewKind::Csv { delimiter: '\t' };
+    }
+    if [
+        ".nix", ".rs", ".toml", ".yaml", ".yml", ".lua", ".sh", ".js", ".ts", ".py", ".sql",
+        ".css", ".xml", ".html", ".ini", ".conf", ".cfg", ".env",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
+        || ct.contains("xml")
+        || ct.contains("yaml")
+    {
+        return PreviewKind::Code;
+    }
+    if ct.starts_with("text/")
+        || [".txt", ".md", ".log"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    {
+        return PreviewKind::Text;
+    }
+    PreviewKind::Binary
+}
+
+pub fn is_previewable_text(content_type: &str, key: &str) -> bool {
+    matches!(
+        classify_preview(content_type, key),
+        PreviewKind::Json | PreviewKind::Csv { .. } | PreviewKind::Code | PreviewKind::Text
+    )
 }
 
 pub fn is_previewable_image(content_type: &str, key: &str) -> bool {
-    if content_type.to_ascii_lowercase().starts_with("image/") {
-        return true;
+    classify_preview(content_type, key) == PreviewKind::Image
+}
+
+pub fn pretty_print_json(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    serde_json::to_string_pretty(&val).ok()
+}
+
+/// Parses CSV/TSV text into up to `max_rows` rows, handling basic double-quoted fields.
+pub fn parse_delimited_table(raw: &str, delimiter: char, max_rows: usize) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        if rows.len() >= max_rows {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut cells = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            } else if ch == '"' && cur.is_empty() {
+                in_quotes = true;
+            } else if ch == delimiter {
+                cells.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(ch);
+            }
+        }
+        cells.push(cur);
+        rows.push(cells);
     }
-    let lower = key.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    rows
+}
+
+/// Formats binary bytes as a classic 16-byte-per-line hex + ASCII dump.
+pub fn format_hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row_idx, chunk) in bytes.chunks(16).enumerate() {
+        let offset = row_idx * 16;
+        out.push_str(&format!("{offset:04x}: "));
+        for i in 0..16 {
+            if let Some(&b) = chunk.get(i) {
+                out.push_str(&format!("{b:02x} "));
+            } else {
+                out.push_str("   ");
+            }
+            if i == 7 {
+                out.push(' ');
+            }
+        }
+        out.push_str("| ");
+        for &b in chunk {
+            if (0x20..=0x7e).contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push('.');
+            }
+        }
+        out.push_str(" |\n");
+    }
+    out
 }
 
 pub fn object_raw_url(bucket: &str, key: &str, version_id: Option<&str>) -> String {
@@ -130,15 +308,64 @@ pub fn object_download_url(bucket: &str, key: &str, version_id: Option<&str>) ->
 }
 
 impl SiloStore {
+    pub fn endpoint_url(&self) -> String {
+        self.overview
+            .data()
+            .map(|o| o.public_s3_url.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://silo.bresilla.com")
+            .to_owned()
+    }
+
+    pub fn toggle_bucket_sort(&mut self, col: &str) {
+        if self.bucket_sort_col == col {
+            self.bucket_sort_desc = !self.bucket_sort_desc;
+        } else {
+            self.bucket_sort_col = col.to_owned();
+            self.bucket_sort_desc = col != "name";
+        }
+    }
+
+    pub fn toggle_object_sort(&mut self, col: &str) {
+        if self.object_sort_col == col {
+            self.object_sort_desc = !self.object_sort_desc;
+        } else {
+            self.object_sort_col = col.to_owned();
+            self.object_sort_desc = col != "name";
+        }
+    }
+
     pub fn filtered_buckets(&self) -> Vec<&BucketSummary> {
         let Some(ov) = self.overview.data() else {
             return Vec::new();
         };
         let q = self.bucket_filter.trim().to_ascii_lowercase();
-        ov.buckets
+        let mut out: Vec<&BucketSummary> = ov
+            .buckets
             .iter()
             .filter(|b| q.is_empty() || b.name.to_ascii_lowercase().contains(&q))
-            .collect()
+            .collect();
+        out.sort_by(|a, b| {
+            let ord = match self.bucket_sort_col.as_str() {
+                "size" => a
+                    .size_bytes
+                    .unwrap_or(0)
+                    .cmp(&b.size_bytes.unwrap_or(0))
+                    .then_with(|| a.name.cmp(&b.name)),
+                "objects" => a
+                    .objects
+                    .unwrap_or(0)
+                    .cmp(&b.objects.unwrap_or(0))
+                    .then_with(|| a.name.cmp(&b.name)),
+                _ => a.name.cmp(&b.name),
+            };
+            if self.bucket_sort_desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+        out
     }
 
     pub fn filtered_objects(&self) -> Vec<&ObjectEntry> {
@@ -146,10 +373,39 @@ impl SiloStore {
             return Vec::new();
         };
         let q = self.object_filter.trim().to_ascii_lowercase();
-        list.entries
+        let mut out: Vec<&ObjectEntry> = list
+            .entries
             .iter()
-            .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
-            .collect()
+            .filter(|e| {
+                q.is_empty()
+                    || e.name.to_ascii_lowercase().contains(&q)
+                    || e.key.to_ascii_lowercase().contains(&q)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            // Always keep folders grouped before files.
+            b.is_dir.cmp(&a.is_dir).then_with(|| {
+                let ord = match self.object_sort_col.as_str() {
+                    "size" => a
+                        .size_bytes
+                        .cmp(&b.size_bytes)
+                        .then_with(|| a.name.cmp(&b.name)),
+                    "last_modified" => a
+                        .last_modified
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(b.last_modified.as_deref().unwrap_or(""))
+                        .then_with(|| a.name.cmp(&b.name)),
+                    _ => a.name.cmp(&b.name),
+                };
+                if self.object_sort_desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            })
+        });
+        out
     }
 
     pub fn visible_keys(&self) -> Vec<&S3KeySummary> {
@@ -157,9 +413,7 @@ impl SiloStore {
             return Vec::new();
         };
         list.iter()
-            .filter(|k| {
-                (self.show_revoked_keys || !k.revoked) && (self.show_ephemeral_keys || !k.ephemeral)
-            })
+            .filter(|k| self.show_revoked_keys || !k.revoked)
             .collect()
     }
 
@@ -190,16 +444,19 @@ impl SiloStore {
         prefix: String,
     ) {
         let versions = self.show_versions;
-        self.open_bucket_with_options(transport, bucket, prefix, versions, None, false)
+        let recursive = self.recursive_search;
+        self.open_bucket_with_options(transport, bucket, prefix, versions, recursive, None, false)
             .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn open_bucket_with_options<T: HaloTransport + ?Sized>(
         &mut self,
         transport: &T,
         bucket: String,
         prefix: String,
         versions: bool,
+        recursive: bool,
         token: Option<String>,
         append: bool,
     ) {
@@ -209,17 +466,21 @@ impl SiloStore {
         }
         let same_view = self.active_bucket.as_deref() == Some(bucket.as_str())
             && self.active_prefix == prefix
-            && self.show_versions == versions;
+            && self.show_versions == versions
+            && self.recursive_search == recursive;
         self.active_bucket = Some(bucket.clone());
         self.active_bucket_tab = BucketTab::Objects;
         self.active_prefix = prefix.clone();
         self.show_versions = versions;
+        self.recursive_search = recursive;
         self.active_object = None;
         self.active_object_version = None;
         self.share_link = None;
         if !same_view {
             self.selected_keys.clear();
-            self.object_filter.clear();
+            if self.active_bucket.as_deref() != Some(bucket.as_str()) {
+                self.object_filter.clear();
+            }
         }
         if !append && (!same_view || !self.objects.is_ready()) {
             self.objects = LoadState::Loading;
@@ -232,6 +493,8 @@ impl SiloStore {
         );
         if versions {
             list_path.push_str("&versions=1");
+        } else if recursive {
+            list_path.push_str("&recursive=1");
         }
         if let Some(t) = token.filter(|s| !s.is_empty()) {
             list_path.push_str("&token=");
@@ -244,6 +507,7 @@ impl SiloStore {
                     && existing.bucket == list.bucket
                     && existing.prefix == list.prefix
                     && existing.versions == list.versions
+                    && existing.recursive == list.recursive
                 {
                     let mut merged = existing.entries.clone();
                     merged.append(&mut list.entries);
@@ -277,6 +541,64 @@ impl SiloStore {
             Ok(cfg) => self.bucket_config = LoadState::Ready(cfg),
             Err(err) => self.bucket_config = LoadState::Error(err),
         }
+    }
+
+    pub async fn load_multipart_uploads<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+    ) {
+        if !validate_bucket(&bucket) {
+            self.multipart_uploads = LoadState::Error(UiError::bad_request("invalid bucket name"));
+            return;
+        }
+        self.multipart_uploads = LoadState::Loading;
+        self.multipart_parts.clear();
+        let path = format!("/bff/v1/silo/buckets/{}/uploads", encode_segment(&bucket));
+        match transport.get_json(&path).await {
+            Ok(list) => self.multipart_uploads = LoadState::Ready(list),
+            Err(err) => self.multipart_uploads = LoadState::Error(err),
+        }
+    }
+
+    pub async fn load_multipart_parts<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        key: String,
+        upload_id: String,
+    ) {
+        self.multipart_parts
+            .insert(upload_id.clone(), LoadState::Loading);
+        let path = format!(
+            "/bff/v1/silo/buckets/{}/uploads/parts?key={}&upload_id={}",
+            encode_segment(&bucket),
+            encode_segment(&key),
+            encode_segment(&upload_id),
+        );
+        let state = match transport.get_json(&path).await {
+            Ok(parts) => LoadState::Ready(parts),
+            Err(err) => LoadState::Error(err),
+        };
+        self.multipart_parts.insert(upload_id, state);
+    }
+
+    pub async fn abort_multipart_upload<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        key: String,
+        upload_id: String,
+    ) -> Result<ActionResult, UiError> {
+        let path = format!(
+            "/bff/v1/silo/buckets/{}/uploads?key={}&upload_id={}",
+            encode_segment(&bucket),
+            encode_segment(&key),
+            encode_segment(&upload_id),
+        );
+        let res: ActionResult = transport.delete_json(&path).await?;
+        self.load_multipart_uploads(transport, bucket).await;
+        Ok(res)
     }
 
     pub async fn open_object<T: HaloTransport + ?Sized>(
@@ -391,7 +713,8 @@ impl SiloStore {
         Ok(res)
     }
 
-    pub async fn upload_object<T: HaloTransport + ?Sized>(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_object_with_headers<T: HaloTransport + ?Sized>(
         &mut self,
         transport: &T,
         bucket: String,
@@ -399,6 +722,9 @@ impl SiloStore {
         key: String,
         filename: String,
         bytes: Vec<u8>,
+        content_type: Option<String>,
+        cache_control: Option<String>,
+        refresh: bool,
     ) -> Result<ActionResult, UiError> {
         if !validate_bucket(&bucket) || !validate_s3_prefix(&prefix) {
             return Err(UiError::bad_request("invalid bucket or prefix"));
@@ -421,28 +747,47 @@ impl SiloStore {
         if !validate_s3_key(&full_key) {
             return Err(UiError::bad_request("invalid object key"));
         }
+        let mut fields = vec![("key".to_owned(), full_key)];
+        if let Some(ct) = content_type.filter(|s| !s.trim().is_empty()) {
+            fields.push(("content_type".to_owned(), ct.trim().to_owned()));
+        }
+        if let Some(cc) = cache_control.filter(|s| !s.trim().is_empty()) {
+            fields.push(("cache_control".to_owned(), cc.trim().to_owned()));
+        }
         let path = format!("/bff/v1/silo/buckets/{}/upload", encode_segment(&bucket));
         let val = transport
-            .upload_multipart(
-                &path,
-                vec![("key".to_owned(), full_key.clone())],
-                "file",
-                &filename,
-                bytes,
-            )
+            .upload_multipart(&path, fields, "file", &filename, bytes)
             .await?;
         let res: ActionResult =
             serde_json::from_value(val).map_err(|e| UiError::internal(e.to_string()))?;
-        self.open_bucket_with_options(
-            transport,
-            bucket,
-            self.active_prefix.clone(),
-            self.show_versions,
-            None,
-            false,
-        )
-        .await;
+        if refresh {
+            self.open_bucket_with_options(
+                transport,
+                bucket,
+                self.active_prefix.clone(),
+                self.show_versions,
+                self.recursive_search,
+                None,
+                false,
+            )
+            .await;
+        }
         Ok(res)
+    }
+
+    pub async fn upload_object<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        prefix: String,
+        key: String,
+        filename: String,
+        bytes: Vec<u8>,
+    ) -> Result<ActionResult, UiError> {
+        self.upload_object_with_headers(
+            transport, bucket, prefix, key, filename, bytes, None, None, true,
+        )
+        .await
     }
 
     pub async fn create_folder<T: HaloTransport + ?Sized>(
@@ -469,8 +814,16 @@ impl SiloStore {
                 },
             )
             .await?;
-        self.open_bucket_with_options(transport, bucket, prefix, self.show_versions, None, false)
-            .await;
+        self.open_bucket_with_options(
+            transport,
+            bucket,
+            prefix,
+            self.show_versions,
+            self.recursive_search,
+            None,
+            false,
+        )
+        .await;
         Ok(res)
     }
 
@@ -491,6 +844,24 @@ impl SiloStore {
         let _ = self
             .open_object(transport, bucket, req.key, req.version_id)
             .await;
+        Ok(res)
+    }
+
+    pub async fn update_object_metadata<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        req: ObjectMetadataReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) || !validate_s3_key(&req.key) {
+            return Err(UiError::bad_request("invalid bucket or object key"));
+        }
+        let path = format!(
+            "/bff/v1/silo/buckets/{}/object/metadata",
+            encode_segment(&bucket)
+        );
+        let res: ActionResult = transport.put_json(&path, &req).await?;
+        let _ = self.open_object(transport, bucket, req.key, None).await;
         Ok(res)
     }
 
@@ -520,6 +891,48 @@ impl SiloStore {
                 None,
             )
             .await;
+        Ok(res)
+    }
+
+    pub async fn restore_object_version<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        key: String,
+        version_id: String,
+        stay_in_list: bool,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) || !validate_s3_key(&key) || version_id.trim().is_empty() {
+            return Err(UiError::bad_request(
+                "invalid bucket, object key, or version",
+            ));
+        }
+        let path = format!(
+            "/bff/v1/silo/buckets/{}/object/copy",
+            encode_segment(&bucket)
+        );
+        let req = CopyObjectReq {
+            key: key.clone(),
+            dest_bucket: bucket.clone(),
+            dest_key: key.clone(),
+            move_object: false,
+            version_id: Some(version_id),
+        };
+        let res: ActionResult = transport.post_json(&path, &req).await?;
+        if stay_in_list {
+            self.open_bucket_with_options(
+                transport,
+                bucket,
+                self.active_prefix.clone(),
+                self.show_versions,
+                self.recursive_search,
+                None,
+                false,
+            )
+            .await;
+        } else {
+            let _ = self.open_object(transport, bucket, key, None).await;
+        }
         Ok(res)
     }
 
@@ -569,6 +982,7 @@ impl SiloStore {
             bucket,
             self.active_prefix.clone(),
             self.show_versions,
+            self.recursive_search,
             None,
             false,
         )
@@ -607,6 +1021,7 @@ impl SiloStore {
             bucket,
             self.active_prefix.clone(),
             self.show_versions,
+            self.recursive_search,
             None,
             false,
         )
@@ -629,6 +1044,71 @@ impl SiloStore {
         Ok(res)
     }
 
+    pub async fn save_cors<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        req: CorsPutReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) {
+            return Err(UiError::bad_request("invalid bucket name"));
+        }
+        let path = format!("/bff/v1/silo/buckets/{}/cors", encode_segment(&bucket));
+        let res: ActionResult = transport.put_json(&path, &req).await?;
+        self.load_bucket_config(transport, bucket).await;
+        Ok(res)
+    }
+
+    pub async fn save_bucket_policy<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        req: BucketPolicyPutReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) {
+            return Err(UiError::bad_request("invalid bucket name"));
+        }
+        let path = format!("/bff/v1/silo/buckets/{}/policy", encode_segment(&bucket));
+        let res: ActionResult = transport.put_json(&path, &req).await?;
+        self.load_bucket_config(transport, bucket).await;
+        Ok(res)
+    }
+
+    pub async fn save_bucket_encryption<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        enabled: bool,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) {
+            return Err(UiError::bad_request("invalid bucket name"));
+        }
+        let path = format!(
+            "/bff/v1/silo/buckets/{}/encryption",
+            encode_segment(&bucket)
+        );
+        let res: ActionResult = transport
+            .put_json(&path, &BucketEncryptionPutReq { enabled })
+            .await?;
+        self.load_bucket_config(transport, bucket).await;
+        Ok(res)
+    }
+
+    pub async fn save_bucket_tags<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        bucket: String,
+        req: BucketTagsPutReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_bucket(&bucket) {
+            return Err(UiError::bad_request("invalid bucket name"));
+        }
+        let path = format!("/bff/v1/silo/buckets/{}/tags", encode_segment(&bucket));
+        let res: ActionResult = transport.put_json(&path, &req).await?;
+        self.load_bucket_config(transport, bucket).await;
+        Ok(res)
+    }
+
     pub async fn load_keys<T: HaloTransport + ?Sized>(&mut self, transport: &T) {
         if !self.keys.is_ready() {
             self.keys = LoadState::Loading;
@@ -644,18 +1124,25 @@ impl SiloStore {
         transport: &T,
         req: CreateAccessKeyReq,
     ) -> Result<CreatedAccessKey, UiError> {
-        if let Some(ref sk) = req.secret_key
-            && !sk.trim().is_empty()
-            && sk.trim().len() < 8
-        {
-            return Err(UiError::bad_request(
-                "secret key must be at least 8 characters",
-            ));
+        if req.name.trim().is_empty() {
+            return Err(UiError::bad_request("key name is required"));
         }
         let created: CreatedAccessKey = transport.post_json("/bff/v1/silo/keys", &req).await?;
         self.last_created_key = Some(created.clone());
         self.load_keys(transport).await;
         Ok(created)
+    }
+
+    pub async fn mint_sts_credentials<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        req: StsCredentialsReq,
+    ) -> Result<MintedStsCredentials, UiError> {
+        let minted: MintedStsCredentials = transport
+            .post_json("/bff/v1/silo/sts-credentials", &req)
+            .await?;
+        self.last_sts_creds = Some(minted.clone());
+        Ok(minted)
     }
 
     pub async fn revoke_key<T: HaloTransport + ?Sized>(
@@ -696,21 +1183,48 @@ mod tests {
     }
 
     #[test]
-    fn preview_heuristics_and_urls() {
-        assert!(is_previewable_image("image/png", "photo"));
-        assert!(is_previewable_image("application/octet-stream", "logo.svg"));
-        assert!(!is_previewable_image("text/plain", "notes.txt"));
+    fn preview_heuristics_hex_dump_and_csv_parser() {
+        assert_eq!(classify_preview("image/png", "photo"), PreviewKind::Image);
+        assert_eq!(
+            classify_preview("application/octet-stream", "logo.svg"),
+            PreviewKind::Image
+        );
+        assert_eq!(
+            classify_preview("audio/mpeg", "track.mp3"),
+            PreviewKind::Audio
+        );
+        assert_eq!(
+            classify_preview("video/mp4", "clip.mp4"),
+            PreviewKind::Video
+        );
+        assert_eq!(
+            classify_preview("application/pdf", "doc.pdf"),
+            PreviewKind::Pdf
+        );
+        assert_eq!(
+            classify_preview("application/json", "a.bin"),
+            PreviewKind::Json
+        );
+        assert_eq!(
+            classify_preview("text/csv", "data.csv"),
+            PreviewKind::Csv { delimiter: ',' }
+        );
+        assert_eq!(
+            classify_preview("application/octet-stream", "flake.nix"),
+            PreviewKind::Code
+        );
+        assert_eq!(
+            classify_preview("application/octet-stream", "archive.tar.zst"),
+            PreviewKind::Binary
+        );
 
-        assert!(is_previewable_text("text/plain; charset=utf-8", "blob"));
-        assert!(is_previewable_text("application/json", "a.bin"));
-        assert!(is_previewable_text(
-            "application/octet-stream",
-            "Cargo.toml"
-        ));
-        assert!(!is_previewable_text(
-            "application/octet-stream",
-            "archive.tar.zst"
-        ));
+        let hex = format_hex_dump(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert!(hex.starts_with("0000: 89 50 4e 47 0d 0a 1a 0a "));
+        assert!(hex.contains("| .PNG.... |"));
+
+        let rows = parse_delimited_table("name,role\n\"Alice, B\",admin\nBob,user", ',', 10);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], vec!["Alice, B", "admin"]);
 
         assert_eq!(
             object_raw_url("media", "dir/a b.png", Some("v1")),
@@ -723,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_keys_filters_revoked_and_ephemeral_by_default() {
+    fn visible_keys_filters_revoked_by_default() {
         let mut store = SiloStore {
             keys: LoadState::Ready(vec![
                 S3KeySummary {
@@ -736,11 +1250,6 @@ mod tests {
                     revoked_at: Some(1700000000),
                     ..Default::default()
                 },
-                S3KeySummary {
-                    access_key_id: "K_EPH".into(),
-                    ephemeral: true,
-                    ..Default::default()
-                },
             ]),
             ..Default::default()
         };
@@ -749,9 +1258,6 @@ mod tests {
 
         store.show_revoked_keys = true;
         assert_eq!(store.visible_keys().len(), 2);
-
-        store.show_ephemeral_keys = true;
-        assert_eq!(store.visible_keys().len(), 3);
     }
 
     #[test]
@@ -795,6 +1301,7 @@ mod tests {
                 next_continuation_token: Some("tok2".into()),
                 is_truncated: true,
                 versions: false,
+                recursive: false,
             },
         );
         mock.push_json(
@@ -811,29 +1318,21 @@ mod tests {
                 next_continuation_token: None,
                 is_truncated: false,
                 versions: false,
+                recursive: false,
             },
         );
 
-        block_on(store.open_bucket_with_options(
-            &mock,
-            "media".into(),
-            String::new(),
-            false,
-            None,
-            false,
-        ));
+        block_on(store.open_bucket(&mock, "media".into(), String::new()));
         assert_eq!(store.objects.data().unwrap().entries.len(), 1);
-
         block_on(store.open_bucket_with_options(
             &mock,
             "media".into(),
             String::new(),
+            false,
             false,
             Some("tok2".into()),
             true,
         ));
-        let list = store.objects.data().unwrap();
-        assert_eq!(list.entries.len(), 2);
-        assert!(!list.is_truncated);
+        assert_eq!(store.objects.data().unwrap().entries.len(), 2);
     }
 }

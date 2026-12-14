@@ -144,7 +144,15 @@ pub struct GateTokenEntry {
     #[serde(default)]
     pub expires_at: i64,
     #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
     pub revoked_at: Option<i64>,
+}
+
+impl GateTokenEntry {
+    pub fn is_revoked(&self) -> bool {
+        self.revoked || self.revoked_at.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +190,42 @@ pub struct GateJwksKey {
     pub kty: String,
     #[serde(default)]
     pub active: bool,
+    #[serde(default)]
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateJwksDoc {
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub algorithms: Vec<String>,
+    #[serde(default)]
+    pub mldsa65_public_key: Option<String>,
+    #[serde(default)]
+    pub keys: Vec<GateJwksKey>,
+    #[serde(default)]
+    pub raw_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateMetrics {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub auth_ok_total: u64,
+    #[serde(default)]
+    pub auth_denied_total: u64,
+    #[serde(default)]
+    pub tokens_minted_total: u64,
+    #[serde(default)]
+    pub tokens_revoked_total: u64,
+    #[serde(default)]
+    pub forward_auth_ok_total: u64,
+    #[serde(default)]
+    pub forward_auth_denied_total: u64,
+    #[serde(default)]
+    pub kanidm_proxied_total: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -190,6 +234,10 @@ pub struct GateSnapshot {
     pub readyz: ReadyzInfo,
     #[serde(default)]
     pub jwks_keys: Vec<GateJwksKey>,
+    #[serde(default)]
+    pub jwks: GateJwksDoc,
+    #[serde(default)]
+    pub metrics: GateMetrics,
     #[serde(default)]
     pub persons: Vec<IdPerson>,
     #[serde(default)]
@@ -235,6 +283,18 @@ pub struct UpdatePersonReq {
     pub mail: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetTokenReq {
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonSshKeyReq {
+    pub tag: String,
+    pub pubkey: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateGroupReq {
     pub name: String,
@@ -254,7 +314,35 @@ pub struct CreateGateTokenReq {
     #[serde(default)]
     pub audiences: Vec<String>,
     #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
     pub claims: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenExchangeReq {
+    pub subject_token: String,
+    pub audience: String,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub alg: Option<String>,
+    #[serde(default)]
+    pub claims: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenExchangeResp {
+    pub token: String,
+    pub jti: String,
+    pub sub: String,
+    pub alg: String,
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub expires_in: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,6 +361,16 @@ pub struct UpsertPolicyReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddRedirectUrlReq {
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2ScopeMapReq {
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2ClaimMapReq {
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +419,8 @@ pub struct CreateSaTokenReq {
     pub label: String,
     #[serde(default)]
     pub read_write: bool,
+    #[serde(default)]
+    pub expiry_days: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,4 +431,25 @@ pub struct DomainDisplayNameReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviveReq {
     pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateSshKeyItem {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddGateSshKeyReq {
+    pub name: String,
+    pub public_key: String,
+    #[serde(default)]
+    pub audiences: Option<Vec<String>>,
+    #[serde(default)]
+    pub claims: Option<serde_json::Value>,
 }

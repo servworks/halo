@@ -2,7 +2,7 @@
 
 use crate::protocol::{
     CreateFolderReq, CreateOrgReq, CreateRepoReq, GitFolder, GitOrgSummary, GitRepoSummary,
-    GitUserSummary, OrgMemberReq, RenameFolderReq, RepoTab, VecoOverview,
+    GitUserSummary, LiveEvent, OrgMemberReq, RenameFolderReq, RepoTab, SearchOptions, VecoOverview,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
@@ -11,7 +11,7 @@ use crate::web::{
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, copy_to_clipboard},
+    kit::{Badge, ConfirmButton, EmptyState, Icon, LiveStatusPill, copy_to_clipboard},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -246,7 +246,8 @@ fn render_repo_flex_row(
         sub.to_owned()
     };
     let full = r.full_name.clone();
-    let has_badges = r.private || r.archived || r.radicle_published || !r.mirrors.is_empty();
+    let show_rad = !r.private && r.radicle_published;
+    let has_badges = r.private || r.archived || show_rad || !r.mirrors.is_empty();
 
     rsx! {
         div { class: "flex-item",
@@ -273,7 +274,7 @@ fn render_repo_flex_row(
                         span { class: "tag-list",
                             if r.private { Badge { label: "private".to_owned(), tone: StatusTone::Warn } }
                             if r.archived { Badge { label: "archived".to_owned(), tone: StatusTone::None } }
-                            if r.radicle_published { Badge { label: "radicle".to_owned(), tone: StatusTone::Ok } }
+                            if show_rad { Badge { label: "radicle".to_owned(), tone: StatusTone::Ok } }
                             if !r.mirrors.is_empty() { Badge { label: "mirror".to_owned(), tone: StatusTone::None } }
                         }
                     }
@@ -332,6 +333,8 @@ fn NamespaceMainPane(
     let mut new_repo_folder = use_signal(String::new);
     let mut new_repo_name = use_signal(String::new);
     let mut new_repo_desc = use_signal(String::new);
+    let mut new_repo_tpl = use_signal(String::new);
+    let mut new_repo_branch = use_signal(|| "main".to_owned());
     let mut new_repo_priv = use_signal(|| false);
 
     let root_repos: Vec<&GitRepoSummary> = ov
@@ -662,6 +665,21 @@ fn NamespaceMainPane(
                             value: "{new_repo_desc}",
                             oninput: move |e| new_repo_desc.set(e.value()),
                         }
+                        label { "template repository (optional)" }
+                        select {
+                            value: "{new_repo_tpl}",
+                            onchange: move |e| new_repo_tpl.set(e.value()),
+                            option { value: "", "None (empty repository)" }
+                            for r in &ov.repos {
+                                option { value: "{r.full_name}", "{r.full_name}" }
+                            }
+                        }
+                        label { "default branch" }
+                        input {
+                            placeholder: "main",
+                            value: "{new_repo_branch}",
+                            oninput: move |e| new_repo_branch.set(e.value()),
+                        }
                     }
                     div { class: "options",
                         label { class: "choice",
@@ -703,6 +721,12 @@ fn NamespaceMainPane(
                                             name: new_repo_name().trim().to_owned(),
                                             description: new_repo_desc().trim().to_owned(),
                                             private: new_repo_priv(),
+                                            template: Some(new_repo_tpl().trim().to_owned())
+                                                .filter(|s| !s.is_empty()),
+                                            default_branch: Some(
+                                                new_repo_branch().trim().to_owned(),
+                                            )
+                                            .filter(|s| !s.is_empty()),
                                         };
                                         let client = c.clone();
                                         spawn(async move {
@@ -1221,6 +1245,8 @@ pub fn ExplorePage(
     let mut nr_folder = use_signal(String::new);
     let mut nr_name = use_signal(String::new);
     let mut nr_desc = use_signal(String::new);
+    let mut nr_tpl = use_signal(String::new);
+    let mut nr_branch = use_signal(|| "main".to_owned());
     let mut nr_priv = use_signal(|| false);
 
     let mut no_name = use_signal(String::new);
@@ -1271,7 +1297,10 @@ pub fn ExplorePage(
     let repos = &ov.repos;
     let orgs = &ov.orgs;
     let mirrored_n = repos.iter().filter(|r| !r.mirrors.is_empty()).count();
-    let radicle_n = repos.iter().filter(|r| r.radicle_published).count();
+    let radicle_n = repos
+        .iter()
+        .filter(|r| !r.private && r.radicle_published)
+        .count();
     let private_n = repos.iter().filter(|r| r.private).count();
 
     let mut owners: Vec<String> = Vec::new();
@@ -1291,7 +1320,7 @@ pub fn ExplorePage(
             if kind() == "mirrored" && r.mirrors.is_empty() {
                 return false;
             }
-            if kind() == "radicle" && !r.radicle_published {
+            if kind() == "radicle" && (r.private || !r.radicle_published) {
                 return false;
             }
             if kind() == "private" && !r.private {
@@ -1378,10 +1407,19 @@ pub fn ExplorePage(
                     span { class: "label", "Organizations" }
                     span { class: "count", "{orgs.len()}" }
                 }
+                button {
+                    r#type: "button",
+                    class: if sub() == "activity" { "on" } else { "" },
+                    onclick: move |_| sub.set("activity".to_owned()),
+                    Icon { name: "activity".to_owned(), size: 15 }
+                    span { class: "label", "Live Activity" }
+                }
             }
         }
 
-        if sub() == "orgs" {
+        if sub() == "activity" {
+            LiveActivityFeed { transport: transport.clone(), store }
+        } else if sub() == "orgs" {
             div { class: "toolbar",
                 div { class: "joined",
                     input {
@@ -1684,6 +1722,17 @@ pub fn ExplorePage(
                                     input { placeholder: "my-tool", value: "{nr_name}", oninput: move |e| nr_name.set(e.value()) }
                                     label { "description" }
                                     input { placeholder: "Short description", value: "{nr_desc}", oninput: move |e| nr_desc.set(e.value()) }
+                                    label { "template repository (optional)" }
+                                    select {
+                                        value: "{nr_tpl}",
+                                        onchange: move |e| nr_tpl.set(e.value()),
+                                        option { value: "", "None (empty repository)" }
+                                        for r in repos {
+                                            option { value: "{r.full_name}", "{r.full_name}" }
+                                        }
+                                    }
+                                    label { "default branch" }
+                                    input { placeholder: "main", value: "{nr_branch}", oninput: move |e| nr_branch.set(e.value()) }
                                 }
                                 div { class: "options",
                                     label { class: "choice",
@@ -1715,6 +1764,12 @@ pub fn ExplorePage(
                                                         name: nr_name().trim().to_owned(),
                                                         description: nr_desc().trim().to_owned(),
                                                         private: nr_priv(),
+                                                        template: Some(nr_tpl().trim().to_owned())
+                                                            .filter(|s| !s.is_empty()),
+                                                        default_branch: Some(
+                                                            nr_branch().trim().to_owned(),
+                                                        )
+                                                        .filter(|s| !s.is_empty()),
                                                     };
                                                     let client = c.clone();
                                                     spawn(async move {
@@ -2519,7 +2574,11 @@ pub fn RadicleHubPage(
     let Some(ov) = current.overview.data().cloned() else {
         return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading Radicle…" } } };
     };
-    let published: Vec<&GitRepoSummary> = ov.repos.iter().filter(|r| r.radicle_published).collect();
+    let published: Vec<&GitRepoSummary> = ov
+        .repos
+        .iter()
+        .filter(|r| !r.private && r.radicle_published)
+        .collect();
     let rs = &ov.radicle_status;
 
     rsx! {
@@ -2657,6 +2716,346 @@ pub fn RadicleHubPage(
 }
 
 // ---------------------------------------------------------------------------
+// Live SSE Activity Feed (/bff/v1/veco/events)
+// ---------------------------------------------------------------------------
+
+fn classify_event_category(event_type: &str) -> &'static str {
+    let low = event_type.to_ascii_lowercase();
+    if low.contains("push") || low.contains("commit") || low.contains("ref") || low.contains("tag")
+    {
+        "push"
+    } else if low.contains("issue")
+        || low.contains("patch")
+        || low.contains("cob")
+        || low.contains("comment")
+        || low.contains("review")
+    {
+        "cob"
+    } else if low.contains("ci") || low.contains("status") || low.contains("check") {
+        "ci"
+    } else {
+        "repo"
+    }
+}
+
+fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
+    let ev_name = val
+        .get("event")
+        .and_then(|v| v.as_str())
+        .unwrap_or("message");
+    let raw_data = val.get("data").and_then(|v| v.as_str()).unwrap_or("");
+    let parsed = serde_json::from_str::<serde_json::Value>(raw_data).ok();
+    let obj = parsed.as_ref();
+    let event_type = obj
+        .and_then(|o| {
+            o.get("type")
+                .or_else(|| o.get("event"))
+                .or_else(|| o.get("kind"))
+                .and_then(|v| v.as_str())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ev_name)
+        .to_owned();
+    let repo = obj
+        .and_then(|o| {
+            o.get("repo")
+                .or_else(|| o.get("path"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let actor = obj
+        .and_then(|o| {
+            o.get("actor")
+                .or_else(|| o.get("user"))
+                .or_else(|| o.get("pusher"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let ref_name = obj
+        .and_then(|o| {
+            o.get("ref")
+                .or_else(|| o.get("branch"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let commit_sha = obj
+        .and_then(|o| {
+            o.get("commit")
+                .or_else(|| o.get("sha"))
+                .or_else(|| o.get("oid"))
+                .or_else(|| o.get("after"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let summary = obj
+        .and_then(|o| {
+            o.get("summary")
+                .or_else(|| o.get("message"))
+                .or_else(|| o.get("title"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if !ref_name.is_empty() {
+                format!("{event_type} on {ref_name}")
+            } else if !raw_data.is_empty() {
+                raw_data.chars().take(120).collect()
+            } else {
+                event_type.clone()
+            }
+        });
+    let timestamp = obj
+        .and_then(|o| {
+            o.get("timestamp")
+                .or_else(|| o.get("at"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_owned();
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{event_type}:{repo}:{commit_sha}:{timestamp}"));
+    Some(LiveEvent {
+        id,
+        category: classify_event_category(&event_type).to_owned(),
+        event_type,
+        repo,
+        actor,
+        summary,
+        ref_name,
+        commit_sha,
+        timestamp,
+    })
+}
+
+#[component]
+fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -> Element {
+    let mut events = use_signal(Vec::<LiveEvent>::new);
+    let mut filter = use_signal(|| "all".to_owned());
+    let mut live_active = use_signal(|| true);
+    let mut conn_state = use_signal(|| "connecting".to_owned());
+    let mut reconnect_seq = use_signal(|| 0u64);
+
+    use_effect(move || {
+        let active = live_active();
+        let _seq = reconnect_seq();
+        if !active {
+            conn_state.set("paused".to_owned());
+            let _ = document::eval(
+                "if (window.__vecoSse) { window.__vecoSse.close(); window.__vecoSse = null; }",
+            );
+            return;
+        }
+        conn_state.set("connecting".to_owned());
+        spawn(async move {
+            let mut eval = document::eval(
+                r#"
+                if (window.__vecoSse) { window.__vecoSse.close(); window.__vecoSse = null; }
+                const es = new EventSource('/bff/v1/veco/events');
+                window.__vecoSse = es;
+                es.onopen = () => dioxus.send({ kind: 'status', status: 'live' });
+                es.onerror = () => dioxus.send({ kind: 'status', status: 'reconnecting' });
+                const forward = (evName) => (e) => {
+                    dioxus.send({ kind: 'event', event: evName || e.type || 'message', id: e.lastEventId || '', data: e.data || '' });
+                };
+                es.onmessage = forward('message');
+                for (const name of ['push', 'repo', 'repo.created', 'repo.deleted', 'repo.updated', 'issue', 'patch', 'cob', 'ci', 'ci.status', 'release', 'tag', 'mirror', 'radicle']) {
+                    es.addEventListener(name, forward(name));
+                }
+                "#,
+            );
+            while let Ok(msg) = eval.recv::<serde_json::Value>().await {
+                if !live_active() {
+                    break;
+                }
+                match msg.get("kind").and_then(|v| v.as_str()) {
+                    Some("status") => {
+                        if let Some(st) = msg.get("status").and_then(|v| v.as_str()) {
+                            conn_state.set(st.to_owned());
+                        }
+                    }
+                    Some("event") => {
+                        conn_state.set("live".to_owned());
+                        if let Some(ev) = parse_live_event_msg(&msg) {
+                            let mut list = events.write();
+                            list.insert(0, ev);
+                            if list.len() > 100 {
+                                list.truncate(100);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    });
+
+    let all_ev = events();
+    let f_now = filter();
+    let shown: Vec<LiveEvent> = all_ev
+        .iter()
+        .filter(|e| f_now == "all" || e.category == f_now)
+        .cloned()
+        .collect();
+    let push_n = all_ev.iter().filter(|e| e.category == "push").count();
+    let cob_n = all_ev.iter().filter(|e| e.category == "cob").count();
+    let ci_n = all_ev.iter().filter(|e| e.category == "ci").count();
+    let repo_n = all_ev.iter().filter(|e| e.category == "repo").count();
+
+    let (pill_label, pill_tone) = match conn_state().as_str() {
+        "live" => ("Live stream".to_owned(), StatusTone::Ok),
+        "paused" => ("Paused".to_owned(), StatusTone::None),
+        "reconnecting" => ("Reconnecting…".to_owned(), StatusTone::Warn),
+        _ => ("Connecting…".to_owned(), StatusTone::Warn),
+    };
+
+    rsx! {
+        div { class: "toolbar live-feed-toolbar",
+            div { class: "filter-pills", style: "margin:0",
+                for (id, label, cnt) in [
+                    ("all", "All", all_ev.len()),
+                    ("push", "Push", push_n),
+                    ("cob", "COB", cob_n),
+                    ("ci", "CI", ci_n),
+                    ("repo", "Repo", repo_n),
+                ] {
+                    button {
+                        r#type: "button",
+                        class: if filter() == id { "fpill on" } else { "fpill" },
+                        onclick: move |_| filter.set(id.to_owned()),
+                        span { "{label}" }
+                        b { "{cnt}" }
+                    }
+                }
+            }
+            div { class: "inline-actions", style: "gap:8px;margin-left:auto",
+                LiveStatusPill {
+                    label: pill_label,
+                    active: live_active(),
+                    tone: pill_tone,
+                    on_toggle: EventHandler::new(move |_| live_active.set(!live_active())),
+                    on_refresh: EventHandler::new(move |_| {
+                        live_active.set(true);
+                        reconnect_seq.set(reconnect_seq() + 1);
+                    }),
+                }
+                if !all_ev.is_empty() {
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| events.set(Vec::new()),
+                        "Clear"
+                    }
+                }
+            }
+        }
+
+        div { class: "gbox",
+            div { class: "gbox-head",
+                span { class: "inline-actions",
+                    Icon { name: "activity".to_owned(), size: 15 }
+                    span { "Live Repository & Forge Events ({shown.len()})" }
+                }
+            }
+            if shown.is_empty() {
+                EmptyState {
+                    icon: "activity".to_owned(),
+                    title: "Listening for live events".to_owned(),
+                    hint: "Pushes, issues, patches, CI checks, and repository changes stream here in real time via SSE.".to_owned(),
+                }
+            } else {
+                div { class: "activity-list",
+                    for ev in shown {
+                        {
+                            let tone = match ev.category.as_str() {
+                                "push" => StatusTone::Ok,
+                                "ci" => StatusTone::Warn,
+                                _ => StatusTone::None,
+                            };
+                            let repo_open = ev.repo.clone();
+                            let repo_for_sha = ev.repo.clone();
+                            let sha_open = ev.commit_sha.clone();
+                            let t_repo = transport.clone();
+                            let t_sha = transport.clone();
+                            let avatar = ev
+                                .actor
+                                .chars()
+                                .next()
+                                .or_else(|| ev.event_type.chars().next())
+                                .unwrap_or('V')
+                                .to_ascii_uppercase()
+                                .to_string();
+                            let sha7: String = ev.commit_sha.chars().take(7).collect();
+                            rsx! {
+                                div { class: "activity-item",
+                                    span { class: "activity-avatar", "{avatar}" }
+                                    div { class: "activity-body",
+                                        div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                            Badge { label: ev.event_type.clone(), tone }
+                                            if !ev.actor.is_empty() {
+                                                strong { "{ev.actor}" }
+                                            }
+                                            if !ev.repo.is_empty() {
+                                                a {
+                                                    class: "row-link",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        open_repo_action(
+                                                            repo_open.clone(),
+                                                            RepoTab::Code,
+                                                            t_repo.clone(),
+                                                            store,
+                                                        );
+                                                    },
+                                                    "{ev.repo}"
+                                                }
+                                            }
+                                            if !ev.commit_sha.is_empty() && !ev.repo.is_empty() {
+                                                a {
+                                                    class: "commit-sha",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        let c = t_sha.clone();
+                                                        let rn = repo_for_sha.clone();
+                                                        let sha = sha_open.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            st.open_repo(&c, rn.clone(), RepoTab::Commits).await;
+                                                            if let Ok(detail) = st.fetch_commit_detail(&c, &rn, &sha).await {
+                                                                st.active_commit = Some(detail);
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "{sha7}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "mute", "{ev.summary}" }
+                                    }
+                                    if !ev.timestamp.is_empty() {
+                                        span { class: "activity-time", "{rel_time(&ev.timestamp)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Global Code Search (/search)
 // ---------------------------------------------------------------------------
 
@@ -2667,7 +3066,15 @@ pub fn GlobalSearchPage(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut query = use_signal(String::new);
+    let mut scope_repo = use_signal(String::new);
+    let mut use_regex = use_signal(|| false);
+    let mut search_commits = use_signal(|| false);
     let current = store.read().clone();
+    let repos: Vec<String> = current
+        .overview
+        .data()
+        .map(|o| o.repos.iter().map(|r| r.full_name.clone()).collect())
+        .unwrap_or_default();
 
     let run_search = {
         let c = transport.clone();
@@ -2676,10 +3083,17 @@ pub fn GlobalSearchPage(
             if q.is_empty() {
                 return;
             }
+            let opts = SearchOptions {
+                query: q,
+                repo: Some(scope_repo()).filter(|s| !s.is_empty()),
+                commits: search_commits(),
+                regex: use_regex(),
+                limit: Some(100),
+            };
             let client = c.clone();
             spawn(async move {
                 let mut st = store.read().clone();
-                if let Err(e) = st.search(&client, &q).await {
+                if let Err(e) = st.search_with(&client, &opts).await {
                     on_flash.call(Flash::error(e.message));
                 }
                 store.set(st);
@@ -2699,7 +3113,13 @@ pub fn GlobalSearchPage(
         div { class: "toolbar",
             div { class: "joined",
                 input {
-                    placeholder: "Search across all repositories…",
+                    placeholder: if search_commits() {
+                        "Search commit messages…"
+                    } else if use_regex() {
+                        "Regex pattern across repositories…"
+                    } else {
+                        "Search across all repositories…"
+                    },
                     value: "{query}",
                     oninput: move |e| query.set(e.value()),
                     onkeydown: {
@@ -2711,6 +3131,15 @@ pub fn GlobalSearchPage(
                         }
                     },
                 }
+                select {
+                    aria_label: "Repository scope",
+                    value: "{scope_repo}",
+                    onchange: move |e| scope_repo.set(e.value()),
+                    option { value: "", "All repositories" }
+                    for r in &repos {
+                        option { value: "{r}", "{r}" }
+                    }
+                }
                 button {
                     r#type: "button",
                     class: "ghost",
@@ -2718,15 +3147,44 @@ pub fn GlobalSearchPage(
                     Icon { name: "search".to_owned(), size: 15 }
                 }
             }
+            div { class: "seg", role: "group",
+                button {
+                    r#type: "button",
+                    class: if !search_commits() { "on" } else { "" },
+                    onclick: move |_| search_commits.set(false),
+                    "Code"
+                }
+                button {
+                    r#type: "button",
+                    class: if search_commits() { "on" } else { "" },
+                    onclick: move |_| search_commits.set(true),
+                    "Commits"
+                }
+            }
+            button {
+                r#type: "button",
+                class: if use_regex() { "gbtn sm on" } else { "gbtn sm" },
+                title: "Toggle regular expression matching",
+                onclick: move |_| use_regex.set(!use_regex()),
+                code { ".*" }
+                span { "Regex" }
+            }
         }
         match &current.search_hits {
             LoadState::Ready(hits) if !hits.is_empty() => rsx! {
                 div { class: "gbox",
-                    div { class: "gbox-head", span { "{hits.len()} matching lines" } }
+                    div { class: "gbox-head", span { "{hits.len()} matching result(s)" } }
                     for h in hits {
                         {
                             let r_full = h.repo.clone();
                             let f_path = h.path.clone();
+                            let line_n = h.line_no as usize;
+                            let is_commit = h.kind == "commit" || !h.commit_oid.is_empty();
+                            let commit_sha = if h.commit_oid.is_empty() {
+                                h.path.clone()
+                            } else {
+                                h.commit_oid.clone()
+                            };
                             let t = transport.clone();
                             rsx! {
                                 div { class: "gbox-row",
@@ -2739,17 +3197,30 @@ pub fn GlobalSearchPage(
                                                 let c = t.clone();
                                                 let rn = r_full.clone();
                                                 let fp = f_path.clone();
+                                                let csha = commit_sha.clone();
                                                 spawn(async move {
                                                     let mut st = store.read().clone();
-                                                    st.open_repo(&c, rn.clone(), RepoTab::Code).await;
-                                                    let gref = st.active_ref.clone();
-                                                    if let Ok(b) = st.fetch_blob(&c, &rn, gref.as_deref(), &fp).await {
-                                                        st.blob = Some(b);
+                                                    if is_commit && !csha.is_empty() {
+                                                        st.open_repo(&c, rn.clone(), RepoTab::Commits).await;
+                                                        if let Ok(detail) = st.fetch_commit_detail(&c, &rn, &csha).await {
+                                                            st.active_commit = Some(detail);
+                                                        }
+                                                    } else {
+                                                        st.open_repo(&c, rn.clone(), RepoTab::Code).await;
+                                                        let gref = st.active_ref.clone();
+                                                        if let Ok(b) = st.fetch_blob(&c, &rn, gref.as_deref(), &fp).await {
+                                                            st.blob = Some(b);
+                                                            st.pending_line = Some(line_n.max(1));
+                                                        }
                                                     }
                                                     store.set(st);
                                                 });
                                             },
-                                            "{h.repo} · {h.path}:{h.line_no}"
+                                            if is_commit {
+                                                "{h.repo} · commit {h.commit_oid.chars().take(10).collect::<String>()}"
+                                            } else {
+                                                "{h.repo} · {h.path}#L{h.line_no}"
+                                            }
                                         }
                                         code { class: "mute", "{h.snippet}" }
                                     }
@@ -2760,7 +3231,7 @@ pub fn GlobalSearchPage(
                 }
             },
             LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matches found." } } },
-            _ => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Enter a query to search repository source code." } } },
+            _ => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Enter a query to search repository source code or commits." } } },
         }
     }
 }

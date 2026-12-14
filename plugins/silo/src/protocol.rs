@@ -4,6 +4,44 @@ use halo_protocol::ReadyzInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiloBucketPermissions {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub delete: bool,
+    #[serde(default)]
+    pub admin: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiloPrefixPermissions {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub delete: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiloAccess {
+    #[serde(default)]
+    pub create_bucket: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buckets: BTreeMap<String, SiloBucketPermissions>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefixes: BTreeMap<String, SiloPrefixPermissions>,
+}
+
+impl SiloAccess {
+    pub fn is_empty(&self) -> bool {
+        !self.create_bucket && self.buckets.is_empty() && self.prefixes.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BucketSummary {
     pub name: String,
@@ -59,21 +97,9 @@ pub struct CorsRule {
     #[serde(default)]
     pub headers: Vec<String>,
     #[serde(default)]
+    pub expose_headers: Vec<String>,
+    #[serde(default)]
     pub max_age_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventRule {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub arn: String,
-    #[serde(default)]
-    pub events: Vec<String>,
-    #[serde(default)]
-    pub prefix: String,
-    #[serde(default)]
-    pub suffix: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,15 +118,15 @@ pub struct BucketConfig {
     #[serde(default)]
     pub encryption: String,
     #[serde(default)]
-    pub object_lock_enabled: bool,
+    pub policy: Option<String>,
     #[serde(default)]
-    pub default_retention: Option<String>,
+    pub policy_is_public: bool,
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
     #[serde(default)]
     pub lifecycle_rules: Vec<LifecycleRule>,
     #[serde(default)]
     pub cors_rules: Vec<CorsRule>,
-    #[serde(default)]
-    pub event_rules: Vec<EventRule>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +162,8 @@ pub struct ObjectListResult {
     pub is_truncated: bool,
     #[serde(default)]
     pub versions: bool,
+    #[serde(default)]
+    pub recursive: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +172,12 @@ pub struct ObjectStat {
     pub key: String,
     pub size_bytes: u64,
     pub content_type: String,
+    #[serde(default)]
+    pub cache_control: Option<String>,
+    #[serde(default)]
+    pub content_disposition: Option<String>,
+    #[serde(default)]
+    pub content_encoding: Option<String>,
     #[serde(default)]
     pub etag: Option<String>,
     #[serde(default)]
@@ -156,6 +190,26 @@ pub struct ObjectStat {
     pub metadata: BTreeMap<String, String>,
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartUploadItem {
+    pub key: String,
+    pub upload_id: String,
+    #[serde(default)]
+    pub initiated: Option<String>,
+    #[serde(default)]
+    pub storage_class: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartPartItem {
+    pub part_number: u32,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +271,13 @@ pub struct IdpProvider {
     pub endpoint: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiloMetrics {
+    pub s3_requests_total: u64,
+    pub s3_authz_denied_total: u64,
+    pub tokens_issued_total: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClusterInfo {
     pub mode: String,
@@ -247,6 +308,8 @@ pub struct ClusterInfo {
     pub scanner: Option<ScannerSummary>,
     #[serde(default)]
     pub idp_providers: Vec<IdpProvider>,
+    #[serde(default)]
+    pub metrics: Option<SiloMetrics>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,15 +320,9 @@ pub struct S3KeySummary {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub description: String,
-    #[serde(default)]
     pub revoked: bool,
     #[serde(default)]
     pub revoked_at: Option<i64>,
-    #[serde(default)]
-    pub ephemeral: bool,
-    #[serde(default)]
-    pub scopes: Vec<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -282,6 +339,26 @@ pub struct CreatedAccessKey {
     pub name: String,
     #[serde(default)]
     pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StsCredentialsReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<SiloAccess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MintedStsCredentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub endpoint: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,8 +385,6 @@ pub struct CreateBucketReq {
     pub quota_bytes: Option<u64>,
     #[serde(default)]
     pub versioning: bool,
-    #[serde(default)]
-    pub object_lock: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,20 +401,11 @@ pub struct UpdateBucketReq {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateAccessKeyReq {
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub access_key: Option<String>,
-    #[serde(default)]
-    pub secret_key: Option<String>,
-    #[serde(default)]
-    pub expiry: Option<String>,
-    #[serde(default)]
-    pub scopes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<SiloAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +451,22 @@ pub struct ObjectTagsReq {
     pub tags: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectMetadataReq {
+    pub key: String,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    pub content_type: String,
+    #[serde(default)]
+    pub cache_control: Option<String>,
+    #[serde(default)]
+    pub content_disposition: Option<String>,
+    #[serde(default)]
+    pub content_encoding: Option<String>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyObjectReq {
     pub key: String,
@@ -392,9 +474,33 @@ pub struct CopyObjectReq {
     pub dest_key: String,
     #[serde(default)]
     pub move_object: bool,
+    #[serde(default)]
+    pub version_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LifecyclePutReq {
     pub rules: Vec<LifecycleRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorsPutReq {
+    pub rules: Vec<CorsRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BucketPolicyPutReq {
+    #[serde(default)]
+    pub policy: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BucketEncryptionPutReq {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BucketTagsPutReq {
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
 }

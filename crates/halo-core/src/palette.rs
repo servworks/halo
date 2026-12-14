@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub enum PaletteKind {
     Service,
     Route,
+    Entity,
     Action,
 }
 
@@ -28,6 +29,44 @@ pub struct PaletteState {
     pub query: String,
     pub selected: usize,
     items: Vec<PaletteItem>,
+    dynamic_items: Vec<PaletteItem>,
+}
+
+fn fuzzy_score(item: &PaletteItem, q: &str) -> Option<u32> {
+    let label = item.label.to_ascii_lowercase();
+    let desc = item.description.to_ascii_lowercase();
+    let target = item.target.to_ascii_lowercase();
+    if label == q {
+        return Some(100);
+    }
+    if label.starts_with(q) {
+        return Some(90);
+    }
+    if label
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(q))
+    {
+        return Some(80);
+    }
+    if label.contains(q) {
+        return Some(70);
+    }
+    if desc.contains(q) {
+        return Some(50);
+    }
+    if target.contains(q) {
+        return Some(40);
+    }
+    let mut qi = q.chars().peekable();
+    for ch in label.chars() {
+        if qi.peek() == Some(&ch) {
+            qi.next();
+        }
+    }
+    if qi.peek().is_none() && q.len() >= 2 {
+        return Some(25);
+    }
+    None
 }
 
 impl PaletteState {
@@ -37,38 +76,11 @@ impl PaletteState {
         plugins: &[PluginManifest],
         extra_routes: Vec<PaletteItem>,
     ) -> Self {
-        let mut items = Vec::with_capacity(SERVICES.len() + plugins.len() + extra_routes.len());
+        let mut items = Vec::with_capacity(SERVICES.len() + plugins.len() + extra_routes.len() + 8);
         let mut seen = BTreeSet::new();
-
-        for svc in SERVICES {
-            seen.insert(svc.id.to_owned());
-            items.push(PaletteItem {
-                id: format!("svc:{}", svc.id),
-                label: svc.name.to_owned(),
-                description: svc.description.to_owned(),
-                icon: svc.icon.to_owned(),
-                kind: PaletteKind::Service,
-                target: svc.url.to_owned(),
-                is_current: svc.id == active_id,
-            });
-        }
-
         let mut seen_targets = BTreeSet::new();
+
         for plugin in plugins {
-            if seen.insert(plugin.id.clone()) {
-                items.push(PaletteItem {
-                    id: format!("plugin:{}", plugin.id),
-                    label: plugin.title.clone(),
-                    description: plugin.description.clone(),
-                    icon: plugin.icon.clone(),
-                    kind: PaletteKind::Service,
-                    target: plugin
-                        .url
-                        .clone()
-                        .unwrap_or_else(|| format!("/?app={}", plugin.id)),
-                    is_current: plugin.id == active_id,
-                });
-            }
             if plugin.id == active_id {
                 for cmd in &plugin.commands {
                     if seen_targets.insert(cmd.target.clone()) {
@@ -91,11 +103,122 @@ impl PaletteState {
                 items.push(extra);
             }
         }
+
+        for svc in SERVICES {
+            seen.insert(svc.id.to_owned());
+            items.push(PaletteItem {
+                id: format!("svc:{}", svc.id),
+                label: svc.name.to_owned(),
+                description: svc.description.to_owned(),
+                icon: svc.icon.to_owned(),
+                kind: PaletteKind::Service,
+                target: svc.url.to_owned(),
+                is_current: svc.id == active_id,
+            });
+        }
+
+        for plugin in plugins {
+            if seen.insert(plugin.id.clone()) {
+                items.push(PaletteItem {
+                    id: format!("plugin:{}", plugin.id),
+                    label: plugin.title.clone(),
+                    description: plugin.description.clone(),
+                    icon: plugin.icon.clone(),
+                    kind: PaletteKind::Service,
+                    target: plugin
+                        .url
+                        .clone()
+                        .unwrap_or_else(|| format!("/?app={}", plugin.id)),
+                    is_current: plugin.id == active_id,
+                });
+            }
+        }
+
+        let actions = [
+            (
+                "act:theme-dark",
+                "Theme: Dark",
+                "Switch appearance to dark mode",
+                "settings",
+                "action:theme:dark",
+            ),
+            (
+                "act:theme-light",
+                "Theme: Light",
+                "Switch appearance to light mode",
+                "settings",
+                "action:theme:light",
+            ),
+            (
+                "act:theme-system",
+                "Theme: System",
+                "Follow operating system theme",
+                "settings",
+                "action:theme:system",
+            ),
+            (
+                "act:zoom-in",
+                "Zoom In",
+                "Increase interface scale (+10%)",
+                "plus",
+                "action:zoom:in",
+            ),
+            (
+                "act:zoom-out",
+                "Zoom Out",
+                "Decrease interface scale (-10%)",
+                "filter",
+                "action:zoom:out",
+            ),
+            (
+                "act:zoom-reset",
+                "Zoom Reset",
+                "Reset interface scale to 100%",
+                "refresh",
+                "action:zoom:reset",
+            ),
+            (
+                "act:accent",
+                "Randomize Accent Color",
+                "Pick a fresh accent hue across services",
+                "tag",
+                "action:accent:random",
+            ),
+            (
+                "act:shortcuts",
+                "Keyboard Shortcuts",
+                "Show global and page keyboard bindings (?)",
+                "terminal",
+                "action:shortcuts",
+            ),
+        ];
+        for (id, label, desc, icon, target) in actions {
+            items.push(PaletteItem {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                description: desc.to_owned(),
+                icon: icon.to_owned(),
+                kind: PaletteKind::Action,
+                target: target.to_owned(),
+                is_current: false,
+            });
+        }
+
         Self {
             open: false,
             query: String::new(),
             selected: 0,
             items,
+            dynamic_items: Vec::new(),
+        }
+    }
+
+    /// Replaces dynamic plugin-contributed search items while keeping base routes and services intact.
+    pub fn set_dynamic_items(&mut self, items: Vec<PaletteItem>) {
+        self.dynamic_items = items;
+        let len = self.filtered().len();
+        if self.selected >= len {
+            self.selected = 0;
         }
     }
 
@@ -127,16 +250,22 @@ impl PaletteState {
     pub fn filtered(&self) -> Vec<&PaletteItem> {
         let q = self.query.trim().to_ascii_lowercase();
         if q.is_empty() {
-            return self.items.iter().collect();
+            let mut out = Vec::with_capacity(self.items.len() + self.dynamic_items.len());
+            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Route));
+            out.extend(self.dynamic_items.iter().take(12));
+            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Service));
+            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Action));
+            return out;
         }
-        self.items
+        let mut scored: Vec<(u32, usize, &PaletteItem)> = self
+            .items
             .iter()
-            .filter(|item| {
-                item.label.to_ascii_lowercase().contains(&q)
-                    || item.description.to_ascii_lowercase().contains(&q)
-                    || item.target.to_ascii_lowercase().contains(&q)
-            })
-            .collect()
+            .chain(self.dynamic_items.iter())
+            .enumerate()
+            .filter_map(|(idx, item)| fuzzy_score(item, &q).map(|score| (score, idx, item)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, item)| item).collect()
     }
 
     pub fn move_down(&mut self) {

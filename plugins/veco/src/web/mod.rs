@@ -6,12 +6,12 @@ mod explore;
 mod settings;
 
 use crate::highlight::{detect_language, highlight_line};
-use crate::protocol::{GitRepoSummary, MirrorLink, RepoTab};
+use crate::protocol::{ForkRepoReq, GitRepoSummary, MirrorLink, RepoTab};
 use crate::state::VecoStore;
 use dioxus::prelude::*;
-use halo_core::format::format_ago_iso;
+use halo_core::{PaletteItem, PaletteKind, format::format_ago_iso};
 use halo_plugin::{
-    kit::{Badge, Icon, page_now_secs},
+    kit::{Badge, Icon, ShortcutHint, page_now_secs, set_palette_items, set_plugin_shortcuts},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone, routes::encode_repo_id};
@@ -126,11 +126,150 @@ pub fn VecoView(
     let mut page = use_signal(VecoPage::default);
     let mut active_settings_sub = use_signal(|| "options".to_owned());
 
-    // Clicking any top header tab exits the current repository or org detail view
+    // Register Veco keyboard shortcuts in the global `?` modal.
+    use_effect(move || {
+        set_plugin_shortcuts(vec![
+            ShortcutHint {
+                keys: "g c".to_owned(),
+                label: "Go to repository Code".to_owned(),
+            },
+            ShortcutHint {
+                keys: "g i".to_owned(),
+                label: "Go to repository Issues".to_owned(),
+            },
+            ShortcutHint {
+                keys: "g p".to_owned(),
+                label: "Go to repository Patches".to_owned(),
+            },
+            ShortcutHint {
+                keys: "g r".to_owned(),
+                label: "Go to repository Releases".to_owned(),
+            },
+            ShortcutHint {
+                keys: "g w".to_owned(),
+                label: "Go to repository Wiki".to_owned(),
+            },
+            ShortcutHint {
+                keys: "g s".to_owned(),
+                label: "Go to repository Settings".to_owned(),
+            },
+            ShortcutHint {
+                keys: "t".to_owned(),
+                label: "Focus Go to file finder".to_owned(),
+            },
+            ShortcutHint {
+                keys: "s".to_owned(),
+                label: "Focus repository code search".to_owned(),
+            },
+        ]);
+    });
+
+    // Global keyboard shortcut listener (`g c/i/p/r/w/s`, `t`, `s`).
+    let t_keys = transport.clone();
+    use_effect(move || {
+        let client = t_keys.clone();
+        spawn(async move {
+            let mut eval = document::eval(
+                r#"
+                if (window.__vecoKeyHandler) {
+                    window.removeEventListener('keydown', window.__vecoKeyHandler);
+                }
+                let chord = '';
+                let chordTimer = null;
+                window.__vecoKeyHandler = (e) => {
+                    if (e.ctrlKey || e.metaKey || e.altKey) return;
+                    const t = e.target;
+                    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+                    const k = e.key.toLowerCase();
+                    if (chord === 'g') {
+                        clearTimeout(chordTimer);
+                        chord = '';
+                        const map = { c: 'code', i: 'issues', p: 'patches', r: 'releases', w: 'wiki', s: 'settings' };
+                        if (map[k]) {
+                            e.preventDefault();
+                            dioxus.send('tab:' + map[k]);
+                        }
+                        return;
+                    }
+                    if (k === 'g') {
+                        chord = 'g';
+                        clearTimeout(chordTimer);
+                        chordTimer = setTimeout(() => { chord = ''; }, 900);
+                        return;
+                    }
+                    if (k === 't') {
+                        const el = document.querySelector('.goto-file-input');
+                        if (el) {
+                            e.preventDefault();
+                            el.focus();
+                            el.select();
+                        }
+                        return;
+                    }
+                    if (k === 's') {
+                        const el = document.querySelector('.side-search input');
+                        if (el) {
+                            e.preventDefault();
+                            el.focus();
+                        }
+                    }
+                };
+                window.addEventListener('keydown', window.__vecoKeyHandler);
+                "#,
+            );
+            while let Ok(msg) = eval.recv::<String>().await {
+                if let Some(target_tab) = msg.strip_prefix("tab:") {
+                    let has_repo = store.read().active_repo.is_some();
+                    if !has_repo {
+                        continue;
+                    }
+                    let next = match target_tab {
+                        "code" => RepoTab::Code,
+                        "issues" => RepoTab::Issues,
+                        "patches" => RepoTab::Patches,
+                        "releases" => RepoTab::Releases,
+                        "wiki" => RepoTab::Wiki,
+                        "settings" => {
+                            if !signed_in {
+                                continue;
+                            }
+                            RepoTab::Settings
+                        }
+                        _ => continue,
+                    };
+                    let mut st = store.read().clone();
+                    st.active_tab = next;
+                    st.blob = None;
+                    st.blame = None;
+                    st.active_commit = None;
+                    st.active_issue_num = None;
+                    st.active_patch_num = None;
+                    st.load_active_tab(&client).await;
+                    store.set(st);
+                }
+            }
+        });
+    });
+
+    // Clicking any top header tab exits the current repository or org detail view,
+    // or jumps straight into a repository when selected from `Ctrl+K` (`repo:<full_name>`).
+    let t_nav = transport.clone();
     use_effect(move || {
         let seq = nav_seq();
+        let tab_now = active_tab();
         if last_nav_seq() != seq {
             last_nav_seq.set(seq);
+            if let Some(repo_full) = tab_now.strip_prefix("repo:") {
+                let target = repo_full.to_owned();
+                let client = t_nav.clone();
+                page.set(VecoPage::Root);
+                spawn(async move {
+                    let mut st = store.read().clone();
+                    st.open_repo(&client, target, RepoTab::Code).await;
+                    store.set(st);
+                });
+                return;
+            }
             let mut st = store.write();
             st.active_repo = None;
             st.blob = None;
@@ -140,6 +279,101 @@ pub fn VecoView(
             st.active_patch_num = None;
             page.set(VecoPage::Root);
         }
+    });
+
+    // Push loaded accessible repositories + quick actions into the `Ctrl+K` palette.
+    use_effect(move || {
+        let st = store.read();
+        let mut items: Vec<PaletteItem> = vec![
+            PaletteItem {
+                id: "veco:search".to_owned(),
+                label: "Code Search".to_owned(),
+                description: "Search source code and commits".to_owned(),
+                icon: "search".to_owned(),
+                kind: PaletteKind::Action,
+                target: "tab:search".to_owned(),
+                is_current: false,
+            },
+            PaletteItem {
+                id: "veco:mirrors".to_owned(),
+                label: "Git Mirrors Hub".to_owned(),
+                description: "View mirrored repositories & sync status".to_owned(),
+                icon: "mirror".to_owned(),
+                kind: PaletteKind::Route,
+                target: "tab:mirrors".to_owned(),
+                is_current: false,
+            },
+            PaletteItem {
+                id: "veco:radicle".to_owned(),
+                label: "Radicle Node Hub".to_owned(),
+                description: "View Radicle published repositories".to_owned(),
+                icon: "radicle".to_owned(),
+                kind: PaletteKind::Route,
+                target: "tab:radicle".to_owned(),
+                is_current: false,
+            },
+        ];
+        if signed_in {
+            items.push(PaletteItem {
+                id: "veco:new-repo".to_owned(),
+                label: "New Repository".to_owned(),
+                description: "Create a Git repository".to_owned(),
+                icon: "plus".to_owned(),
+                kind: PaletteKind::Action,
+                target: "tab:new-repo".to_owned(),
+                is_current: false,
+            });
+            items.push(PaletteItem {
+                id: "veco:new-org".to_owned(),
+                label: "New Organization".to_owned(),
+                description: "Create an organization namespace".to_owned(),
+                icon: "org".to_owned(),
+                kind: PaletteKind::Action,
+                target: "tab:new-org".to_owned(),
+                is_current: false,
+            });
+        }
+        if is_admin {
+            items.push(PaletteItem {
+                id: "veco:admin".to_owned(),
+                label: "Site Administration & ACL".to_owned(),
+                description: "Doctor, ACL policy editor, audit, users".to_owned(),
+                icon: "shield".to_owned(),
+                kind: PaletteKind::Route,
+                target: "tab:admin".to_owned(),
+                is_current: false,
+            });
+        }
+        if let Some(ov) = st.overview.data() {
+            for r in ov.repos.iter().take(120) {
+                let desc = if r.description.is_empty() {
+                    if r.private {
+                        "Private repository".to_owned()
+                    } else {
+                        "Public repository".to_owned()
+                    }
+                } else {
+                    r.description.clone()
+                };
+                items.push(PaletteItem {
+                    id: format!("repo:{}", r.full_name),
+                    label: r.full_name.clone(),
+                    description: desc,
+                    icon: if r.private {
+                        "lock".to_owned()
+                    } else {
+                        "repo".to_owned()
+                    },
+                    kind: PaletteKind::Entity,
+                    target: format!("tab:repo:{}", r.full_name),
+                    is_current: st
+                        .active_repo
+                        .as_ref()
+                        .is_some_and(|a| a.full_name == r.full_name),
+                });
+            }
+        }
+        set_palette_items(items);
     });
 
     // Keep repository settings subtab synchronized with RepoTab::Mirrors / RepoTab::Radicle
@@ -175,6 +409,7 @@ pub fn VecoView(
                 repo: active.clone(),
                 active_tab: current.active_tab,
                 signed_in,
+                current_user: current_user.clone(),
                 transport: transport.clone(),
                 store,
                 page,
@@ -377,11 +612,18 @@ fn RepoShell(
     repo: GitRepoSummary,
     active_tab: RepoTab,
     signed_in: bool,
+    current_user: Option<String>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut show_fork_picker = use_signal(|| false);
+    let mut fork_owner = use_signal(|| current_user.clone().unwrap_or_default());
+    let mut fork_folder = use_signal(String::new);
+    let mut fork_name = use_signal(|| repo.name.clone());
+    let mut fork_private = use_signal(|| repo.private);
+
     let owner_segs: Vec<String> = repo
         .owner
         .trim_matches('/')
@@ -402,14 +644,26 @@ fn RepoShell(
         active_tab,
         RepoTab::Settings | RepoTab::Mirrors | RepoTab::Radicle
     );
-    let show_labels = repo.private
-        || repo.archived
-        || (repo.radicle_published && repo.radicle_rid.is_some())
-        || !repo.mirrors.is_empty();
+    let show_radicle_badge = !repo.private && repo.radicle_published && repo.radicle_rid.is_some();
+    let show_labels =
+        repo.private || repo.archived || show_radicle_badge || !repo.mirrors.is_empty();
+
+    let mut fork_owners: Vec<String> = Vec::new();
+    if let Some(u) = &current_user {
+        fork_owners.push(u.clone());
+    }
+    if let Some(ov) = store.read().overview.data() {
+        for o in &ov.orgs {
+            if !fork_owners.contains(&o.name) {
+                fork_owners.push(o.name.clone());
+            }
+        }
+    }
 
     let r_watch = repo.full_name.clone();
     let r_star = repo.full_name.clone();
     let r_fork = repo.full_name.clone();
+    let r_sync = repo.full_name.clone();
     let cur_watching = repo.watching;
     let cur_starred = repo.starred;
 
@@ -475,7 +729,7 @@ fn RepoShell(
                             if repo.archived {
                                 span { class: "repo-label-pill archived", "Archived" }
                             }
-                            if repo.radicle_published && let Some(rid) = &repo.radicle_rid {
+                            if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
                                 a {
                                     class: "title-link",
                                     href: "https://app.radicle.xyz/nodes/seed.radicle.garden/{rid}",
@@ -567,31 +821,167 @@ fn RepoShell(
                         span { class: "split-btn-count", "{repo.stars}" }
                     }
                     div { class: "split-btn",
-                        {
-                            let c = transport.clone();
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "split-btn-act",
-                                    disabled: !signed_in,
-                                    onclick: move |_| {
-                                        let client = c.clone();
-                                        let rn = r_fork.clone();
+                        button {
+                            r#type: "button",
+                            class: if show_fork_picker() { "split-btn-act on" } else { "split-btn-act" },
+                            disabled: !signed_in,
+                            onclick: move |_| {
+                                fork_name.set(repo.name.clone());
+                                fork_private.set(repo.private);
+                                show_fork_picker.set(!show_fork_picker());
+                            },
+                            Icon { name: "fork".to_owned(), size: 14 }
+                            span { "Fork" }
+                        }
+                        span { class: "split-btn-count", "{repo.forks}" }
+                    }
+                }
+            }
+
+            if let Some(upstream) = &repo.forked_from {
+                {
+                    let up_open = upstream.clone();
+                    let c_open = transport.clone();
+                    let c_sync = transport.clone();
+                    let rn_sync = r_sync.clone();
+                    rsx! {
+                        div { class: "fork-banner",
+                            span { class: "inline-actions", style: "gap:6px",
+                                Icon { name: "fork".to_owned(), size: 13 }
+                                span { class: "mute", "Forked from" }
+                                a {
+                                    class: "row-link",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        let client = c_open.clone();
+                                        let target = up_open.clone();
                                         spawn(async move {
                                             let mut st = store.read().clone();
-                                            match st.fork_repo(&client, &rn).await {
+                                            st.open_repo(&client, target, RepoTab::Code).await;
+                                            store.set(st);
+                                        });
+                                    },
+                                    "{upstream}"
+                                }
+                            }
+                            if signed_in {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm",
+                                    onclick: move |_| {
+                                        let client = c_sync.clone();
+                                        let rn = rn_sync.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.sync_fork(&client, &rn).await {
                                                 Ok(res) => on_flash.call(Flash::success(res.message)),
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
                                             store.set(st);
                                         });
                                     },
-                                    Icon { name: "fork".to_owned(), size: 14 }
-                                    span { "Fork" }
+                                    Icon { name: "refresh".to_owned(), size: 13 }
+                                    span { "Sync Fork" }
                                 }
                             }
                         }
-                        span { class: "split-btn-count", "{repo.forks}" }
+                    }
+                }
+            }
+
+            if signed_in && show_fork_picker() {
+                div { class: "ns-drawer fork-picker-drawer",
+                    div { class: "ns-drawer-head",
+                        span {
+                            Icon { name: "fork".to_owned(), size: 14 }
+                            " Fork "
+                            code { "{repo.full_name}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "ns-icon-btn",
+                            onclick: move |_| show_fork_picker.set(false),
+                            Icon { name: "x".to_owned(), size: 14 }
+                        }
+                    }
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "owner" }
+                            select {
+                                value: "{fork_owner}",
+                                onchange: move |e| fork_owner.set(e.value()),
+                                for o in &fork_owners {
+                                    option { value: "{o}", "{o}" }
+                                }
+                            }
+                            label { "folder (optional)" }
+                            input {
+                                placeholder: "forks/experiments",
+                                value: "{fork_folder}",
+                                oninput: move |e| fork_folder.set(e.value()),
+                            }
+                            label { "repository name" }
+                            input {
+                                value: "{fork_name}",
+                                oninput: move |e| fork_name.set(e.value()),
+                            }
+                        }
+                        div { class: "options",
+                            label { class: "choice",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: fork_private(),
+                                    onchange: move |_| fork_private.set(!fork_private()),
+                                }
+                                b { "Private fork" }
+                                span { "restrict fork visibility to signed-in collaborators" }
+                            }
+                        }
+                        div { class: "actions",
+                            {
+                                let c = transport.clone();
+                                let src = r_fork.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let owner = fork_owner().trim().trim_matches('/').to_owned();
+                                            let folder = fork_folder().trim().trim_matches('/').to_owned();
+                                            let name = fork_name().trim().trim_matches('/').to_owned();
+                                            if owner.is_empty() || name.is_empty() {
+                                                return;
+                                            }
+                                            let dst = if folder.is_empty() {
+                                                format!("{owner}/{name}")
+                                            } else {
+                                                format!("{owner}/{folder}/{name}")
+                                            };
+                                            let req = ForkRepoReq {
+                                                dst: Some(dst.clone()),
+                                                private: fork_private(),
+                                            };
+                                            let client = c.clone();
+                                            let rn = src.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.fork_repo_with(&client, &rn, req).await {
+                                                    Ok(res) => {
+                                                        show_fork_picker.set(false);
+                                                        on_flash.call(Flash::success(res.message));
+                                                        st.open_repo(&client, dst, RepoTab::Code).await;
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        Icon { name: "fork".to_owned(), size: 13 }
+                                        span { "Create Fork" }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -786,6 +1176,10 @@ pub fn rss_href(repo: &str, git_ref: Option<&str>) -> String {
     url
 }
 
+pub fn badge_href(repo: &str, kind: &str) -> String {
+    format!("/bff/v1/veco/repo/{}/badge/{kind}", encode_repo_id(repo))
+}
+
 pub fn mini_avatar(author: &str) -> Element {
     let ch = author
         .chars()
@@ -865,6 +1259,16 @@ pub fn file_icon(name: &str, is_dir: bool) -> Element {
 
 /// Renders a unified or side-by-side split diff table with `.hl-*` syntax highlighting.
 pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> Element {
+    render_diff_table_interactive(patch, file_path, split, None)
+}
+
+/// Renders a diff table with optional clickable `+` gutter buttons for inline comments (`(line, side)`).
+pub fn render_diff_table_interactive(
+    patch: &str,
+    file_path: Option<&str>,
+    split: bool,
+    on_comment_line: Option<EventHandler<(u32, String)>>,
+) -> Element {
     let lang = file_path.map(detect_language).unwrap_or("plain");
     let mut old_ln: u32 = 0;
     let mut new_ln: u32 = 0;
@@ -944,11 +1348,25 @@ pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> E
                                         _ => "",
                                     };
                                     let hl = highlight_line(&text, lang);
+                                    let comment_target = if kind == "del" {
+                                        o.parse::<u32>().ok().map(|ln| (ln, "old".to_owned()))
+                                    } else {
+                                        n.parse::<u32>().ok().map(|ln| (ln, "new".to_owned()))
+                                    };
                                     rsx! {
                                         tr { class: "{cls}",
                                             td { class: "diff-ln", "{o}" }
                                             td { class: "diff-ln", "{n}" }
                                             td { class: "diff-code",
+                                                if let (Some(cb), Some((ln, side))) = (on_comment_line, comment_target) {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "diff-add-comment-btn",
+                                                        title: "Comment on line {ln} ({side})",
+                                                        onclick: move |_| cb.call((ln, side.clone())),
+                                                        "+"
+                                                    }
+                                                }
                                                 span { class: "diff-sign", "{sign}" }
                                                 span { dangerous_inner_html: "{hl}" }
                                             }
@@ -1063,11 +1481,22 @@ pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> E
                                 } else {
                                     String::new()
                                 };
+                                let lo_num = lo.parse::<u32>().ok();
+                                let rn_num = rn.parse::<u32>().ok();
                                 rsx! {
                                     tr {
                                         td { class: "diff-ln {lcls}", "{lo}" }
                                         td { class: "diff-code {lcls}",
                                             if lk != "empty" {
+                                                if let (Some(cb), Some(ln)) = (on_comment_line, lo_num) {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "diff-add-comment-btn",
+                                                        title: "Comment on old line {ln}",
+                                                        onclick: move |_| cb.call((ln, "old".to_owned())),
+                                                        "+"
+                                                    }
+                                                }
                                                 span { class: "diff-sign", "{lsign}" }
                                                 span { dangerous_inner_html: "{lhl}" }
                                             }
@@ -1075,6 +1504,15 @@ pub fn render_diff_table(patch: &str, file_path: Option<&str>, split: bool) -> E
                                         td { class: "diff-ln diff-mid-sep {rcls}", "{rn}" }
                                         td { class: "diff-code {rcls}",
                                             if rk != "empty" {
+                                                if let (Some(cb), Some(ln)) = (on_comment_line, rn_num) {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "diff-add-comment-btn",
+                                                        title: "Comment on new line {ln}",
+                                                        onclick: move |_| cb.call((ln, "new".to_owned())),
+                                                        "+"
+                                                    }
+                                                }
                                                 span { class: "diff-sign", "{rsign}" }
                                                 span { dangerous_inner_html: "{rhl}" }
                                             }

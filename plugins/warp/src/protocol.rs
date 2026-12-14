@@ -79,6 +79,8 @@ pub struct WarpEdge {
     #[serde(default)]
     pub last_heartbeat_at: Option<String>,
     #[serde(default)]
+    pub cert_valid_until: Option<String>,
+    #[serde(default)]
     pub created_at: String,
 }
 
@@ -136,9 +138,19 @@ pub struct WarpDevice {
     #[serde(default)]
     pub exit_node: bool,
     #[serde(default)]
+    pub exit_allowed_cidrs: Vec<String>,
+    #[serde(default)]
     pub inactivity_ttl: Option<String>,
     #[serde(default)]
+    pub expired_at: Option<String>,
+    #[serde(default)]
     pub send_consent: Option<String>,
+    #[serde(default)]
+    pub send_inbox_path: Option<String>,
+    #[serde(default)]
+    pub send_pin_blobs: bool,
+    #[serde(default)]
+    pub effective_config: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +182,8 @@ pub struct TunnelRoutingRule {
     pub tunnel_id: String,
     pub kind: String,
     pub match_pattern: String,
+    #[serde(default)]
+    pub target_endpoint_id: Option<String>,
     pub target_port: u16,
     #[serde(default)]
     pub strip_prefix: bool,
@@ -199,7 +213,165 @@ pub struct WarpServe {
     #[serde(default)]
     pub active_sessions: u32,
     #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServeSession {
+    pub id: String,
+    pub serve_id: String,
+    pub peer_endpoint_id: String,
+    #[serde(default)]
+    pub peer_hostname: Option<String>,
+    #[serde(default)]
+    pub connected_at: String,
+    #[serde(default)]
+    pub bytes_in: u64,
+    #[serde(default)]
+    pub bytes_out: u64,
+    #[serde(default)]
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelRequestLog {
+    pub id: String,
+    pub tunnel_id: String,
+    #[serde(default)]
+    pub organization_id: String,
+    pub method: String,
+    pub path: String,
+    pub status_code: u16,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub source_ip: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeHeartbeat {
+    pub id: String,
+    pub edge_id: String,
+    #[serde(default)]
+    pub active_tunnels: u32,
+    #[serde(default)]
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RelayHeartbeat {
+    pub id: String,
+    pub relay_id: String,
+    #[serde(default)]
+    pub recorded_at: String,
+    #[serde(default)]
+    pub active_connections: u64,
+    #[serde(default)]
+    pub bytes_forwarded: u64,
+    #[serde(default)]
+    pub metrics: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgUsageMonthly {
+    pub organization_id: String,
+    pub month: i64,
+    #[serde(default)]
+    pub relay_bytes: u64,
+    #[serde(default)]
+    pub public_tunnel_bytes: u64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalCertificate {
+    pub id: String,
+    pub organization_id: String,
+    pub endpoint_id: String,
+    pub hostname: String,
+    pub fingerprint_sha256: String,
+    #[serde(default)]
+    pub not_before: String,
+    #[serde(default)]
+    pub not_after: String,
+    #[serde(default)]
+    pub revoked_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyRevision {
+    pub id: String,
+    pub organization_id: String,
+    #[serde(default)]
+    pub network_id: Option<String>,
+    pub version: i64,
+    pub content_hash: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshRecordingMeta {
+    pub id: String,
+    pub session_id: String,
+    pub organization_id: String,
+    #[serde(default)]
+    pub network_id: String,
+    #[serde(default)]
+    pub recorder_endpoint_id: String,
+    #[serde(default)]
+    pub content_sha256: String,
+    #[serde(default)]
+    pub byte_size: u64,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub s3_key: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PeerMetric {
+    pub network_id: String,
+    pub from_endpoint_id: String,
+    pub to_endpoint_id: String,
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
+    #[serde(default)]
+    pub bytes_tx: u64,
+    #[serde(default)]
+    pub bytes_rx: u64,
+    #[serde(default)]
+    pub packet_loss_bps: Option<u32>,
+    #[serde(default)]
+    pub direct: Option<bool>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceEvent {
+    pub id: i64,
+    pub endpoint_id: String,
+    #[serde(default)]
+    pub organization_id: String,
+    #[serde(default)]
+    pub network_id: String,
+    pub event: String,
+    #[serde(default)]
+    pub public_ip: Option<String>,
+    #[serde(default)]
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +392,11 @@ pub struct HostnameRoute {
     pub network_id: String,
     pub endpoint_id: String,
     pub hostname: String,
+    #[serde(default)]
+    pub is_wildcard: bool,
     pub target_ip: String,
+    #[serde(default)]
+    pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -285,6 +461,12 @@ pub struct SshPolicy {
     pub allowed_users: Vec<String>,
     #[serde(default)]
     pub record_session: bool,
+    #[serde(default)]
+    pub recorder: Option<String>,
+    #[serde(default)]
+    pub enforce_recorder: bool,
+    #[serde(default)]
+    pub check_period_secs: Option<u64>,
     pub action: String,
     #[serde(default)]
     pub priority: i32,
@@ -299,7 +481,15 @@ pub struct FileTransfer {
     pub filename: String,
     #[serde(default)]
     pub size_bytes: u64,
+    #[serde(default)]
+    pub blake3_hash: String,
     pub status: String,
+    #[serde(default)]
+    pub progress_pct: u8,
+    #[serde(default)]
+    pub bytes_transferred: u64,
+    #[serde(default)]
+    pub error: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -318,14 +508,33 @@ pub struct TagDefinition {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeGroupMember {
+    pub endpoint_id: String,
+    #[serde(default = "default_member_priority")]
+    pub priority: i32,
+}
+
+const fn default_member_priority() -> i32 {
+    100
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeGroup {
     pub id: String,
     pub organization_id: String,
+    #[serde(default)]
+    pub network_id: Option<String>,
     pub name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub ha_enabled: bool,
+    #[serde(default)]
+    pub active_endpoint_id: Option<String>,
+    #[serde(default)]
     pub endpoint_ids: Vec<String>,
+    #[serde(default)]
+    pub members: Vec<NodeGroupMember>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,10 +646,14 @@ pub struct WarpPolicyRule {
     pub action: String,
     pub src: String,
     pub dst: String,
+    #[serde(default)]
+    pub src_posture: Option<String>,
     pub protocol: String,
     pub ports: String,
     #[serde(default)]
     pub priority: i32,
+    #[serde(default)]
+    pub order_index: i32,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -537,11 +750,31 @@ pub struct AuditLogEntry {
     pub sequence: u64,
     pub time: String,
     pub actor: String,
+    #[serde(default)]
+    pub actor_id: String,
+    #[serde(default)]
+    pub actor_ip: Option<String>,
     pub action: String,
     pub resource: String,
+    #[serde(default)]
+    pub target_type: String,
+    #[serde(default)]
+    pub target_id: String,
     pub outcome: String,
     #[serde(default)]
+    pub severity_id: i32,
+    #[serde(default)]
+    pub status_id: i32,
+    #[serde(default)]
     pub detail: String,
+    #[serde(default)]
+    pub diff_before: Option<String>,
+    #[serde(default)]
+    pub diff_after: Option<String>,
+    #[serde(default)]
+    pub prev_entry_hash: String,
+    #[serde(default)]
+    pub entry_hash: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,6 +813,53 @@ pub struct SshRecording {
     pub session_id: String,
     pub format: String,
     pub content: String,
+    #[serde(default)]
+    pub content_sha256: Option<String>,
+    #[serde(default)]
+    pub s3_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarpLiveHealth {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub ws_connections: i64,
+    #[serde(default)]
+    pub listen_connected: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub db_ok: bool,
+    #[serde(default)]
+    pub listen_ok: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarpLiveMetrics {
+    #[serde(default)]
+    pub http_requests_total: u64,
+    #[serde(default)]
+    pub auth_failures_total: u64,
+    #[serde(default)]
+    pub devices_online: i64,
+    #[serde(default)]
+    pub ws_connected: i64,
+    #[serde(default)]
+    pub scraped: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidateNetworkResult {
+    pub network_id: String,
+    #[serde(default)]
+    pub organization_id: String,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default)]
+    pub device_count: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,6 +902,10 @@ pub struct WarpOpsStatus {
     pub last_audit_events: u64,
     #[serde(default)]
     pub readyz: ReadyzInfo,
+    #[serde(default)]
+    pub live_health: Option<WarpLiveHealth>,
+    #[serde(default)]
+    pub live_metrics: Option<WarpLiveMetrics>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -645,7 +929,11 @@ pub struct WarpSnapshot {
     #[serde(default)]
     pub tunnel_rules: Vec<TunnelRoutingRule>,
     #[serde(default)]
+    pub tunnel_request_logs: Vec<TunnelRequestLog>,
+    #[serde(default)]
     pub serves: Vec<WarpServe>,
+    #[serde(default)]
+    pub serve_sessions: Vec<ServeSession>,
     #[serde(default)]
     pub subnet_routes: Vec<SubnetRoute>,
     #[serde(default)]
@@ -655,7 +943,11 @@ pub struct WarpSnapshot {
     #[serde(default)]
     pub internal_cas: Vec<InternalCa>,
     #[serde(default)]
+    pub internal_certificates: Vec<InternalCertificate>,
+    #[serde(default)]
     pub ssh_sessions: Vec<SshSession>,
+    #[serde(default)]
+    pub ssh_recordings: Vec<SshRecordingMeta>,
     #[serde(default)]
     pub ssh_policies: Vec<SshPolicy>,
     #[serde(default)]
@@ -681,9 +973,21 @@ pub struct WarpSnapshot {
     #[serde(default)]
     pub policies: Vec<WarpPolicyRule>,
     #[serde(default)]
+    pub policy_revisions: Vec<PolicyRevision>,
+    #[serde(default)]
     pub audit_logs: Vec<AuditLogEntry>,
     #[serde(default)]
     pub direct_meshes: Vec<DirectMesh>,
+    #[serde(default)]
+    pub peer_metrics: Vec<PeerMetric>,
+    #[serde(default)]
+    pub presence_events: Vec<PresenceEvent>,
+    #[serde(default)]
+    pub edge_heartbeats: Vec<EdgeHeartbeat>,
+    #[serde(default)]
+    pub relay_heartbeats: Vec<RelayHeartbeat>,
+    #[serde(default)]
+    pub org_usage: Vec<OrgUsageMonthly>,
 }
 
 // --- Request DTOs ---
@@ -760,6 +1064,11 @@ pub struct DeviceConsentReq {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceExpiryReq {
+    pub expires_in: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddSubnetRouteReq {
     pub network_id: String,
     pub endpoint_id: String,
@@ -773,7 +1082,11 @@ pub struct AddHostnameRouteReq {
     pub network_id: String,
     pub endpoint_id: String,
     pub hostname: String,
+    #[serde(default)]
+    pub is_wildcard: bool,
     pub target_ip: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -787,6 +1100,8 @@ pub struct CreateTunnelReq {
     pub edge_id: Option<String>,
     #[serde(default)]
     pub basic_auth_user: Option<String>,
+    #[serde(default)]
+    pub ttl: Option<String>,
 }
 
 fn default_https() -> String {
@@ -796,6 +1111,8 @@ fn default_https() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopTunnelReq {
     pub tunnel_id: String,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -804,6 +1121,8 @@ pub struct AddTunnelRuleReq {
     #[serde(default = "default_path_kind")]
     pub kind: String,
     pub match_pattern: String,
+    #[serde(default)]
+    pub target_endpoint_id: Option<String>,
     pub target_port: u16,
     #[serde(default)]
     pub strip_prefix: bool,
@@ -833,11 +1152,15 @@ fn default_tags_mode() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopServeReq {
     pub serve_id: String,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KillSshReq {
     pub session_id: String,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -852,6 +1175,12 @@ pub struct AddSshPolicyReq {
     pub allowed_users: Vec<String>,
     #[serde(default)]
     pub record_session: bool,
+    #[serde(default)]
+    pub recorder: Option<String>,
+    #[serde(default)]
+    pub enforce_recorder: bool,
+    #[serde(default)]
+    pub check_period_secs: Option<u64>,
     #[serde(default = "default_allow")]
     pub action: String,
 }
@@ -859,6 +1188,8 @@ pub struct AddSshPolicyReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferActionReq {
     pub transfer_id: String,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1422,6 +1753,374 @@ pub fn build_ssh_export(snap: &WarpSnapshot) -> String {
     format!("{}\n", blocks.join("\n"))
 }
 
+pub fn build_audit_ndjson(logs: &[AuditLogEntry]) -> String {
+    let mut out = String::new();
+    for entry in logs {
+        if let Ok(line) = serde_json::to_string(entry) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn parse_ipv4_u32(raw: &str) -> Option<u32> {
+    let mut parts = raw.trim().split('.');
+    let a: u32 = parts.next()?.parse::<u8>().ok()? as u32;
+    let b: u32 = parts.next()?.parse::<u8>().ok()? as u32;
+    let c: u32 = parts.next()?.parse::<u8>().ok()? as u32;
+    let d: u32 = parts.next()?.parse::<u8>().ok()? as u32;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((a << 24) | (b << 16) | (c << 8) | d)
+}
+
+fn format_ipv4_u32(ip: u32) -> String {
+    format!(
+        "{}.{}.{}.{}",
+        (ip >> 24) & 0xff,
+        (ip >> 16) & 0xff,
+        (ip >> 8) & 0xff,
+        ip & 0xff
+    )
+}
+
+/// Computes the next unallocated host IPv4 address within `cidr` (skipping network, gateway `.1`, and broadcast).
+pub fn next_free_ipv4(cidr: &str, used_ips: &[String]) -> Option<String> {
+    let (ip_str, prefix_str) = cidr.trim().split_once('/')?;
+    let base = parse_ipv4_u32(ip_str)?;
+    let prefix: u32 = prefix_str.parse().ok()?;
+    if !(8..=30).contains(&prefix) {
+        return None;
+    }
+    let mask = !0u32 << (32 - prefix);
+    let network = base & mask;
+    let broadcast = network | !mask;
+    let used: std::collections::HashSet<u32> =
+        used_ips.iter().filter_map(|s| parse_ipv4_u32(s)).collect();
+    let start = network.saturating_add(1);
+    let end = broadcast.saturating_sub(1);
+    let mut cur = start;
+    while cur <= end {
+        if !used.contains(&cur) {
+            return Some(format_ipv4_u32(cur));
+        }
+        cur = cur.saturating_add(1);
+    }
+    None
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AsciicastHeader {
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp: Option<i64>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AsciicastLine {
+    pub time_secs: f64,
+    pub stream: String,
+    pub text: String,
+}
+
+fn strip_ansi(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if ch == '\r' {
+            continue;
+        } else if ch == '\t' || ch == '\n' || !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Parses an asciicast-v2 NDJSON recording into header metadata and clean timestamped transcript lines.
+pub fn parse_asciicast_v2(raw: &str) -> (Option<AsciicastHeader>, Vec<AsciicastLine>) {
+    let mut header = None;
+    let mut lines: Vec<AsciicastLine> = Vec::new();
+    let mut cur_buf = String::new();
+    let mut cur_time = 0.0f64;
+    let mut cur_stream = "o".to_owned();
+
+    let flush = |buf: &mut String, time: f64, stream: &str, out: &mut Vec<AsciicastLine>| {
+        if !buf.is_empty() {
+            out.push(AsciicastLine {
+                time_secs: time,
+                stream: stream.to_owned(),
+                text: std::mem::take(buf),
+            });
+        }
+    };
+
+    for (idx, raw_line) in raw.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        if idx == 0 && val.is_object() {
+            header = Some(AsciicastHeader {
+                version: val.get("version").and_then(|v| v.as_u64()).unwrap_or(2) as u32,
+                width: val.get("width").and_then(|v| v.as_u64()).unwrap_or(80) as u32,
+                height: val.get("height").and_then(|v| v.as_u64()).unwrap_or(24) as u32,
+                timestamp: val.get("timestamp").and_then(|v| v.as_i64()),
+                title: val.get("title").and_then(|v| v.as_str()).map(str::to_owned),
+            });
+            continue;
+        }
+        let Some(arr) = val.as_array() else {
+            continue;
+        };
+        if arr.len() < 3 {
+            continue;
+        }
+        let t = arr[0].as_f64().unwrap_or(0.0);
+        let st = arr[1].as_str().unwrap_or("o");
+        let data = arr[2].as_str().unwrap_or("");
+        let clean = strip_ansi(data);
+        if clean.is_empty() {
+            continue;
+        }
+        if cur_buf.is_empty() {
+            cur_time = t;
+            cur_stream = st.to_owned();
+        } else if cur_stream != st {
+            flush(&mut cur_buf, cur_time, &cur_stream, &mut lines);
+            cur_time = t;
+            cur_stream = st.to_owned();
+        }
+        let mut parts = clean.split('\n').peekable();
+        while let Some(seg) = parts.next() {
+            cur_buf.push_str(seg);
+            if parts.peek().is_some() {
+                flush(&mut cur_buf, cur_time, &cur_stream, &mut lines);
+                cur_time = t;
+            }
+        }
+    }
+    flush(&mut cur_buf, cur_time, &cur_stream, &mut lines);
+    (header, lines)
+}
+
+pub fn format_cast_time(secs: f64) -> String {
+    let total = secs.max(0.0);
+    let mins = (total / 60.0).floor() as u64;
+    let rem = total - (mins as f64) * 60.0;
+    format!("{mins:02}:{rem:04.1}")
+}
+
+/// Generates a declarative `/etc/warp/agent.json` document.
+pub fn build_agent_json(
+    control_url: &str,
+    serves: &[WarpServe],
+    dns_records: &[HostnameRoute],
+) -> String {
+    let serves_json: Vec<serde_json::Value> = serves
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "hostname": s.internal_hostname,
+                "port": s.local_port,
+                "protocol": s.protocol,
+                "access_mode": s.access_mode,
+                "allowed_tags": s.allowed_tags,
+            })
+        })
+        .collect();
+    let dns_json: Vec<serde_json::Value> = dns_records
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| {
+            serde_json::json!({
+                "hostname": r.hostname,
+                "target_ip": r.target_ip,
+                "wildcard": r.is_wildcard,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "control_url": control_url,
+        "serves": serves_json,
+        "dns_records": dns_json,
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Generates a NixOS `services.warp.agent` module snippet.
+pub fn build_nixos_agent_config(
+    control_url: &str,
+    serves: &[WarpServe],
+    dns_records: &[HostnameRoute],
+) -> String {
+    let mut out = String::new();
+    out.push_str("services.warp.agent = {\n");
+    out.push_str("  enable = true;\n");
+    out.push_str(&format!("  controlUrl = \"{control_url}\";\n"));
+    out.push_str("  enrollmentTokenFile = \"/run/secrets/warp-enroll-token\";\n");
+    if !serves.is_empty() {
+        out.push_str("  serves = [\n");
+        for s in serves {
+            let tags: Vec<String> = s.allowed_tags.iter().map(|t| format!("\"{t}\"")).collect();
+            out.push_str(&format!(
+                "    {{ hostname = \"{}\"; port = {}; protocol = \"{}\"; accessMode = \"{}\"; allowedTags = [ {} ]; }}\n",
+                s.internal_hostname,
+                s.local_port,
+                s.protocol,
+                s.access_mode,
+                tags.join(" "),
+            ));
+        }
+        out.push_str("  ];\n");
+    }
+    let active_dns: Vec<_> = dns_records.iter().filter(|r| r.enabled).collect();
+    if !active_dns.is_empty() {
+        out.push_str("  dnsRecords = [\n");
+        for r in active_dns {
+            out.push_str(&format!(
+                "    {{ hostname = \"{}\"; targetIp = \"{}\"; wildcard = {}; }}\n",
+                r.hostname, r.target_ip, r.is_wildcard,
+            ));
+        }
+        out.push_str("  ];\n");
+    }
+    out.push_str("};\n");
+    out
+}
+
+/// Generates a platform-specific Quick-Enroll command targeting `control_url`.
+pub fn build_quick_enroll_script(platform: &str, control_url: &str, token: &str) -> String {
+    let tok = if token.trim().is_empty() {
+        "<ENROLLMENT_TOKEN>"
+    } else {
+        token.trim()
+    };
+    match platform {
+        "nixos" => format!(
+            "# 1. Place token in /run/secrets/warp-enroll-token (mode 0400)\n\
+             # 2. Add to configuration.nix:\n\
+             services.warp.agent = {{\n  \
+               enable = true;\n  \
+               controlUrl = \"{control_url}\";\n  \
+               enrollmentTokenFile = \"/run/secrets/warp-enroll-token\";\n\
+             }};\n\
+             # Or enroll imperatively:\n\
+             sudo warp enroll --control-url {control_url} --token {tok}"
+        ),
+        "macos" => format!(
+            "brew install servworks/tap/warp\n\
+             sudo warp enroll --control-url {control_url} --token {tok}\n\
+             sudo warp service install && sudo warp service start"
+        ),
+        "docker" => format!(
+            "docker run -d --name warp-agent --restart unless-stopped \\\n  \
+             --cap-add NET_ADMIN --device /dev/net/tun \\\n  \
+             -v warp-state:/var/lib/warp \\\n  \
+             -e WARP_CONTROL_URL={control_url} \\\n  \
+             -e WARP_ENROLL_TOKEN={tok} \\\n  \
+             ghcr.io/servworks/warp:latest agent"
+        ),
+        _ => format!(
+            "curl -fsSL {control_url}/install.sh | sh\n\
+             sudo warp enroll --control-url {control_url} --token {tok}\n\
+             sudo warp service install && sudo warp service start"
+        ),
+    }
+}
+
+/// Generates a `warp edge run` CLI command with optional Forward-Auth and PQ JWKS verification flags.
+#[allow(clippy::too_many_arguments)]
+pub fn build_edge_forward_auth_cmd(
+    control_url: &str,
+    domain: &str,
+    forward_auth_url: &str,
+    copy_headers: &str,
+    login_redirect: &str,
+    secret_file: &str,
+    jwks_url: &str,
+    jwks_issuer: &str,
+    jwks_audience: &str,
+) -> String {
+    let mut parts = vec![
+        "warp edge run".to_owned(),
+        format!("--control-url {control_url}"),
+        format!("--cert /etc/warp/{domain}.crt"),
+        format!("--key /etc/warp/{domain}.key"),
+    ];
+    if !forward_auth_url.trim().is_empty() {
+        parts.push(format!("--forward-auth-url {}", forward_auth_url.trim()));
+        if !copy_headers.trim().is_empty() {
+            parts.push(format!(
+                "--forward-auth-copy-headers \"{}\"",
+                copy_headers.trim()
+            ));
+        }
+        if !login_redirect.trim().is_empty() {
+            parts.push(format!(
+                "--forward-auth-login-redirect {}",
+                login_redirect.trim()
+            ));
+        }
+        if !secret_file.trim().is_empty() {
+            parts.push(format!("--forward-auth-secret-file {}", secret_file.trim()));
+        }
+    }
+    if !jwks_url.trim().is_empty() {
+        parts.push(format!("--jwks-url {}", jwks_url.trim()));
+        if !jwks_issuer.trim().is_empty() {
+            parts.push(format!("--jwks-issuer {}", jwks_issuer.trim()));
+        }
+        if !jwks_audience.trim().is_empty() {
+            parts.push(format!("--jwks-audience {}", jwks_audience.trim()));
+        }
+    }
+    parts.join(" \\\n  ")
+}
+
+pub fn format_month_ym(month: i64) -> String {
+    if month >= 190001 {
+        let y = month / 100;
+        let m = month % 100;
+        format!("{y:04}-{m:02}")
+    } else {
+        month.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,6 +2179,7 @@ mod tests {
             ports: "443,5430-5440".into(),
             priority: 10,
             enabled: true,
+            ..Default::default()
         });
 
         let ok = simulate_policy(&snap, "ep1", "ep2", "tcp", 5432);
@@ -1502,6 +2202,7 @@ mod tests {
             ports: "*".into(),
             priority: 999,
             enabled: true,
+            ..Default::default()
         });
         let blocked = simulate_policy(&snap, "ep1", "ep2", "tcp", 5432);
         assert!(!blocked.allowed);
@@ -1530,6 +2231,7 @@ mod tests {
             hostname: "db.internal.warp".into(),
             target_ip: "10.70.0.10".into(),
             enabled: true,
+            ..Default::default()
         });
         let hosts = build_hosts_export(&snap);
         assert!(hosts.contains("10.70.0.2\thive.warp"));
@@ -1539,5 +2241,42 @@ mod tests {
         let ssh = build_ssh_export(&snap);
         assert!(ssh.contains("Host hive.warp"));
         assert!(!ssh.contains("ProxyCommand"));
+    }
+
+    #[test]
+    fn next_free_ip_and_asciicast_parser_work() {
+        let used = vec!["10.70.0.1".to_owned(), "10.70.0.2".to_owned()];
+        assert_eq!(
+            next_free_ipv4("10.70.0.0/24", &used).as_deref(),
+            Some("10.70.0.3")
+        );
+        assert_eq!(next_free_ipv4("10.70.0.0/30", &used), None);
+
+        let cast = "{\"version\":2,\"width\":120,\"height\":40,\"title\":\"ssh hive\"}\n\
+                    [0.12, \"o\", \"\\u001b[32mroot@hive:~#\\u001b[0m ls -la\\r\\n\"]\n\
+                    [0.45, \"o\", \"total 8\\r\\n\"]\n";
+        let (hdr, lines) = parse_asciicast_v2(cast);
+        assert_eq!(hdr.unwrap().width, 120);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "root@hive:~# ls -la");
+        assert_eq!(lines[1].text, "total 8");
+
+        let cfg_json = build_agent_json("https://warp.bresilla.com", &[], &[]);
+        assert!(cfg_json.contains("https://warp.bresilla.com"));
+        let nix_cfg = build_nixos_agent_config("https://warp.bresilla.com", &[], &[]);
+        assert!(nix_cfg.contains("services.warp.agent"));
+        let cmd = build_edge_forward_auth_cmd(
+            "https://warp.bresilla.com",
+            "edge.bresilla.com",
+            "https://gate.bresilla.com/oauth2/auth",
+            "X-Forwarded-Preferred-Username,X-Forwarded-Groups",
+            "https://gate.bresilla.com/oauth2/start",
+            "",
+            "https://gate.bresilla.com/.well-known/servworks-pq-jwks.json",
+            "https://gate.bresilla.com",
+            "warp",
+        );
+        assert!(cmd.contains("--forward-auth-url"));
+        assert!(cmd.contains("--jwks-url"));
     }
 }

@@ -1,13 +1,26 @@
-//! Bucket object browser with multi-segment breadcrumbs, Latest/Versions toggle, upload & folder drawers, and pagination.
+//! Bucket object browser: breadcrumbs, Latest/Versions, recursive search, sorting, bulk select-all, drag-and-drop multi-file upload queue, and CLI snippets.
 
 use crate::state::{BucketTab, LoadState, SiloStore, object_download_url};
+use crate::web::snippets::CliSnippetsPopover;
+use dioxus::html::HasFileData;
 use dioxus::prelude::*;
-use halo_core::format::format_bytes;
+use halo_core::format::{format_bytes, parse_iso_to_epoch};
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, Icon, PageBand},
+    kit::{
+        Badge, BandTab, ConfirmButton, EmptyState, Icon, PageBand, RelativeTime, SkeletonRows,
+        SortTh,
+    },
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
+
+#[derive(Clone, PartialEq, Eq)]
+struct QueuedUpload {
+    name: String,
+    size: usize,
+    bytes: Vec<u8>,
+    status: String,
+}
 
 #[component]
 pub fn BucketObjectsView(
@@ -18,9 +31,11 @@ pub fn BucketObjectsView(
     can_write: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut upload_file_name = use_signal(String::new);
-    let mut upload_bytes = use_signal(|| Option::<Vec<u8>>::None);
+    let mut upload_queue = use_signal(Vec::<QueuedUpload>::new);
     let mut upload_key_override = use_signal(String::new);
+    let mut upload_content_type = use_signal(String::new);
+    let mut upload_cache_control = use_signal(String::new);
+    let mut drag_active = use_signal(|| false);
     let mut uploading = use_signal(|| false);
     let mut folder_name = use_signal(String::new);
     let mut creating_folder = use_signal(|| false);
@@ -29,8 +44,20 @@ pub fn BucketObjectsView(
     let current = store.read().clone();
     let prefix = current.active_prefix.clone();
     let versions = current.show_versions;
+    let recursive = current.recursive_search;
+    let endpoint_url = current.endpoint_url();
     let total_entries = current.objects.data().map(|l| l.entries.len()).unwrap_or(0);
     let shown = current.filtered_objects();
+
+    let selectable_keys: Vec<String> = shown
+        .iter()
+        .filter(|e| !e.is_dir && !e.is_delete_marker)
+        .map(|e| e.key.clone())
+        .collect();
+    let all_selected = !selectable_keys.is_empty()
+        && selectable_keys
+            .iter()
+            .all(|k| current.selected_keys.contains(k));
 
     // Multi-segment clickable breadcrumbs: Buckets / bucket / seg1 / seg2 ...
     let mut crumbs: Vec<(String, String)> = vec![("root".to_owned(), "Buckets".to_owned())];
@@ -54,14 +81,24 @@ pub fn BucketObjectsView(
             .unwrap_or_else(|| bucket.clone())
     };
 
-    let mut tabs = vec![BandTab {
-        id: "objects".to_owned(),
-        label: "Objects".to_owned(),
-        icon: "folder".to_owned(),
-        count: Some(total_entries.to_string()),
-        tone: StatusTone::None,
-        active: true,
-    }];
+    let mut tabs = vec![
+        BandTab {
+            id: "objects".to_owned(),
+            label: "Objects".to_owned(),
+            icon: "folder".to_owned(),
+            count: Some(total_entries.to_string()),
+            tone: StatusTone::None,
+            active: true,
+        },
+        BandTab {
+            id: "uploads".to_owned(),
+            label: "Uploads".to_owned(),
+            icon: "push".to_owned(),
+            count: None,
+            tone: StatusTone::None,
+            active: false,
+        },
+    ];
     if is_admin {
         tabs.push(BandTab {
             id: "settings".to_owned(),
@@ -83,6 +120,17 @@ pub fn BucketObjectsView(
     let c_ver = transport.clone();
     let b_ver = bucket.clone();
     let p_ver = prefix.clone();
+    let c_rec = transport.clone();
+    let b_rec = bucket.clone();
+    let p_rec = prefix.clone();
+
+    let sort_col = current.object_sort_col.clone();
+    let sort_desc = current.object_sort_desc;
+    let prefix_display = if prefix.is_empty() {
+        "/".to_owned()
+    } else {
+        prefix.clone()
+    };
 
     rsx! {
         PageBand {
@@ -92,6 +140,11 @@ pub fn BucketObjectsView(
             small: if prefix.is_empty() { None } else { Some(format!("/{prefix}")) },
             summary: Some(rsx! {
                 Badge { label: format!("{} entries", shown.len()), tone: StatusTone::None }
+                CliSnippetsPopover {
+                    endpoint: endpoint_url,
+                    bucket: Some(bucket.clone()),
+                    prefix: Some(prefix.clone()),
+                }
             }),
             tabs,
             on_crumb: Some(EventHandler::new(move |target: String| {
@@ -101,14 +154,16 @@ pub fn BucketObjectsView(
                     w.active_object = None;
                     w.active_prefix.clear();
                     w.show_versions = false;
+                    w.recursive_search = false;
                 } else if let Some(new_prefix) = target.strip_prefix("prefix:") {
                     let client = c_crumb.clone();
                     let bn = b_crumb.clone();
                     let p = new_prefix.to_owned();
                     let v = store.read().show_versions;
+                    let r = store.read().recursive_search;
                     spawn(async move {
                         let mut st = store.read().clone();
-                        st.open_bucket_with_options(&client, bn, p, v, None, false).await;
+                        st.open_bucket_with_options(&client, bn, p, v, r, None, false).await;
                         store.set(st);
                     });
                 }
@@ -121,6 +176,15 @@ pub fn BucketObjectsView(
                     spawn(async move {
                         let mut st = store.read().clone();
                         st.load_bucket_config(&client, bn).await;
+                        store.set(st);
+                    });
+                } else if tab_id == "uploads" {
+                    store.write().active_bucket_tab = BucketTab::Uploads;
+                    let client = c_tab.clone();
+                    let bn = b_tab.clone();
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        st.load_multipart_uploads(&client, bn).await;
                         store.set(st);
                     });
                 } else if tab_id == "objects" {
@@ -147,9 +211,10 @@ pub fn BucketObjectsView(
                             let client = c_latest.clone();
                             let bn = b_latest.clone();
                             let p = p_latest.clone();
+                            let r = store.read().recursive_search;
                             spawn(async move {
                                 let mut st = store.read().clone();
-                                st.open_bucket_with_options(&client, bn, p, false, None, false).await;
+                                st.open_bucket_with_options(&client, bn, p, false, r, None, false).await;
                                 store.set(st);
                             });
                         }
@@ -166,12 +231,32 @@ pub fn BucketObjectsView(
                             let p = p_ver.clone();
                             spawn(async move {
                                 let mut st = store.read().clone();
-                                st.open_bucket_with_options(&client, bn, p, true, None, false).await;
+                                st.open_bucket_with_options(&client, bn, p, true, false, None, false).await;
                                 store.set(st);
                             });
                         }
                     },
                     "Versions"
+                }
+            }
+            if !versions {
+                label { class: "check",
+                    input {
+                        r#type: "checkbox",
+                        checked: recursive,
+                        onchange: move |_| {
+                            let next_rec = !recursive;
+                            let client = c_rec.clone();
+                            let bn = b_rec.clone();
+                            let p = p_rec.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                st.open_bucket_with_options(&client, bn, p, false, next_rec, None, false).await;
+                                store.set(st);
+                            });
+                        },
+                    }
+                    "Search all prefixes (recursive)"
                 }
             }
             if can_write && !current.selected_keys.is_empty() {
@@ -198,77 +283,225 @@ pub fn BucketObjectsView(
         }
 
         if can_write {
-            details { class: "reveal",
-                summary {
-                    Icon { name: "push".to_owned(), size: 16 }
-                    "Upload object"
-                }
-                div { class: "panel",
-                    div { class: "fields",
-                        label { r#for: "obj-file", "file" }
-                        input {
-                            id: "obj-file",
-                            r#type: "file",
-                            onchange: move |evt| {
-                                let files = evt.files();
-                                if let Some(file) = files.into_iter().next() {
-                                    let fname = file.name();
-                                    upload_file_name.set(fname);
-                                    spawn(async move {
-                                        match file.read_bytes().await {
-                                            Ok(bytes) => upload_bytes.set(Some(bytes.to_vec())),
-                                            Err(e) => on_flash.call(Flash::error(format!("failed to read file: {e}"))),
-                                        }
+            div {
+                class: if drag_active() { "drop-zone active" } else { "drop-zone" },
+                ondragover: move |evt| {
+                    evt.prevent_default();
+                    if !drag_active() {
+                        drag_active.set(true);
+                    }
+                },
+                ondragleave: move |_| drag_active.set(false),
+                ondrop: move |evt| {
+                    evt.prevent_default();
+                    drag_active.set(false);
+                    let files = evt.files();
+                    for file in files {
+                        let fname = file.name();
+                        spawn(async move {
+                            match file.read_bytes().await {
+                                Ok(bytes) => {
+                                    let vec = bytes.to_vec();
+                                    upload_queue.write().push(QueuedUpload {
+                                        name: fname,
+                                        size: vec.len(),
+                                        bytes: vec,
+                                        status: "queued".to_owned(),
                                     });
-                                } else {
-                                    upload_file_name.set(String::new());
-                                    upload_bytes.set(None);
                                 }
-                            },
+                                Err(e) => on_flash.call(Flash::error(format!("failed to read {fname}: {e}"))),
+                            }
+                        });
+                    }
+                },
+                div { class: "drop-head",
+                    Icon { name: "push".to_owned(), size: 16 }
+                    span { "Drop files here to queue uploads under " code { "{prefix_display}" } }
+                    label { class: "btn ghost small", r#for: "obj-file-multi",
+                        "Choose files"
+                    }
+                    input {
+                        id: "obj-file-multi",
+                        r#type: "file",
+                        multiple: true,
+                        style: "display: none;",
+                        onchange: move |evt| {
+                            let files = evt.files();
+                            for file in files {
+                                let fname = file.name();
+                                spawn(async move {
+                                    match file.read_bytes().await {
+                                        Ok(bytes) => {
+                                            let vec = bytes.to_vec();
+                                            upload_queue.write().push(QueuedUpload {
+                                                name: fname,
+                                                size: vec.len(),
+                                                bytes: vec,
+                                                status: "queued".to_owned(),
+                                            });
+                                        }
+                                        Err(e) => on_flash.call(Flash::error(format!("failed to read {fname}: {e}"))),
+                                    }
+                                });
+                            }
+                        },
+                    }
+                }
+
+                if !upload_queue().is_empty() {
+                    div { class: "upload-queue",
+                        div { class: "fields", style: "margin-bottom: 10px;",
+                            if upload_queue().len() == 1 {
+                                label { "key override" }
+                                input {
+                                    placeholder: format!("optional path under {}", if prefix.is_empty() { "/" } else { &prefix }),
+                                    value: "{upload_key_override}",
+                                    oninput: move |e| upload_key_override.set(e.value()),
+                                }
+                            }
+                            label { "Content-Type (optional)" }
+                            input {
+                                placeholder: "auto-detect if blank, e.g. application/json",
+                                value: "{upload_content_type}",
+                                oninput: move |e| upload_content_type.set(e.value()),
+                            }
+                            label { "Cache-Control (optional)" }
+                            input {
+                                placeholder: "e.g. public, max-age=3600",
+                                value: "{upload_cache_control}",
+                                oninput: move |e| upload_cache_control.set(e.value()),
+                            }
                         }
-                        label { r#for: "obj-key", "key override" }
-                        input {
-                            id: "obj-key",
-                            placeholder: format!("optional path under {}", if prefix.is_empty() { "/" } else { &prefix }),
-                            value: "{upload_key_override}",
-                            oninput: move |e| upload_key_override.set(e.value()),
-                        }
-                        span {}
-                        {
-                            let c = transport.clone();
-                            let bn = bucket.clone();
-                            let p = prefix.clone();
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    disabled: uploading(),
-                                    onclick: move |_| {
-                                        let Some(bytes) = upload_bytes() else {
-                                            on_flash.call(Flash::error("choose a file to upload"));
-                                            return;
-                                        };
-                                        uploading.set(true);
-                                        let client = c.clone();
-                                        let b = bn.clone();
-                                        let pref = p.clone();
-                                        let key_ov = upload_key_override();
-                                        let fname = upload_file_name();
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.upload_object(&client, b, pref, key_ov, fname, bytes).await {
-                                                Ok(res) => {
-                                                    upload_file_name.set(String::new());
-                                                    upload_bytes.set(None);
-                                                    upload_key_override.set(String::new());
-                                                    on_flash.call(Flash::success(res.message));
+
+                        div { class: "queue-list",
+                            for (idx, item) in upload_queue().into_iter().enumerate() {
+                                {
+                                    let st_tone = if item.status == "done" {
+                                        StatusTone::Ok
+                                    } else if item.status.starts_with("error") {
+                                        StatusTone::Fail
+                                    } else if item.status == "uploading…" {
+                                        StatusTone::Warn
+                                    } else {
+                                        StatusTone::None
+                                    };
+                                    rsx! {
+                                        div { class: "queue-row",
+                                            code { "{item.name}" }
+                                            span { class: "mute", "{format_bytes(item.size as u64)}" }
+                                            Badge { label: item.status.clone(), tone: st_tone }
+                                            if !uploading() {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "ghost small",
+                                                    onclick: move |_| {
+                                                        let mut q = upload_queue.write();
+                                                        if idx < q.len() {
+                                                            q.remove(idx);
+                                                        }
+                                                    },
+                                                    "×"
                                                 }
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
-                                            store.set(st);
-                                            uploading.set(false);
-                                        });
-                                    },
-                                    if uploading() { "Uploading…" } else { "Upload" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "row", style: "margin-top: 10px;",
+                            {
+                                let c = transport.clone();
+                                let bn = bucket.clone();
+                                let p = prefix.clone();
+                                let count = upload_queue().len();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "small",
+                                        disabled: uploading(),
+                                        onclick: move |_| {
+                                            let items = upload_queue();
+                                            if items.is_empty() {
+                                                return;
+                                            }
+                                            uploading.set(true);
+                                            let client = c.clone();
+                                            let b = bn.clone();
+                                            let pref = p.clone();
+                                            let key_ov = if items.len() == 1 {
+                                                upload_key_override().trim().to_owned()
+                                            } else {
+                                                String::new()
+                                            };
+                                            let ct = Some(upload_content_type().trim().to_owned()).filter(|s| !s.is_empty());
+                                            let cc = Some(upload_cache_control().trim().to_owned()).filter(|s| !s.is_empty());
+                                            spawn(async move {
+                                                let mut ok_count = 0usize;
+                                                let mut err_count = 0usize;
+                                                let mut st = store.read().clone();
+                                                for (i, item) in items.into_iter().enumerate() {
+                                                    if item.status == "done" {
+                                                        continue;
+                                                    }
+                                                    if let Some(slot) = upload_queue.write().get_mut(i) {
+                                                        slot.status = "uploading…".to_owned();
+                                                    }
+                                                    match st
+                                                        .upload_object_with_headers(
+                                                            &client,
+                                                            b.clone(),
+                                                            pref.clone(),
+                                                            key_ov.clone(),
+                                                            item.name.clone(),
+                                                            item.bytes,
+                                                            ct.clone(),
+                                                            cc.clone(),
+                                                            false,
+                                                        )
+                                                        .await
+                                                    {
+                                                        Ok(_) => {
+                                                            ok_count += 1;
+                                                            if let Some(slot) = upload_queue.write().get_mut(i) {
+                                                                slot.status = "done".to_owned();
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            err_count += 1;
+                                                            if let Some(slot) = upload_queue.write().get_mut(i) {
+                                                                slot.status = format!("error: {}", e.message);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let cur_pref = st.active_prefix.clone();
+                                                let cur_ver = st.show_versions;
+                                                let cur_rec = st.recursive_search;
+                                                st.open_bucket_with_options(&client, b, cur_pref, cur_ver, cur_rec, None, false).await;
+                                                store.set(st);
+                                                if err_count == 0 {
+                                                    upload_queue.set(Vec::new());
+                                                    upload_key_override.set(String::new());
+                                                    on_flash.call(Flash::success(format!("uploaded {ok_count} file(s)")));
+                                                } else {
+                                                    on_flash.call(Flash::error(format!("uploaded {ok_count}, failed {err_count}")));
+                                                }
+                                                uploading.set(false);
+                                            });
+                                        },
+                                        if uploading() { "Uploading…" } else { "Upload {count} file(s)" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "ghost small",
+                                        disabled: uploading(),
+                                        onclick: move |_| {
+                                            upload_queue.set(Vec::new());
+                                            upload_key_override.set(String::new());
+                                        },
+                                        "Clear queue"
+                                    }
                                 }
                             }
                         }
@@ -337,19 +570,67 @@ pub fn BucketObjectsView(
                 match &current.objects {
                     LoadState::Ready(list) => rsx! {
                         if shown.is_empty() {
-                            div { class: "empty",
-                                if list.entries.is_empty() { "empty prefix" } else { "no objects match filter" }
+                            EmptyState {
+                                icon: "folder".to_owned(),
+                                title: if list.entries.is_empty() { "Empty prefix".to_owned() } else { "No matching objects".to_owned() },
+                                hint: if list.entries.is_empty() {
+                                    "Drop files above or create a folder to get started.".to_owned()
+                                } else {
+                                    "Adjust your filter or enable recursive search.".to_owned()
+                                },
                             }
                         } else {
                             table {
                                 thead {
                                     tr {
                                         if can_write && !versions {
-                                            th { "" }
+                                            th {
+                                                {
+                                                    let sel_all_keys = selectable_keys.clone();
+                                                    rsx! {
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            title: "Select all visible objects",
+                                                            checked: all_selected,
+                                                            onchange: move |_| {
+                                                                let mut w = store.write();
+                                                                if all_selected {
+                                                                    for k in &sel_all_keys {
+                                                                        w.selected_keys.remove(k);
+                                                                    }
+                                                                } else {
+                                                                    for k in &sel_all_keys {
+                                                                        w.selected_keys.insert(k.clone());
+                                                                    }
+                                                                }
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                        th { "name" }
-                                        th { class: "num", "size" }
-                                        th { "modified" }
+                                        SortTh {
+                                            label: "name".to_owned(),
+                                            column: "name".to_owned(),
+                                            active_col: sort_col.clone(),
+                                            descending: sort_desc,
+                                            on_sort: move |c: String| store.write().toggle_object_sort(&c),
+                                        }
+                                        SortTh {
+                                            label: "size".to_owned(),
+                                            column: "size".to_owned(),
+                                            active_col: sort_col.clone(),
+                                            descending: sort_desc,
+                                            numeric: true,
+                                            on_sort: move |c: String| store.write().toggle_object_sort(&c),
+                                        }
+                                        SortTh {
+                                            label: "modified".to_owned(),
+                                            column: "last_modified".to_owned(),
+                                            active_col: sort_col.clone(),
+                                            descending: sort_desc,
+                                            on_sort: move |c: String| store.write().toggle_object_sort(&c),
+                                        }
                                         th { class: "num", "" }
                                     }
                                 }
@@ -359,12 +640,16 @@ pub fn BucketObjectsView(
                                             let key_sel = entry.key.clone();
                                             let key_nav = entry.key.clone();
                                             let key_del = entry.key.clone();
+                                            let key_restore = entry.key.clone();
                                             let vid_nav = entry.version_id.clone();
                                             let vid_del = entry.version_id.clone();
+                                            let vid_restore = entry.version_id.clone();
                                             let b_nav = bucket.clone();
                                             let b_del = bucket.clone();
+                                            let b_restore = bucket.clone();
                                             let c_nav = transport.clone();
                                             let c_del = transport.clone();
+                                            let c_restore = transport.clone();
                                             let checked = current.selected_keys.contains(&entry.key);
                                             let dl_href = object_download_url(
                                                 &bucket,
@@ -376,6 +661,13 @@ pub fn BucketObjectsView(
                                             } else {
                                                 None
                                             };
+                                            let mod_ts = entry.last_modified.as_deref().and_then(parse_iso_to_epoch);
+                                            let can_restore = can_write
+                                                && versions
+                                                && !entry.is_dir
+                                                && !entry.is_delete_marker
+                                                && !entry.is_latest
+                                                && entry.version_id.as_deref().is_some_and(|v| !v.is_empty());
                                             rsx! {
                                                 tr {
                                                     if can_write && !versions {
@@ -407,7 +699,7 @@ pub fn BucketObjectsView(
                                                                     let p = key_nav.clone();
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
-                                                                        st.open_bucket_with_options(&client, bn, p, versions, None, false).await;
+                                                                        st.open_bucket_with_options(&client, bn, p, versions, recursive, None, false).await;
                                                                         store.set(st);
                                                                     });
                                                                 },
@@ -444,6 +736,10 @@ pub fn BucketObjectsView(
                                                                 " "
                                                                 span { class: "chip", "{sv}" }
                                                             }
+                                                            if versions && entry.is_latest {
+                                                                " "
+                                                                Badge { label: "latest", tone: StatusTone::Ok }
+                                                            }
                                                         }
                                                     }
                                                     td { class: "num",
@@ -455,18 +751,50 @@ pub fn BucketObjectsView(
                                                             "{format_bytes(entry.size_bytes)}"
                                                         }
                                                     }
-                                                    td { class: "mute", "{entry.last_modified.as_deref().unwrap_or(\"—\")}" }
+                                                    td { class: "mute",
+                                                        if mod_ts.is_some() {
+                                                            RelativeTime { ts: mod_ts, title: entry.last_modified.clone().unwrap_or_default() }
+                                                        } else {
+                                                            "{entry.last_modified.as_deref().unwrap_or(\"—\")}"
+                                                        }
+                                                    }
                                                     td { class: "num",
                                                         span { class: "actions",
                                                             if !entry.is_dir && !entry.is_delete_marker {
                                                                 a { href: "{dl_href}", "download" }
                                                             }
+                                                            if can_restore {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ghost small",
+                                                                    onclick: move |_| {
+                                                                        let client = c_restore.clone();
+                                                                        let bn = b_restore.clone();
+                                                                        let k = key_restore.clone();
+                                                                        let vid = vid_restore.clone().unwrap_or_default();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.restore_object_version(&client, bn, k, vid, true).await {
+                                                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                Err(err) => on_flash.call(Flash::error(err.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Restore"
+                                                                }
+                                                            }
                                                             if can_write {
                                                                 {
                                                                     let is_dir = entry.is_dir;
+                                                                    let del_label = if entry.is_delete_marker {
+                                                                        "Undelete (remove marker)"
+                                                                    } else {
+                                                                        "Delete"
+                                                                    };
                                                                     rsx! {
                                                                         ConfirmButton {
-                                                                            label: "Delete".to_owned(),
+                                                                            label: del_label.to_owned(),
                                                                             on_confirm: move |_| {
                                                                                 let client = c_del.clone();
                                                                                 let bn = b_del.clone();
@@ -496,7 +824,7 @@ pub fn BucketObjectsView(
                         }
                     },
                     LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
-                    _ => rsx! { div { class: "empty mute", "Loading objects…" } },
+                    _ => rsx! { SkeletonRows { count: 6 } },
                 }
             }
         }
@@ -524,7 +852,7 @@ pub fn BucketObjectsView(
                                 let tok = next_tok.clone();
                                 spawn(async move {
                                     let mut st = store.read().clone();
-                                    st.open_bucket_with_options(&client, b, pref, versions, Some(tok), true).await;
+                                    st.open_bucket_with_options(&client, b, pref, versions, recursive, Some(tok), true).await;
                                     store.set(st);
                                     loading_more.set(false);
                                 });

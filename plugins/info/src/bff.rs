@@ -2,7 +2,8 @@
 
 use crate::protocol::{
     DumpAction, DumpChangeRequest, DumpManager, DumpTarget, DumpTargetReport, HOSTS, HistoryRow,
-    HostReport, LIVE_STALE_SEC, STALE_SEC, SizesReport, StatusProblem, StatusSnapshot, TimerEntry,
+    HostReport, LIVE_STALE_SEC, STALE_SEC, ServiceProbe, SizesReport, StatusProblem,
+    StatusSnapshot, TimerEntry, group_bank_gc_runs, parse_systemd_u64, share_name_from_entry,
 };
 use axum::{
     Json, Router,
@@ -12,11 +13,12 @@ use axum::{
 };
 use fs2::FileExt;
 use halo_core::format::{
-    bar_state, format_relative_time, validate_host, validate_keep, validate_repository,
-    validate_target_name, validate_user,
+    bar_state, format_bytes, format_relative_time, validate_host, validate_keep,
+    validate_repository, validate_target_name, validate_user,
 };
 use halo_plugin::bff::{
-    BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, env_path, unix_now,
+    BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, check_readyz, env_path,
+    unix_now,
 };
 use halo_protocol::{ActionResult, PluginManifest, StatusTone};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +26,25 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const PROBE_CACHE_TTL_SEC: i64 = 15;
+
+const SERVWORKS_PROBES: [(&str, &str, &str, Option<&str>); 7] = [
+    (
+        "info",
+        "info",
+        "https://info.bresilla.com/readyz",
+        Some("http://127.0.0.1:8093/readyz"),
+    ),
+    ("gate", "gate", "https://gate.bresilla.com/readyz", None),
+    ("silo", "silo", "https://silo.bresilla.com/readyz", None),
+    ("bank", "bank", "https://bank.bresilla.com/readyz", None),
+    ("cast", "cast", "https://cast.bresilla.com/readyz", None),
+    ("warp", "warp", "https://warp.bresilla.com/readyz", None),
+    ("veco", "veco", "https://veco.bresilla.com/readyz", None),
+];
 
 #[derive(Debug, Clone)]
 pub struct InfoPluginConfig {
@@ -99,6 +119,7 @@ impl HaloBffPlugin for InfoPlugin {
         let state = Arc::new(InfoRouteState { host, backend });
         Ok(Router::new()
             .route("/bff/v1/info/snapshot", get(info_snapshot))
+            .route("/bff/v1/info/probes", get(info_probes))
             .route("/bff/v1/info/dump/{action}", post(info_dump_action))
             .with_state(state))
     }
@@ -124,6 +145,14 @@ async fn info_snapshot(
     Ok(Json(state.backend.snapshot().await?))
 }
 
+async fn info_probes(
+    State(state): State<Arc<InfoRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<Vec<ServiceProbe>>> {
+    let _ = state.host.require_signed_in(&headers)?;
+    Ok(Json(state.backend.probes(&state.host).await))
+}
+
 async fn info_dump_action(
     State(state): State<Arc<InfoRouteState>>,
     headers: HeaderMap,
@@ -138,6 +167,7 @@ pub struct InfoBackend {
     data_dir: PathBuf,
     dump_dir: PathBuf,
     cache: BffCache,
+    probe_cache: Mutex<Option<(i64, Vec<ServiceProbe>)>>,
 }
 
 impl InfoBackend {
@@ -146,6 +176,7 @@ impl InfoBackend {
             data_dir,
             dump_dir,
             cache,
+            probe_cache: Mutex::new(None),
         }
     }
 
@@ -171,6 +202,89 @@ impl InfoBackend {
         .map_err(|e| BffError::internal(format!("snapshot task failed: {e}")))?;
         self.cache.put_json(KEY, &snap).await;
         Ok(snap)
+    }
+
+    /// Probes `/readyz` across all 7 Servworks apps in parallel (2s timeout, cached 15s).
+    pub async fn probes(&self, host: &BffHost) -> Vec<ServiceProbe> {
+        let now = unix_now();
+        if let Ok(guard) = self.probe_cache.lock()
+            && let Some((cached_at, cached)) = guard.as_ref()
+            && now - *cached_at < PROBE_CACHE_TTL_SEC
+        {
+            return cached.clone();
+        }
+
+        if host.mode_is_fixture {
+            let out: Vec<ServiceProbe> = SERVWORKS_PROBES
+                .iter()
+                .map(|(id, name, url, _)| ServiceProbe {
+                    id: (*id).to_owned(),
+                    name: (*name).to_owned(),
+                    url: (*url).to_owned(),
+                    status: "ok".to_owned(),
+                    ok: true,
+                    latency_ms: 12,
+                    checked_at: now,
+                })
+                .collect();
+            if let Ok(mut guard) = self.probe_cache.lock() {
+                *guard = Some((now, out.clone()));
+            }
+            return out;
+        }
+
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (id, name, public_url, local_url)) in SERVWORKS_PROBES.iter().enumerate() {
+            let http = host.http.clone();
+            let id = (*id).to_owned();
+            let name = (*name).to_owned();
+            let public_url = (*public_url).to_owned();
+            let local_url = local_url.map(str::to_owned);
+            set.spawn(async move {
+                let start = Instant::now();
+                let mut status = if let Some(local) = &local_url {
+                    let s = check_readyz(&http, local).await;
+                    if s == "unreachable" {
+                        check_readyz(&http, &public_url).await
+                    } else {
+                        s
+                    }
+                } else {
+                    check_readyz(&http, &public_url).await
+                };
+                if status.is_empty() {
+                    status = "unreachable".to_owned();
+                }
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let ok = status == "ok";
+                (
+                    idx,
+                    ServiceProbe {
+                        id,
+                        name,
+                        url: public_url,
+                        status,
+                        ok,
+                        latency_ms,
+                        checked_at: unix_now(),
+                    },
+                )
+            });
+        }
+
+        let mut indexed = Vec::with_capacity(SERVWORKS_PROBES.len());
+        while let Some(res) = set.join_next().await {
+            if let Ok(item) = res {
+                indexed.push(item);
+            }
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let probes: Vec<ServiceProbe> = indexed.into_iter().map(|(_, p)| p).collect();
+
+        if let Ok(mut guard) = self.probe_cache.lock() {
+            *guard = Some((unix_now(), probes.clone()));
+        }
+        probes
     }
 
     pub async fn apply_dump_action(
@@ -338,17 +452,31 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                     format!("{host}: CPU at {temp:.0} °C"),
                 );
             }
-            if let Some(mem) = &v.mem
-                && let Some(total) = mem.total.filter(|t| *t > 0)
-            {
-                let avail = mem.available.unwrap_or(0);
-                if (avail as f64) / (total as f64) < 0.10 {
-                    flag(
-                        StatusTone::Warn,
-                        "host",
-                        host,
-                        format!("{host}: under 10% of memory free"),
-                    );
+            if let Some(mem) = &v.mem {
+                if let Some(total) = mem.total.filter(|t| *t > 0) {
+                    let avail = mem.available.unwrap_or(0);
+                    if (avail as f64) / (total as f64) < 0.10 {
+                        flag(
+                            StatusTone::Warn,
+                            "host",
+                            host,
+                            format!("{host}: under 10% of memory free"),
+                        );
+                    }
+                }
+                if let Some(swap_total) = mem.swap.filter(|s| *s > 0) {
+                    let swap_free = mem.swap_free.unwrap_or(0);
+                    let swap_used = swap_total.saturating_sub(swap_free);
+                    let ratio = swap_used as f64 / swap_total as f64;
+                    if ratio > 0.80 {
+                        let pct = (ratio * 100.0).round() as u8;
+                        let tone = if ratio >= 0.95 {
+                            StatusTone::Fail
+                        } else {
+                            StatusTone::Warn
+                        };
+                        flag(tone, "host", host, format!("{host}: swap is {pct}% used"));
+                    }
                 }
             }
             if let (Some(load5), Some(cpus)) = (v.load.get(1), v.cpus)
@@ -430,6 +558,23 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                     ),
                 );
             }
+            if let Some(spare) = sm.spare {
+                if spare < 10.0 {
+                    flag(
+                        StatusTone::Fail,
+                        "disks",
+                        host,
+                        format!("{host}: {} NVMe spare critically low ({spare:.0}%)", sm.dev),
+                    );
+                } else if spare < 20.0 {
+                    flag(
+                        StatusTone::Warn,
+                        "disks",
+                        host,
+                        format!("{host}: {} NVMe spare low ({spare:.0}%)", sm.dev),
+                    );
+                }
+            }
         }
         for btrfs in &data.btrfs_errors {
             if btrfs.mounted == Some(false) {
@@ -475,14 +620,7 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
         let mut restarts_by_unit = BTreeMap::new();
         for s in &hive.container_stats {
             if let Some(u) = &s.unit {
-                let n = s
-                    .n_restarts
-                    .as_ref()
-                    .and_then(|v| {
-                        v.as_u64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                    })
-                    .unwrap_or(0);
+                let n = parse_systemd_u64(s.n_restarts.as_ref()).unwrap_or(0);
                 restarts_by_unit.insert(u.as_str(), n);
             }
         }
@@ -566,13 +704,22 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                 .filter(|c| c.state == "D")
                 .map(|c| c.count.unwrap_or(0))
                 .sum();
+            let pending_bytes: u64 = cache
+                .chunks
+                .iter()
+                .filter(|c| c.state == "D")
+                .map(|c| c.size.unwrap_or(0))
+                .sum();
             if pending > 0 {
-                flag(
-                    StatusTone::Warn,
-                    "cache",
-                    "hive",
-                    format!("{pending} cache chunks are waiting to be deleted"),
-                );
+                let text = if pending_bytes > 0 {
+                    format!(
+                        "{pending} cache chunks ({}) are waiting to be deleted",
+                        format_bytes(pending_bytes)
+                    )
+                } else {
+                    format!("{pending} cache chunks are waiting to be deleted")
+                };
+                flag(StatusTone::Warn, "cache", "hive", text);
             }
         }
     }
@@ -587,6 +734,25 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                 }
             }
         }
+    }
+
+    let has_active_targets = snap
+        .targets
+        .values()
+        .any(|t| t.state.as_deref() != Some("removed"));
+    if has_active_targets
+        && let Some(mgr_at) = snap.manager.at
+        && now - mgr_at > STALE_SEC
+    {
+        flag(
+            StatusTone::Fail,
+            "dump",
+            "dump",
+            format!(
+                "dump manager heartbeat is {}",
+                format_relative_time(Some(mgr_at), now)
+            ),
+        );
     }
 
     for (name, target) in &snap.targets {
@@ -732,9 +898,9 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                 "hive sent no cache numbers".to_owned(),
             ),
             Some(cs) => {
-                if let Some(last_gc) = cs.gc.last()
-                    && (last_gc.text.to_ascii_lowercase().contains("error")
-                        || last_gc.text.to_ascii_lowercase().contains("fail"))
+                let runs = group_bank_gc_runs(&cs.gc);
+                if let Some(latest) = runs.first()
+                    && latest.status == StatusTone::Fail
                 {
                     flag(
                         StatusTone::Fail,
@@ -747,7 +913,7 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
         }
     }
 
-    // Backup snapshot checks on nest
+    // Backup snapshot checks on nest using `backups.taken`
     if let Some(Some(nest)) = snap.hosts.get("nest") {
         match &nest.backups {
             None => flag(
@@ -756,13 +922,32 @@ pub fn evaluate_problems(snap: &StatusSnapshot) -> Vec<StatusProblem> {
                 "nest",
                 "nest sent no backup snapshot listing".to_owned(),
             ),
-            Some(b) if b.snapshots.is_empty() => flag(
-                StatusTone::Warn,
-                "backups",
-                "nest",
-                "no snapshots found on nest".to_owned(),
-            ),
-            _ => {}
+            Some(b) => {
+                if b.snapshots.is_empty() {
+                    flag(
+                        StatusTone::Warn,
+                        "backups",
+                        "nest",
+                        "no snapshots found on nest".to_owned(),
+                    );
+                } else {
+                    for configured in &b.taken {
+                        let share = share_name_from_entry(configured);
+                        let has_snap = b
+                            .snapshots
+                            .iter()
+                            .any(|s| share_name_from_entry(s) == share);
+                        if !has_snap {
+                            flag(
+                                StatusTone::Warn,
+                                "backups",
+                                "nest",
+                                format!("nest: configured share {share} has no snapshots"),
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -974,4 +1159,341 @@ pub fn mutate_dump_targets(
     })?;
 
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        BackupsReport, GcLogLine, MemInfo, SmartEntry, TimerServiceInfo, Vitals,
+        parse_systemd_timestamp, timer_run_duration,
+    };
+
+    #[test]
+    fn pins_array_legacy_map_and_null_deserialize_cleanly() {
+        let arr_json = r#"{
+            "at": 1700000000,
+            "pins": [
+                {"name": "hive-os", "caches": ["main", "systems"], "path": "/nix/store/aaa-nixos"},
+                {"name": "nest-os", "caches": ["systems"], "path": "/nix/store/bbb-nixos"}
+            ]
+        }"#;
+        let report: HostReport = serde_json::from_str(arr_json).unwrap();
+        assert_eq!(report.pins.len(), 2);
+        assert_eq!(report.pins[0].name, "hive-os");
+        assert_eq!(report.pins[0].caches, vec!["main", "systems"]);
+        assert_eq!(report.pins[0].path, "/nix/store/aaa-nixos");
+        assert_eq!(report.pin_count_for_cache("systems"), 2);
+        assert_eq!(report.pin_count_for_cache("main"), 1);
+
+        let map_json = r#"{"at": 1700000000, "pins": {"main": 3}}"#;
+        let legacy: HostReport = serde_json::from_str(map_json).unwrap();
+        assert_eq!(legacy.pin_count_for_cache("main"), 3);
+
+        let null_json = r#"{"at": 1700000000, "pins": null}"#;
+        let nulled: HostReport = serde_json::from_str(null_json).unwrap();
+        assert!(nulled.pins.is_empty());
+    }
+
+    #[test]
+    fn null_collector_parts_do_not_drop_host_report_or_history() {
+        let json = r#"{
+            "at": 1700000000,
+            "failed": null,
+            "units": null,
+            "timers": null,
+            "inner_timers": null,
+            "containers": null,
+            "container_stats": null,
+            "certs": null,
+            "disks": null,
+            "raid": null,
+            "smart": null,
+            "btrfs_errors": null,
+            "scrub": null,
+            "pins": null,
+            "cache_stats": {"chunks": null, "caches": null, "gc": null},
+            "nix_store": {"size": 100, "paths": 2, "gc": null},
+            "backups": {"snapshots": null, "taken": null},
+            "vitals": {"uptime": 120, "load": null, "system": "abc-nixos"}
+        }"#;
+        let report: HostReport = serde_json::from_str(json).unwrap();
+        assert_eq!(report.at, Some(1700000000));
+        assert_eq!(
+            report.vitals.as_ref().and_then(|v| v.system.as_deref()),
+            Some("abc-nixos")
+        );
+        assert!(report.failed.is_empty());
+        assert!(report.disks.is_empty());
+        assert!(report.pins.is_empty());
+
+        let hist_json = r#"{
+            "at": 1700000000,
+            "shares": {"@docs": 500, "@broken": null},
+            "snapshots": {"@docs": 120},
+            "nix": {"hive": 900, "nest": null},
+            "disks": null,
+            "cache": null,
+            "containers": null
+        }"#;
+        let row: HistoryRow = serde_json::from_str(hist_json).unwrap();
+        assert_eq!(row.shares.get("@docs"), Some(&500));
+        assert!(!row.shares.contains_key("@broken"));
+        assert_eq!(row.snapshots.get("@docs"), Some(&120));
+        assert_eq!(row.nix.get("hive"), Some(&900));
+        assert!(!row.nix.contains_key("nest"));
+    }
+
+    #[test]
+    fn systemd_at_unix_timestamps_and_durations_parse() {
+        assert_eq!(
+            parse_systemd_timestamp(Some(&serde_json::json!("@1712345678"))),
+            Some(1_712_345_678)
+        );
+        assert_eq!(
+            parse_systemd_timestamp(Some(&serde_json::json!("1712345678"))),
+            Some(1_712_345_678)
+        );
+        assert_eq!(
+            parse_systemd_timestamp(Some(&serde_json::json!(1_712_345_678_000_000i64))),
+            Some(1_712_345_678)
+        );
+        assert_eq!(
+            parse_systemd_timestamp(Some(&serde_json::json!("@0"))),
+            None
+        );
+        assert_eq!(parse_systemd_timestamp(Some(&serde_json::json!(""))), None);
+
+        let svc = TimerServiceInfo {
+            exec_main_start_timestamp: Some(serde_json::json!("@1712345600")),
+            exec_main_exit_timestamp: Some(serde_json::json!("@1712345642")),
+            ..Default::default()
+        };
+        assert_eq!(timer_run_duration(&svc), Some(42));
+    }
+
+    #[test]
+    fn nvme_spare_swap_backups_taken_and_manager_staleness_problems() {
+        let now = 1_700_000_000;
+        let hive = HostReport {
+            at: Some(now - 20),
+            slow_at: Some(now - 60),
+            live: Some(true),
+            vitals: Some(Vitals {
+                mem: Some(MemInfo {
+                    total: Some(10_000),
+                    available: Some(5_000),
+                    swap: Some(1_000),
+                    swap_free: Some(150),
+                }),
+                ..Default::default()
+            }),
+            smart: vec![
+                SmartEntry {
+                    dev: "nvme0n1".into(),
+                    passed: Some(true),
+                    spare: Some(15.0),
+                    ..Default::default()
+                },
+                SmartEntry {
+                    dev: "nvme1n1".into(),
+                    passed: Some(true),
+                    spare: Some(7.0),
+                    ..Default::default()
+                },
+                SmartEntry {
+                    dev: "nvme2n1".into(),
+                    passed: Some(true),
+                    spare: Some(100.0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let nest = HostReport {
+            at: Some(now - 20),
+            slow_at: Some(now - 60),
+            live: Some(true),
+            backups: Some(BackupsReport {
+                snapshots: vec!["@docs.20260401T0500".into()],
+                taken: vec!["@docs".into(), "@photos".into()],
+            }),
+            ..Default::default()
+        };
+
+        let mut hosts = BTreeMap::new();
+        hosts.insert("hive".into(), Some(hive));
+        hosts.insert("nest".into(), Some(nest));
+
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            "cold1".into(),
+            DumpTarget {
+                kind: "btrbk".into(),
+                host: Some("pc2.warp".into()),
+                state: Some("active".into()),
+                ..Default::default()
+            },
+        );
+
+        let snap = StatusSnapshot {
+            now,
+            hosts,
+            targets,
+            manager: DumpManager {
+                at: Some(now - 3600),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let problems = evaluate_problems(&snap);
+        assert!(problems.iter().any(|p| {
+            p.state == StatusTone::Warn && p.text.contains("nvme0n1 NVMe spare low (15%)")
+        }));
+        assert!(problems.iter().any(|p| {
+            p.state == StatusTone::Fail && p.text.contains("nvme1n1 NVMe spare critically low (7%)")
+        }));
+        assert!(!problems.iter().any(|p| p.text.contains("nvme2n1")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.state == StatusTone::Warn && p.text.contains("swap is 85% used"))
+        );
+        assert!(problems.iter().any(|p| {
+            p.state == StatusTone::Warn
+                && p.text.contains("configured share @photos has no snapshots")
+        }));
+        assert!(!problems.iter().any(|p| p.text.contains("@docs")));
+        assert!(problems.iter().any(|p| {
+            p.state == StatusTone::Fail && p.text.contains("dump manager heartbeat is")
+        }));
+    }
+
+    #[test]
+    fn bank_gc_lines_group_into_discrete_runs() {
+        let lines = vec![
+            GcLogLine {
+                at: 1000,
+                text: "Starting bank-gc.service...".into(),
+            },
+            GcLogLine {
+                at: 1005,
+                text: "deleting: 12 chunks".into(),
+            },
+            GcLogLine {
+                at: 1018,
+                text: "Finished bank-gc.service.".into(),
+            },
+            GcLogLine {
+                at: 5000,
+                text: "Starting bank-gc.service...".into(),
+            },
+            GcLogLine {
+                at: 5004,
+                text: "Failed with result 'exit-code'.".into(),
+            },
+        ];
+
+        let runs = group_bank_gc_runs(&lines);
+        assert_eq!(runs.len(), 2);
+        // Newest first
+        assert_eq!(runs[0].started_at, 5000);
+        assert_eq!(runs[0].duration_secs, Some(4));
+        assert_eq!(runs[0].status, StatusTone::Fail);
+        assert_eq!(runs[0].lines.len(), 2);
+
+        assert_eq!(runs[1].started_at, 1000);
+        assert_eq!(runs[1].duration_secs, Some(18));
+        assert_eq!(runs[1].status, StatusTone::Ok);
+        assert_eq!(runs[1].summary, "deleting: 12 chunks");
+        assert_eq!(runs[1].lines.len(), 3);
+    }
+
+    #[test]
+    fn time_window_filtering_and_cert_classification_work() {
+        use crate::protocol::{
+            CertEntry, CertIssuerKind, TimeWindow, cert_elapsed_ratio, classify_cert_issuer,
+            filter_history, is_pki_ca_entry,
+        };
+
+        let now = 1_700_000_000;
+        let rows = vec![
+            HistoryRow {
+                at: Some(now - 80 * 86_400),
+                chunks: Some(10),
+                ..Default::default()
+            },
+            HistoryRow {
+                at: Some(now - 20 * 86_400),
+                chunks: Some(20),
+                ..Default::default()
+            },
+            HistoryRow {
+                at: Some(now - 3 * 86_400),
+                chunks: Some(30),
+                ..Default::default()
+            },
+            HistoryRow {
+                at: Some(now - 3600),
+                chunks: Some(40),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(filter_history(&rows, now, TimeWindow::Hours24).len(), 1);
+        assert_eq!(filter_history(&rows, now, TimeWindow::Days7).len(), 2);
+        assert_eq!(filter_history(&rows, now, TimeWindow::Days30).len(), 3);
+        assert_eq!(filter_history(&rows, now, TimeWindow::Days90).len(), 4);
+
+        let (k1, l1) = classify_cert_issuer(Some("C=US, O=Let's Encrypt, CN=R10"));
+        assert_eq!(k1, CertIssuerKind::LetsEncrypt);
+        assert!(l1.contains("R10"));
+
+        let (k2, l2) = classify_cert_issuer(Some("CN=bresilla-intermediate"));
+        assert_eq!(k2, CertIssuerKind::StepCa);
+        assert!(l2.contains("step-ca"));
+
+        let root = CertEntry {
+            name: "bresilla-root".into(),
+            from: Some(now - 100),
+            until: Some(now + 100),
+            code: None,
+            ..Default::default()
+        };
+        assert!(is_pki_ca_entry(&root));
+        assert_eq!(cert_elapsed_ratio(root.from, root.until, now), Some(0.5));
+    }
+
+    #[test]
+    fn state_refresh_preserves_ready_snapshot_and_records_error() {
+        use crate::state::{InfoStore, LoadState};
+        use halo_core::MockHaloTransport;
+        use halo_protocol::UiError;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut store = InfoStore::new();
+            let ok_snap = StatusSnapshot {
+                now: 1_700_000_000,
+                ..Default::default()
+            };
+            let mock = MockHaloTransport::new();
+            mock.push_json("GET", "/bff/v1/info/snapshot", &ok_snap);
+            store.refresh(&mock).await;
+            assert!(matches!(store.snapshot, LoadState::Ready(_)));
+            assert!(store.last_refresh_error.is_none());
+
+            mock.push_err(
+                "GET",
+                "/bff/v1/info/snapshot",
+                UiError::upstream("gateway timeout"),
+            );
+            store.refresh(&mock).await;
+            assert!(matches!(store.snapshot, LoadState::Ready(_)));
+            assert_eq!(store.last_refresh_error.as_deref(), Some("gateway timeout"));
+        });
+    }
 }

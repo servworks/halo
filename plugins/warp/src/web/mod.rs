@@ -8,11 +8,19 @@ mod ops;
 mod security;
 mod topology;
 
-use crate::protocol::{ADMINS_ONLY_MSG, MintedWarpToken, WarpDevice, WarpSnapshot, fmt_when};
+use crate::protocol::{
+    ADMINS_ONLY_MSG, HostnameRoute, MintEnrollTokenReq, MintedWarpToken, WarpDevice, WarpServe,
+    WarpSnapshot, build_agent_json, build_nixos_agent_config, build_quick_enroll_script, fmt_when,
+    short_id,
+};
 use crate::state::{LoadState, WarpStore};
 use dioxus::prelude::*;
+use halo_core::{PaletteItem, PaletteKind};
 use halo_plugin::{
-    kit::{Badge, CopyButton, PageBand, SshKeysPanel, StatusDot},
+    kit::{
+        Badge, CopyButton, LiveStatusPill, PageBand, ShortcutHint, SshKeysPanel, StatusDot,
+        set_palette_items, set_plugin_shortcuts,
+    },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone};
@@ -55,6 +63,26 @@ impl HaloWebPlugin for WarpWebPlugin {
         } else {
             Vec::new()
         }
+    }
+
+    fn create_tabs(&self) -> Vec<(String, String, String)> {
+        vec![
+            (
+                "create-enroll".to_owned(),
+                "Quick Enroll Device".to_owned(),
+                "key".to_owned(),
+            ),
+            (
+                "create-tunnel".to_owned(),
+                "Open Public Tunnel".to_owned(),
+                "public".to_owned(),
+            ),
+            (
+                "create-mesh".to_owned(),
+                "New Managed Mesh".to_owned(),
+                "globe".to_owned(),
+            ),
+        ]
     }
 
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
@@ -266,6 +294,236 @@ pub fn KpiStrip(snap: WarpSnapshot) -> Element {
 }
 
 #[component]
+pub fn QuickEnrollWizard(
+    transport: BrowserTransport,
+    mut store: Signal<WarpStore>,
+    snap: WarpSnapshot,
+    #[props(default)] fixed_network_id: Option<String>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let default_net = fixed_network_id
+        .clone()
+        .or_else(|| snap.networks.first().map(|n| n.id.clone()))
+        .unwrap_or_default();
+    let mut platform = use_signal(|| "nixos".to_owned());
+    let mut net_id = use_signal(move || default_net.clone());
+    let mut ttl_mins = use_signal(|| "60".to_owned());
+    let mut tags = use_signal(String::new);
+    let mut minted_tok = use_signal(|| Option::<String>::None);
+
+    let ctrl_url = if snap.ops.control_url.is_empty() {
+        "https://warp.bresilla.com".to_owned()
+    } else {
+        snap.ops.control_url.clone()
+    };
+    let tok_display = minted_tok().unwrap_or_else(|| "<ENROLL_TOKEN>".to_owned());
+    let script = build_quick_enroll_script(&platform(), &ctrl_url, &tok_display);
+
+    rsx! {
+        div { class: "stack",
+            div { class: "wizard-platforms",
+                for (id, label) in [
+                    ("nixos", "NixOS"),
+                    ("linux", "Linux systemd"),
+                    ("macos", "macOS"),
+                    ("docker", "Docker"),
+                ] {
+                    {
+                        let pid = id.to_owned();
+                        let active = platform() == id;
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: if active { "fpill on" } else { "fpill" },
+                                onclick: move |_| platform.set(pid.clone()),
+                                "{label}"
+                            }
+                        }
+                    }
+                }
+            }
+            form {
+                class: "stack",
+                onsubmit: {
+                    let c = transport.clone();
+                    let fixed = fixed_network_id.clone();
+                    let fb_net = snap.networks.first().map(|n| n.id.clone()).unwrap_or_default();
+                    move |ev: FormEvent| {
+                        ev.prevent_default();
+                        let client = c.clone();
+                        let chosen = fixed
+                            .clone()
+                            .unwrap_or_else(|| if net_id().is_empty() { fb_net.clone() } else { net_id() });
+                        let mins: u64 = ttl_mins().parse().unwrap_or(60).max(5);
+                        let req = MintEnrollTokenReq {
+                            organization_id: String::new(),
+                            network_id: chosen,
+                            tags: split_csv(&tags()),
+                            ttl_seconds: mins * 60,
+                        };
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            match st.mint_enroll_token(&client, req).await {
+                                Ok(m) => {
+                                    minted_tok.set(Some(m.token.clone()));
+                                    on_flash.call(Flash::success("Enrollment token minted for wizard"));
+                                }
+                                Err(e) => on_flash.call(Flash::error(e.message)),
+                            }
+                            store.set(st);
+                        });
+                    }
+                },
+                div { class: "fields",
+                    if fixed_network_id.is_none() {
+                        label { "network" }
+                        select {
+                            value: "{net_id}",
+                            onchange: move |e| net_id.set(e.value()),
+                            for n in &snap.networks {
+                                option { value: "{n.id}", "{n.name} ({n.cidr})" }
+                            }
+                        }
+                    }
+                    label { "tags" }
+                    input {
+                        placeholder: "server,builder",
+                        value: "{tags}",
+                        oninput: move |e| tags.set(e.value()),
+                    }
+                    label { "TTL (minutes)" }
+                    input {
+                        r#type: "number",
+                        min: "5",
+                        max: "10080",
+                        value: "{ttl_mins}",
+                        oninput: move |e| ttl_mins.set(e.value()),
+                    }
+                }
+                div { class: "actions",
+                    button { r#type: "submit", "Mint token & generate command" }
+                }
+            }
+            div { class: "cmd", style: "margin-top: var(--s3);",
+                CopyButton { text: script.clone(), title: "Copy install & enroll script".to_owned() }
+                pre { "{script}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn AgentConfigGenerator(
+    control_url: String,
+    serves: Vec<WarpServe>,
+    dns_records: Vec<HostnameRoute>,
+    #[props(default = "agent".to_owned())] subtitle: String,
+) -> Element {
+    let mut mode = use_signal(|| "json".to_owned());
+    let content = if mode() == "nixos" {
+        build_nixos_agent_config(&control_url, &serves, &dns_records)
+    } else {
+        build_agent_json(&control_url, &serves, &dns_records)
+    };
+    let copy_title = if mode() == "nixos" {
+        "Copy NixOS services.warp.agent".to_owned()
+    } else {
+        "Copy /etc/warp/agent.json".to_owned()
+    };
+
+    rsx! {
+        div { class: "cmd-card",
+            div { class: "ch",
+                b { "Declarative Agent Config" }
+                div { class: "inline-actions",
+                    span { class: "mute", "{subtitle}" }
+                    button {
+                        r#type: "button",
+                        class: if mode() == "json" { "fpill on" } else { "fpill" },
+                        onclick: move |_| mode.set("json".to_owned()),
+                        "agent.json"
+                    }
+                    button {
+                        r#type: "button",
+                        class: if mode() == "nixos" { "fpill on" } else { "fpill" },
+                        onclick: move |_| mode.set("nixos".to_owned()),
+                        "NixOS"
+                    }
+                }
+            }
+            div { class: "cb",
+                div { class: "cmd",
+                    CopyButton { text: content.clone(), title: copy_title }
+                    pre { "{content}" }
+                }
+            }
+        }
+    }
+}
+
+fn sync_warp_palette(snap: &WarpSnapshot) {
+    let mut items =
+        Vec::with_capacity(snap.networks.len() + snap.devices.len() + snap.tunnels.len() + 2);
+    for net in &snap.networks {
+        items.push(PaletteItem {
+            id: format!("warp-net:{}", net.id),
+            label: format!("Mesh: {}", net.name),
+            description: format!("{} · MTU {} · v{}", net.cidr, net.mtu, net.version),
+            icon: "globe".to_owned(),
+            kind: PaletteKind::Entity,
+            target: format!("tab:mesh:{}", net.id),
+            is_current: false,
+        });
+    }
+    for dev in &snap.devices {
+        let name = if dev.name.is_empty() {
+            short_id(&dev.endpoint_id, 12)
+        } else {
+            dev.name.clone()
+        };
+        let ip = dev
+            .assigned_ip
+            .as_deref()
+            .unwrap_or(dev.tenant_ipv6.as_str());
+        let state = if dev.agent_connected {
+            "online"
+        } else {
+            "offline"
+        };
+        items.push(PaletteItem {
+            id: format!("warp-dev:{}", dev.endpoint_id),
+            label: format!("Device: {name}"),
+            description: format!("{ip} · {state}"),
+            icon: "server".to_owned(),
+            kind: PaletteKind::Entity,
+            target: format!("tab:device:{}", dev.endpoint_id),
+            is_current: false,
+        });
+    }
+    for tun in &snap.tunnels {
+        items.push(PaletteItem {
+            id: format!("warp-tun:{}", tun.id),
+            label: format!("Tunnel: {}", tun.public_hostname),
+            description: format!(":{} · {} · {}", tun.local_port, tun.protocol, tun.status),
+            icon: "public".to_owned(),
+            kind: PaletteKind::Entity,
+            target: "tab:tunnels".to_owned(),
+            is_current: false,
+        });
+    }
+    items.push(PaletteItem {
+        id: "warp-act:enroll".to_owned(),
+        label: "Quick Enroll Device".to_owned(),
+        description: "Mint enrollment token with platform setup script".to_owned(),
+        icon: "key".to_owned(),
+        kind: PaletteKind::Action,
+        target: "tab:create-enroll".to_owned(),
+        is_current: false,
+    });
+    set_palette_items(items);
+}
+
+#[component]
 pub fn WarpView(
     transport: BrowserTransport,
     session: Option<SessionInfo>,
@@ -278,29 +536,99 @@ pub fn WarpView(
     let mut route = use_signal(WarpRoute::default);
     let mut last_seq = use_signal(|| nav_seq);
     let mut local_tab_override = use_signal(|| Option::<(String, String)>::None);
+    let mut refresh_secs = use_signal(|| 15u64);
+    let mut poll_gen = use_signal(|| 0u64);
 
     let is_admin = session
         .as_ref()
         .is_none_or(|s| s.is_admin || s.identity.is_admin_for("warp"));
 
+    let resolve_tab_jump = |tab_str: &str| -> (WarpRoute, Option<(String, String)>) {
+        if let Some(id) = tab_str.strip_prefix("mesh:") {
+            (
+                WarpRoute::ManagedMesh {
+                    id: id.to_owned(),
+                    tab: "devices".to_owned(),
+                },
+                None,
+            )
+        } else if let Some(id) = tab_str.strip_prefix("device:") {
+            (WarpRoute::DeviceDetail { id: id.to_owned() }, None)
+        } else if tab_str == "create-enroll" {
+            (
+                WarpRoute::Root,
+                Some(("devices".to_owned(), "wizard".to_owned())),
+            )
+        } else if tab_str == "create-tunnel" {
+            (
+                WarpRoute::Root,
+                Some(("tunnels".to_owned(), "tunnels".to_owned())),
+            )
+        } else if tab_str == "create-mesh" {
+            (WarpRoute::Root, Some(("meshes".to_owned(), String::new())))
+        } else {
+            (WarpRoute::Root, None)
+        }
+    };
+
     if nav_seq != last_seq() {
         last_seq.set(nav_seq);
-        route.set(WarpRoute::Root);
-        local_tab_override.set(None);
+        let (next_route, next_override) = resolve_tab_jump(&active_tab);
+        route.set(next_route);
+        local_tab_override.set(next_override);
     }
 
     let t_init = transport.clone();
     let admin_for_effect = is_admin;
     use_effect(move || {
+        set_plugin_shortcuts(vec![
+            ShortcutHint {
+                keys: "Ctrl+K".to_owned(),
+                label: "Jump to mesh, device, or tunnel".to_owned(),
+            },
+            ShortcutHint {
+                keys: "1..7".to_owned(),
+                label: "Switch Warp navigation tab".to_owned(),
+            },
+        ]);
         if admin_for_effect && !loaded() {
             loaded.set(true);
             let c = t_init.clone();
             spawn(async move {
                 let mut st = store.read().clone();
                 st.refresh(&c).await;
+                if let Some(snap) = st.snapshot.data() {
+                    sync_warp_palette(snap);
+                }
                 store.set(st);
             });
         }
+    });
+
+    let t_poll = transport.clone();
+    use_effect(move || {
+        let secs = refresh_secs();
+        let generation = poll_gen();
+        if !admin_for_effect || secs == 0 {
+            return;
+        }
+        let c = t_poll.clone();
+        spawn(async move {
+            let ms = secs * 1000;
+            loop {
+                let js = format!("await new Promise(r => setTimeout(r, {ms}));");
+                let _ = dioxus::document::eval(&js).await;
+                if poll_gen() != generation || refresh_secs() != secs {
+                    break;
+                }
+                let mut st = store.read().clone();
+                st.refresh(&c).await;
+                if let Some(snap) = st.snapshot.data() {
+                    sync_warp_palette(snap);
+                }
+                store.set(st);
+            }
+        });
     });
 
     if let Some(s) = &session
@@ -336,6 +664,13 @@ pub fn WarpView(
         }
     };
 
+    let secs_now = refresh_secs();
+    let live_label = match secs_now {
+        0 => "Paused".to_owned(),
+        s => format!("Live · {s}s"),
+    };
+    let t_manual = transport.clone();
+
     match &current.snapshot {
         LoadState::Idle | LoadState::Loading => rsx! {
             PageBand { title: "Meshes".to_owned(), icon: "globe".to_owned() }
@@ -349,8 +684,21 @@ pub fn WarpView(
             let snap_owned = snap.clone();
             let minted_opt = current.last_minted.clone();
             let cur_route = route();
+            let ws_up = snap
+                .ops
+                .live_health
+                .as_ref()
+                .is_some_and(|h| h.ready || h.status == "ok");
+            let ready_ok = snap.ops.readyz.status == "ready" || snap.ops.readyz.status == "ok";
+            let live_tone = if secs_now == 0 {
+                StatusTone::None
+            } else if ws_up || ready_ok {
+                StatusTone::Ok
+            } else {
+                StatusTone::Warn
+            };
 
-            match cur_route {
+            let body = match cur_route {
                 WarpRoute::ManagedMesh { id, tab } => {
                     rsx! {
                         meshes::ManagedMeshWorkspace {
@@ -399,6 +747,7 @@ pub fn WarpView(
                             store,
                             snap: snap_owned,
                             minted: minted_opt,
+                            open_wizard: initial_sub.as_deref() == Some("wizard"),
                             on_navigate,
                             on_flash,
                         }
@@ -468,6 +817,45 @@ pub fn WarpView(
                         }
                     },
                 },
+            };
+
+            rsx! {
+                div { class: "live-bar",
+                    for (secs, lbl) in [(5u64, "5s"), (15u64, "15s")] {
+                        button {
+                            r#type: "button",
+                            class: if secs_now == secs { "fpill on" } else { "fpill" },
+                            onclick: move |_| {
+                                refresh_secs.set(secs);
+                                poll_gen.set(poll_gen().wrapping_add(1));
+                            },
+                            "{lbl}"
+                        }
+                    }
+                    LiveStatusPill {
+                        label: live_label,
+                        active: secs_now > 0,
+                        tone: live_tone,
+                        on_toggle: Some(EventHandler::new(move |_| {
+                            let next = if refresh_secs() == 0 { 15 } else { 0 };
+                            refresh_secs.set(next);
+                            poll_gen.set(poll_gen().wrapping_add(1));
+                        })),
+                        on_refresh: Some(EventHandler::new(move |_| {
+                            let c = t_manual.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                st.refresh(&c).await;
+                                if let Some(s) = st.snapshot.data() {
+                                    sync_warp_palette(s);
+                                }
+                                store.set(st);
+                                on_flash.call(Flash::info("Warp snapshot refreshed"));
+                            });
+                        })),
+                    }
+                }
+                {body}
             }
         }
     }

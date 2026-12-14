@@ -678,6 +678,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
             name: "TOKEN".into(),
             value: "secret".into(),
             repo: Some("servworks/halo".into()),
+            refs: vec!["main".into()],
         })
         .await
         .unwrap();

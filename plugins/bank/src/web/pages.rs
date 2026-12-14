@@ -1,21 +1,39 @@
-//! Global Pins, Global Tokens, and Maintenance / GC views for `bank`.
+//! Global Pins, Global Tokens, Maintenance / Analytics / Health, and SSH Keys views for `bank`.
 
 use super::{ADMINS_ONLY, PUBLIC_URL, fmt_when, store_path_parts};
-use crate::protocol::{CreateBankTokenReq, PutPinReq};
+use crate::protocol::{CreateBankSshKeyReq, CreateBankTokenReq, PutPinReq, RevokeJtiReq};
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
 use halo_core::format::{bar_state, format_bytes, format_count};
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, CopyButton, Icon, PageBand, StatusDot, UsageBar},
+    kit::{
+        Badge, BarSegment, ConfirmButton, CopyButton, EmptyState, Icon, PageBand, SegmentedBar,
+        SkeletonRows, StatusDot, UsageBar,
+    },
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
+use std::collections::BTreeSet;
+
+fn fmt_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m {}s", secs % 60)
+    }
+}
 
 #[component]
 pub(crate) fn GlobalPinsPage(
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     is_admin: bool,
+    #[props(default = false)] open_create: bool,
     on_open_cache_pins: EventHandler<String>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
@@ -24,6 +42,7 @@ pub(crate) fn GlobalPinsPage(
     let mut pin_cache = use_signal(|| "packages".to_owned());
     let mut pin_name = use_signal(String::new);
     let mut pin_path = use_signal(String::new);
+    let mut selected_pins = use_signal(BTreeSet::<String>::new);
 
     let current = store.read().clone();
     let cache_names: Vec<String> = current
@@ -56,6 +75,12 @@ pub(crate) fn GlobalPinsPage(
                 .collect()
         })
         .unwrap_or_default();
+
+    let sel_set = selected_pins();
+    let visible_names: Vec<String> = filtered_pins.iter().map(|p| p.name.clone()).collect();
+    let all_selected =
+        !visible_names.is_empty() && visible_names.iter().all(|n| sel_set.contains(n));
+    let sel_count = sel_set.len();
 
     rsx! {
         PageBand {
@@ -107,7 +132,7 @@ pub(crate) fn GlobalPinsPage(
         }
         if is_admin {
             div { class: "toolbar",
-                details { class: "reveal",
+                details { class: "reveal", open: open_create,
                     summary {
                         Icon { name: "pin".to_owned(), size: 15 }
                         "Set a pin"
@@ -173,6 +198,42 @@ pub(crate) fn GlobalPinsPage(
                 }
             }
         }
+        if is_admin && sel_count > 0 {
+            {
+                let c_bulk = transport.clone();
+                rsx! {
+                    div { class: "bulk-bar",
+                        span { b { "{sel_count}" } " pin(s) selected" }
+                        div { class: "row-actions",
+                            button {
+                                r#type: "button",
+                                class: "ghost small",
+                                onclick: move |_| selected_pins.write().clear(),
+                                "Clear"
+                            }
+                            ConfirmButton {
+                                label: format!("Unpin {sel_count} selected"),
+                                on_confirm: move |_| {
+                                    let client = c_bulk.clone();
+                                    let names: Vec<String> = selected_pins().into_iter().collect();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.bulk_delete_pins(&client, names).await {
+                                            Ok(res) => {
+                                                selected_pins.write().clear();
+                                                on_flash.call(Flash::success(res.message));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                        store.set(st);
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         section { class: "set",
             h3 { "All pins" }
             div {
@@ -182,12 +243,34 @@ pub(crate) fn GlobalPinsPage(
                     table {
                         thead {
                             tr {
+                                if is_admin {
+                                    th { class: "checkbox-cell",
+                                        input {
+                                            r#type: "checkbox",
+                                            title: "Select all visible pins",
+                                            checked: all_selected,
+                                            onchange: move |e| {
+                                                let mut set = selected_pins.write();
+                                                if e.checked() {
+                                                    for n in &visible_names {
+                                                        set.insert(n.clone());
+                                                    }
+                                                } else {
+                                                    for n in &visible_names {
+                                                        set.remove(n);
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    }
+                                }
                                 th { "Pin" }
                                 th { "Target" }
                                 th { "Caches" }
                                 th { "Source" }
                                 th { class: "num", "Closure" }
                                 th { "Updated" }
+                                th { "By" }
                                 if is_admin { th { "" } }
                             }
                         }
@@ -206,9 +289,27 @@ pub(crate) fn GlobalPinsPage(
                                     let src_label = if is_gh { "GitHub" } else { "CI" };
                                     let src_tone = if is_gh { StatusTone::None } else { StatusTone::Ok };
                                     let pn = p.name.clone();
+                                    let pn_chk = p.name.clone();
+                                    let is_checked = sel_set.contains(&p.name);
                                     let c = transport.clone();
                                     rsx! {
                                         tr {
+                                            if is_admin {
+                                                td { class: "checkbox-cell",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        checked: is_checked,
+                                                        onchange: move |e| {
+                                                            let mut set = selected_pins.write();
+                                                            if e.checked() {
+                                                                set.insert(pn_chk.clone());
+                                                            } else {
+                                                                set.remove(&pn_chk);
+                                                            }
+                                                        },
+                                                    }
+                                                }
+                                            }
                                             td { b { "{p.name}" } }
                                             td {
                                                 div { class: "path-cell", title: "{p.store_path}",
@@ -243,6 +344,7 @@ pub(crate) fn GlobalPinsPage(
                                             td { Badge { label: src_label, tone: src_tone } }
                                             td { class: "num", "{p.closure_count} paths" }
                                             td { class: "mute", "{fmt_when(Some(&p.updated_at))}" }
+                                            td { class: "mute", "{p.updated_by.as_deref().unwrap_or(\"—\")}" }
                                             if is_admin {
                                                 td { class: "num",
                                                     ConfirmButton {
@@ -279,12 +381,16 @@ pub(crate) fn GlobalTokensPage(
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     is_admin: bool,
+    #[props(default = false)] open_create: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut tok_cache = use_signal(|| "*".to_owned());
     let mut tok_sub = use_signal(String::new);
     let mut tok_access = use_signal(|| "pull".to_owned());
     let mut tok_validity = use_signal(|| "1y".to_owned());
+    let mut tok_alg = use_signal(String::new);
+    let mut ext_jti = use_signal(String::new);
+    let mut ext_subject = use_signal(String::new);
 
     if !is_admin {
         return rsx! {
@@ -323,7 +429,7 @@ pub(crate) fn GlobalTokensPage(
             }
             div {
                 div { class: "toolbar",
-                    details { class: "reveal",
+                    details { class: "reveal", open: open_create,
                         summary {
                             Icon { name: "key".to_owned(), size: 15 }
                             "Mint token"
@@ -348,14 +454,40 @@ pub(crate) fn GlobalTokensPage(
                                         onchange: move |e| tok_access.set(e.value()),
                                         option { value: "pull", "pull only" }
                                         option { value: "push", "pull and push" }
+                                        option { value: "delete", "pull, push, and delete" }
+                                        option { value: "admin", "full admin" }
+                                    }
+                                    label { "algorithm" }
+                                    select {
+                                        value: "{tok_alg}",
+                                        onchange: move |e| tok_alg.set(e.value()),
+                                        option { value: "", "Server default" }
+                                        option { value: "hs512", "HS512 (HMAC-SHA512)" }
+                                        option { value: "mldsa65", "ML-DSA-65 (Post-Quantum)" }
                                     }
                                     label { "validity" }
-                                    select {
-                                        value: "{tok_validity}",
-                                        onchange: move |e| tok_validity.set(e.value()),
-                                        option { value: "30d", "30 days" }
-                                        option { value: "1y", "1 year" }
-                                        option { value: "5y", "5 years" }
+                                    div { class: "validity-picker",
+                                        input {
+                                            placeholder: "e.g. 12h, 30d, 1y, 5y",
+                                            value: "{tok_validity}",
+                                            oninput: move |e| tok_validity.set(e.value()),
+                                        }
+                                        div { class: "chips",
+                                            for preset in ["12h", "30d", "1y", "5y"] {
+                                                {
+                                                    let p = preset.to_owned();
+                                                    let on = tok_validity() == preset;
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: if on { "fpill on" } else { "fpill" },
+                                                            onclick: move |_| tok_validity.set(p.clone()),
+                                                            "{preset}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 div { class: "actions",
@@ -367,11 +499,13 @@ pub(crate) fn GlobalTokensPage(
                                                 onclick: move |_| {
                                                     let client = c.clone();
                                                     let sub = tok_sub().trim().to_owned();
+                                                    let alg_val = tok_alg();
                                                     let req = CreateBankTokenReq {
                                                         cache: tok_cache(),
                                                         sub: sub.clone(),
                                                         access: tok_access(),
-                                                        validity: tok_validity(),
+                                                        validity: tok_validity().trim().to_owned(),
+                                                        alg: (!alg_val.is_empty()).then_some(alg_val),
                                                     };
                                                     spawn(async move {
                                                         let mut st = store.read().clone();
@@ -393,9 +527,71 @@ pub(crate) fn GlobalTokensPage(
                             }
                         }
                     }
+                    details { class: "reveal danger",
+                        summary {
+                            Icon { name: "shield".to_owned(), size: 15 }
+                            "Revoke external JTI"
+                        }
+                        div { class: "panel",
+                            div { class: "stack",
+                                p { class: "mute", style: "margin: 0;",
+                                    "Insert a revocation tombstone via "
+                                    code { "POST /api/v1/internal/revocations" }
+                                    " for any externally minted JWT (e.g. from gate)."
+                                }
+                                div { class: "fields",
+                                    label { "JTI" }
+                                    input {
+                                        placeholder: "JWT jti claim",
+                                        value: "{ext_jti}",
+                                        oninput: move |e| ext_jti.set(e.value()),
+                                    }
+                                    label { "subject (optional)" }
+                                    input {
+                                        placeholder: "e.g. alice",
+                                        value: "{ext_subject}",
+                                        oninput: move |e| ext_subject.set(e.value()),
+                                    }
+                                }
+                                div { class: "actions",
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "danger",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    let sub_s = ext_subject().trim().to_owned();
+                                                    let req = RevokeJtiReq {
+                                                        jti: ext_jti().trim().to_owned(),
+                                                        subject: (!sub_s.is_empty()).then_some(sub_s),
+                                                        expires_at: None,
+                                                    };
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.revoke_external_jti(&client, req).await {
+                                                            Ok(res) => {
+                                                                ext_jti.set(String::new());
+                                                                ext_subject.set(String::new());
+                                                                on_flash.call(Flash::success(res.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Record revocation tombstone"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 match &current.tokens {
-                    LoadState::Idle | LoadState::Loading => rsx! { p { class: "mute", "Loading tokens…" } },
+                    LoadState::Idle | LoadState::Loading => rsx! { SkeletonRows { count: 4 } },
                     LoadState::Error(err) => rsx! { div { class: "flash fail", "{err}" } },
                     LoadState::Ready(tokens) => rsx! {
                         if tokens.is_empty() {
@@ -409,6 +605,7 @@ pub(crate) fn GlobalTokensPage(
                                         th { "access" }
                                         th { "validity" }
                                         th { "issued" }
+                                        th { "expires" }
                                         th { "by" }
                                         th { "status" }
                                         th { "" }
@@ -421,13 +618,21 @@ pub(crate) fn GlobalTokensPage(
                                             let c = transport.clone();
                                             let val_text = if t.validity.is_empty() { "—" } else { t.validity.as_str() };
                                             let by_text = if t.created_by.is_empty() { "—" } else { t.created_by.as_str() };
+                                            let acc_tone = if t.access == "admin" {
+                                                StatusTone::Warn
+                                            } else if t.access.contains("push") {
+                                                StatusTone::Ok
+                                            } else {
+                                                StatusTone::None
+                                            };
                                             rsx! {
                                                 tr {
                                                     td { code { "{t.cache}" } }
                                                     td { b { "{t.sub}" } }
-                                                    td { Badge { label: t.access.clone(), tone: if t.access.contains("push") { StatusTone::Ok } else { StatusTone::None } } }
+                                                    td { Badge { label: t.access.clone(), tone: acc_tone } }
                                                     td { "{val_text}" }
                                                     td { class: "mute", "{fmt_when(Some(&t.created_at))}" }
+                                                    td { class: "mute", "{fmt_when(t.expires_at.as_deref())}" }
                                                     td { class: "mute", "{by_text}" }
                                                     td { Badge { label: if t.revoked { "revoked" } else { "active" }, tone: if t.revoked { StatusTone::Fail } else { StatusTone::Ok } } }
                                                     td { class: "num",
@@ -523,6 +728,7 @@ pub(crate) fn MaintenancePage(
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     is_admin: bool,
+    on_open_path: EventHandler<(String, String)>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     if !is_admin {
@@ -536,11 +742,11 @@ pub(crate) fn MaintenancePage(
 
     match &current.overview {
         LoadState::Idle | LoadState::Loading => rsx! {
-            PageBand { title: "Maintenance".to_owned(), icon: "settings".to_owned() }
-            div { class: "card mute", "Loading maintenance status…" }
+            PageBand { title: "Maintenance".to_owned(), icon: "activity".to_owned() }
+            SkeletonRows { count: 5 }
         },
         LoadState::Error(err) => rsx! {
-            PageBand { title: "Maintenance".to_owned(), icon: "settings".to_owned() }
+            PageBand { title: "Maintenance".to_owned(), icon: "activity".to_owned() }
             div { class: "flash fail", "{err}" }
         },
         LoadState::Ready(ov) => {
@@ -548,6 +754,18 @@ pub(crate) fn MaintenancePage(
             let del_ratio = ov.storage.deleted_chunks as f64 / total_chunks as f64;
             let (_, del_tone) = bar_state(del_ratio);
             let unpinned_total: u64 = ov.caches.iter().map(|c| c.unpinned_count).sum();
+
+            let uncomp = ov.analytics.uncompressed_nar_bytes;
+            let comp = if ov.analytics.compressed_chunk_bytes > 0 {
+                ov.analytics.compressed_chunk_bytes
+            } else {
+                ov.storage.stored_bytes
+            };
+            let saved_pct = if uncomp > 0 && comp > 0 && comp < uncomp {
+                Some(((1.0 - (comp as f64 / uncomp as f64)) * 100.0).round() as u64)
+            } else {
+                None
+            };
 
             let (summary_label, summary_tone) = if ov.storage.gc_running {
                 ("GC running", StatusTone::Warn)
@@ -562,21 +780,89 @@ pub(crate) fn MaintenancePage(
                 StatusTone::Ok
             };
 
+            let palette_colors = [
+                "var(--accent)",
+                "var(--ok)",
+                "var(--warn)",
+                "#8b5cf6",
+                "#ec4899",
+                "#14b8a6",
+            ];
+            let cache_segments: Vec<BarSegment> = ov
+                .caches
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.total_size_bytes > 0)
+                .map(|(i, c)| BarSegment {
+                    label: c.name.clone(),
+                    value: c.total_size_bytes as f64,
+                    display: format_bytes(c.total_size_bytes),
+                    color: palette_colors[i % palette_colors.len()].to_owned(),
+                })
+                .collect();
+
+            let type_segments: Vec<BarSegment> = [
+                (
+                    "Nix NARs",
+                    ov.analytics.uncompressed_nar_bytes,
+                    "var(--accent)",
+                ),
+                ("Blobs (raw)", ov.analytics.blob_bytes, "#14b8a6"),
+                ("Artifacts", ov.analytics.artifact_bytes, "var(--ok)"),
+                ("OCI images", ov.analytics.oci_bytes, "#8b5cf6"),
+                (
+                    "Git LFS",
+                    ov.analytics.lfs_bytes.max(ov.lfs.total_bytes),
+                    "var(--warn)",
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, v, _)| *v > 0)
+            .map(|(lbl, v, col)| BarSegment {
+                label: lbl.to_owned(),
+                value: v as f64,
+                display: format_bytes(v),
+                color: col.to_owned(),
+            })
+            .collect();
+
+            let readyz_ok = ov.readyz.status.eq_ignore_ascii_case("ready")
+                || ov.readyz.status.eq_ignore_ascii_case("ok");
+            let db_chk = ov
+                .readyz
+                .checks
+                .get("database")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let st_chk = ov
+                .readyz
+                .checks
+                .get("storage")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+
             let t_gc_all = transport.clone();
             let t_clean = transport.clone();
+            let t_preview = transport.clone();
             let t_gc = transport.clone();
 
             rsx! {
                 PageBand {
-                    title: "Maintenance".to_owned(),
-                    icon: "settings".to_owned(),
+                    title: "Admin & Maintenance".to_owned(),
+                    icon: "activity".to_owned(),
                     summary: rsx! { Badge { label: summary_label, tone: summary_tone } },
                 }
                 div { class: "kpis",
                     div { class: "kpi",
-                        span { class: "label", "Valid chunks" }
-                        span { class: "val", "{format_count(ov.storage.valid_chunks)}" }
-                        span { class: "sub", "{format_bytes(ov.storage.stored_bytes)} stored" }
+                        span { class: "label", "Compression & Dedup" }
+                        span { class: "val",
+                            if let Some(pct) = saved_pct {
+                                "{pct}% saved"
+                            } else {
+                                "{format_bytes(comp)}"
+                            }
+                        }
+                        span { class: "sub", "{format_bytes(uncomp)} NARs → {format_bytes(comp)} chunks" }
                     }
                     div { class: "kpi",
                         span { class: "label", "Pending deletion" }
@@ -589,9 +875,111 @@ pub(crate) fn MaintenancePage(
                         span { class: "sub", "in pruned caches" }
                     }
                     div { class: "kpi",
+                        span { class: "label", "OCI · Artifacts · LFS" }
+                        span { class: "val", "{ov.oci_repos.len()} · {ov.artifacts.len()} · {ov.lfs.object_count}" }
+                        span { class: "sub", "LFS {format_bytes(ov.lfs.total_bytes)}" }
+                    }
+                    div { class: "kpi",
                         span { class: "label", "Database disk free" }
                         span { class: "val", "{format_bytes(ov.storage.free_disk_bytes)}" }
                         span { class: "sub", "{ov.storage.gc_last}" }
+                    }
+                }
+                if !cache_segments.is_empty() || !type_segments.is_empty() {
+                    section { class: "set",
+                        h3 {
+                            Icon { name: "disk".to_owned(), size: 15 }
+                            "Storage breakdown"
+                        }
+                        div { class: "split-2",
+                            if !cache_segments.is_empty() {
+                                div {
+                                    p { class: "mute", style: "margin: 0 0 8px;", "By cache (uncompressed NARs)" }
+                                    SegmentedBar { segments: cache_segments }
+                                }
+                            }
+                            if !type_segments.is_empty() {
+                                div {
+                                    p { class: "mute", style: "margin: 0 0 8px;", "By storage subsystem" }
+                                    SegmentedBar { segments: type_segments }
+                                }
+                            }
+                        }
+                    }
+                }
+                section { class: "set",
+                    h3 {
+                        StatusDot { tone: if readyz_ok { StatusTone::Ok } else { StatusTone::Fail } }
+                        "Service Health & Live Metrics"
+                        if !ov.readyz.version.is_empty() {
+                            span { class: "note", "bank v{ov.readyz.version}" }
+                        }
+                    }
+                    div {
+                        div { class: "health-grid",
+                            div { class: "health-item",
+                                StatusDot { tone: if readyz_ok { StatusTone::Ok } else { StatusTone::Fail } }
+                                span { class: "mute", "/readyz" }
+                                b { "{ov.readyz.status}" }
+                            }
+                            div { class: "health-item",
+                                StatusDot { tone: if db_chk == "ok" { StatusTone::Ok } else { StatusTone::Fail } }
+                                span { class: "mute", "database" }
+                                b { "{db_chk}" }
+                            }
+                            div { class: "health-item",
+                                StatusDot { tone: if st_chk == "ok" { StatusTone::Ok } else { StatusTone::Fail } }
+                                span { class: "mute", "storage" }
+                                b { "{st_chk}" }
+                            }
+                            if let Some(m) = &ov.metrics {
+                                div { class: "health-item",
+                                    Icon { name: "clock".to_owned(), size: 14 }
+                                    span { class: "mute", "uptime" }
+                                    b { "{fmt_uptime(m.uptime_secs)}" }
+                                }
+                                div { class: "health-item",
+                                    Icon { name: "shield".to_owned(), size: 14 }
+                                    span { class: "mute", "revoked tokens" }
+                                    b { "{m.revoked_tokens_total}" }
+                                }
+                                div { class: "health-item",
+                                    Icon { name: "database".to_owned(), size: 14 }
+                                    span { class: "mute", "blobs / artifacts" }
+                                    b { "{m.blobs_total} / {m.artifacts_total}" }
+                                }
+                            }
+                        }
+                        if let Some(m) = &ov.metrics {
+                            {
+                                let http_segs: Vec<BarSegment> = [
+                                    ("2xx", m.http_2xx, "var(--ok)"),
+                                    ("3xx", m.http_3xx, "var(--accent)"),
+                                    ("4xx", m.http_4xx, "var(--warn)"),
+                                    ("5xx", m.http_5xx, "var(--bad)"),
+                                ]
+                                .into_iter()
+                                .filter(|(_, v, _)| *v > 0)
+                                .map(|(lbl, v, col)| BarSegment {
+                                    label: lbl.to_owned(),
+                                    value: v as f64,
+                                    display: format_count(v),
+                                    color: col.to_owned(),
+                                })
+                                .collect();
+                                let total_reqs = m.http_2xx + m.http_3xx + m.http_4xx + m.http_5xx;
+                                rsx! {
+                                    div { style: "margin-top: 14px;",
+                                        p { class: "mute", style: "margin: 0 0 8px;",
+                                            "HTTP requests since start ({format_count(total_reqs)} total): 2xx={m.http_2xx} · 3xx={m.http_3xx} · 4xx={m.http_4xx} · 5xx={m.http_5xx}"
+                                        }
+                                        if !http_segs.is_empty() {
+                                            SegmentedBar { segments: http_segs }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 section { class: "set",
@@ -608,6 +996,22 @@ pub(crate) fn MaintenancePage(
                             ") while keeping every pinned closure intact."
                         }
                         div { class: "toolbar",
+                            button {
+                                r#type: "button",
+                                class: "ghost",
+                                onclick: move |_| {
+                                    let c = t_preview.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        if let Err(e) = st.preview_prune(&c, None).await {
+                                            on_flash.call(Flash::error(e.message));
+                                        }
+                                        store.set(st);
+                                    });
+                                },
+                                Icon { name: "eye".to_owned(), size: 15 }
+                                "Preview prune (dry-run)"
+                            }
                             button {
                                 r#type: "button",
                                 onclick: move |_| {
@@ -656,21 +1060,306 @@ pub(crate) fn MaintenancePage(
                                 "Free deleted chunks only"
                             }
                         }
+                        match &current.prune_preview {
+                            LoadState::Loading => rsx! { SkeletonRows { count: 3 } },
+                            LoadState::Error(err) => rsx! { div { class: "flash fail", "{err}" } },
+                            LoadState::Ready(prev) => rsx! {
+                                div { class: "preview-box",
+                                    div { class: "preview-head",
+                                        b { "Dry-run preview: {prev.count} path(s) would be pruned" }
+                                        Badge { label: format!("{} reclaimable (uncompressed)", format_bytes(prev.reclaimable_bytes)), tone: if prev.count > 0 { StatusTone::Warn } else { StatusTone::Ok } }
+                                    }
+                                    if !prev.sample_paths.is_empty() {
+                                        table {
+                                            thead { tr { th { "Cache" } th { "Store path" } th { class: "num", "NAR size" } th { "Created" } } }
+                                            tbody {
+                                                for sp in &prev.sample_paths {
+                                                    {
+                                                        let (sname, shash) = store_path_parts(&sp.store_path);
+                                                        rsx! {
+                                                            tr {
+                                                                td { span { class: "chip", "{sp.cache}" } }
+                                                                td {
+                                                                    div { class: "path-cell", title: "{sp.store_path}",
+                                                                        span { class: "pname", "{sname}" }
+                                                                        small { "{shash}" }
+                                                                    }
+                                                                }
+                                                                td { class: "num", "{format_bytes(sp.nar_size_bytes)}" }
+                                                                td { class: "mute", "{fmt_when(Some(&sp.created_at))}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            LoadState::Idle => rsx! {},
+                        }
+                    }
+                }
+                if !ov.analytics.top_paths.is_empty() {
+                    section { class: "set",
+                        h3 {
+                            "Top 15 largest store paths"
+                            span { class: "note", "click any row to inspect closure" }
+                        }
+                        div {
+                            table {
+                                thead {
+                                    tr {
+                                        th { "Cache" }
+                                        th { "Store path" }
+                                        th { "System" }
+                                        th { class: "num", "NAR size" }
+                                        th { "Pushed" }
+                                    }
+                                }
+                                tbody {
+                                    for tp in &ov.analytics.top_paths {
+                                        {
+                                            let cname = tp.cache.clone();
+                                            let sp = tp.store_path.clone();
+                                            let shash = &tp.hash[..tp.hash.len().min(14)];
+                                            rsx! {
+                                                tr {
+                                                    td { span { class: "chip", "{tp.cache}" } }
+                                                    td {
+                                                        div { class: "path-cell", title: "{tp.store_path}",
+                                                            a {
+                                                                href: "#",
+                                                                class: "pname path-link",
+                                                                onclick: move |e| {
+                                                                    e.prevent_default();
+                                                                    on_open_path.call((cname.clone(), sp.clone()));
+                                                                },
+                                                                "{tp.name}"
+                                                            }
+                                                            small { "{shash}" }
+                                                        }
+                                                    }
+                                                    td {
+                                                        if tp.system.is_empty() {
+                                                            span { class: "mute", "—" }
+                                                        } else {
+                                                            span { class: "chip", "{tp.system}" }
+                                                        }
+                                                    }
+                                                    td { class: "num", "{format_bytes(tp.nar_size_bytes)}" }
+                                                    td { class: "mute", "{fmt_when(Some(&tp.created_at))}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if !ov.artifacts.is_empty() {
                     section { class: "set",
-                        h3 { "Generic Artifacts" }
+                        h3 { "Recent Generic Artifacts ({ov.artifacts.len()})" }
                         div {
                             table {
-                                thead { tr { th { "Cache" } th { "Path" } th { class: "num", "Size" } th { "SHA-256" } } }
+                                thead { tr { th { "Cache" } th { "Path" } th { "Kind" } th { class: "num", "Size" } th { "Created" } } }
                                 tbody {
-                                    for a in &ov.artifacts {
+                                    for a in ov.artifacts.iter().take(25) {
                                         tr {
                                             td { span { class: "chip", "{a.cache}" } }
                                             td { code { "{a.path}" } }
+                                            td { Badge { label: a.kind.clone(), tone: StatusTone::None } }
                                             td { class: "num", "{format_bytes(a.size_bytes)}" }
-                                            td { code { "{a.sha256}" } }
+                                            td { class: "mute", "{fmt_when(Some(&a.created_at))}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn BankSshKeysPage(
+    transport: BrowserTransport,
+    mut store: Signal<BankStore>,
+    is_admin: bool,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut loaded = use_signal(|| false);
+    let mut key_name = use_signal(String::new);
+    let mut key_pub = use_signal(String::new);
+    let mut key_admin = use_signal(|| false);
+
+    let t_load = transport.clone();
+    use_effect(move || {
+        if !loaded() {
+            loaded.set(true);
+            let client = t_load.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_ssh_keys(&client).await;
+                store.write().ssh_keys = st.ssh_keys;
+            });
+        }
+    });
+
+    let current = store.read().clone();
+
+    rsx! {
+        PageBand {
+            title: "SSH Keys".to_owned(),
+            icon: "shield".to_owned(),
+            summary: rsx! {
+                span {
+                    if is_admin {
+                        "All registered SSH public keys across subjects (subject=all)"
+                    } else {
+                        "Your SSH public keys authorized for bank CLI"
+                    }
+                }
+            },
+        }
+        if is_admin {
+            div { class: "toolbar",
+                details { class: "reveal",
+                    summary {
+                        Icon { name: "plus".to_owned(), size: 15 }
+                        "Register SSH key"
+                    }
+                    div { class: "panel",
+                        div { class: "stack",
+                            div { class: "fields",
+                                label { "name" }
+                                input { placeholder: "laptop-ed25519", value: "{key_name}", oninput: move |e| key_name.set(e.value()) }
+                                label { "public key" }
+                                input { placeholder: "ssh-ed25519 AAAA…", value: "{key_pub}", oninput: move |e| key_pub.set(e.value()) }
+                                label { "privileges" }
+                                label { style: "display:inline-flex;align-items:center;gap:8px;",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: key_admin(),
+                                        onchange: move |e| key_admin.set(e.checked()),
+                                    }
+                                    span { "Grant admin privileges to SSH login tokens minted by this key" }
+                                }
+                            }
+                            div { class: "actions",
+                                {
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                let req = CreateBankSshKeyReq {
+                                                    name: key_name().trim().to_owned(),
+                                                    public_key: key_pub().trim().to_owned(),
+                                                    admin: Some(key_admin()),
+                                                };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.add_ssh_key(&client, req).await {
+                                                        Ok(_) => {
+                                                            key_name.set(String::new());
+                                                            key_pub.set(String::new());
+                                                            key_admin.set(false);
+                                                            on_flash.call(Flash::success("SSH key registered"));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Add SSH Key"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        section { class: "set",
+            h3 {
+                "Authorized SSH keys"
+                if let Some(list) = current.ssh_keys.data() {
+                    span { class: "note", "{list.len()} key(s)" }
+                }
+            }
+            div {
+                match &current.ssh_keys {
+                    LoadState::Idle | LoadState::Loading => rsx! { SkeletonRows { count: 4 } },
+                    LoadState::Error(err) => rsx! { div { class: "flash fail", "{err}" } },
+                    LoadState::Ready(keys) => rsx! {
+                        if keys.is_empty() {
+                            EmptyState {
+                                icon: "shield".to_owned(),
+                                title: "No SSH keys registered".to_owned(),
+                                hint: "Register an SSH public key to log in with `bank login --ssh`.".to_owned(),
+                            }
+                        } else {
+                            table {
+                                thead {
+                                    tr {
+                                        th { "Name" }
+                                        th { "Subject" }
+                                        th { "Role" }
+                                        th { "Fingerprint" }
+                                        th { "Added" }
+                                        if is_admin { th { "" } }
+                                    }
+                                }
+                                tbody {
+                                    for k in keys {
+                                        {
+                                            let kid = k.id.clone();
+                                            let c = transport.clone();
+                                            let subj = if k.subject.is_empty() { "—" } else { k.subject.as_str() };
+                                            rsx! {
+                                                tr {
+                                                    td { b { "{k.name}" } }
+                                                    td { span { class: "chip", "{subj}" } }
+                                                    td {
+                                                        Badge {
+                                                            label: if k.admin { "admin" } else { "user" },
+                                                            tone: if k.admin { StatusTone::Warn } else { StatusTone::None },
+                                                        }
+                                                    }
+                                                    td {
+                                                        span { class: "hash-pill",
+                                                            code { "{k.fingerprint}" }
+                                                            CopyButton { text: k.fingerprint.clone(), title: "Copy fingerprint".to_owned() }
+                                                        }
+                                                    }
+                                                    td { class: "mute", "{fmt_when(Some(&k.created_at))}" }
+                                                    if is_admin {
+                                                        td { class: "num",
+                                                            ConfirmButton {
+                                                                label: "Delete".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c.clone();
+                                                                    let id = kid.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.delete_ssh_key(&client, id).await {
+                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

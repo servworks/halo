@@ -10,22 +10,23 @@ use crate::protocol::{
     AddPostureDefReq, AddRoleReq, AddSshPolicyReq, AddSubnetRouteReq, AddTagDefReq,
     AddTunnelRuleReq, AuditVerifyResult, CreateApiKeyReq, CreateEdgeReq, CreateNetworkReq,
     CreateOrgReq, CreateP2pMeshReq, CreateRelayReq, CreateServeReq, CreateTunnelReq,
-    DeviceConsentReq, DeviceExitNodeReq, DeviceLabelReq, DeviceTagReq, DirectFirewallRule,
-    DirectJoinRequest, DirectMesh, DirectPeer, InviteUserReq, JoinP2pMeshReq, KillSshReq,
-    MigrationResult, MintEnrollTokenReq, MintP2pInviteReq, MintServiceTokenReq, MintTtlReq,
-    MintedWarpToken, P2pPeerActionReq, PolicySimResult, PostureRecheckReq,
+    DeviceConsentReq, DeviceExitNodeReq, DeviceExpiryReq, DeviceLabelReq, DeviceTagReq,
+    DirectFirewallRule, DirectJoinRequest, DirectMesh, DirectPeer, InviteUserReq, JoinP2pMeshReq,
+    KillSshReq, MigrationResult, MintEnrollTokenReq, MintP2pInviteReq, MintServiceTokenReq,
+    MintTtlReq, MintedWarpToken, P2pPeerActionReq, PolicySimResult, PostureRecheckReq,
     RemoveP2pFirewallRuleReq, RotateCaReq, SetPostureEnforcementReq, SetUserRoleReq,
     SimulatePolicyReq, SshRecording, StopServeReq, StopTunnelReq, TransferActionReq, UpgradeP2pReq,
-    VerifyAuditReq, WarpSnapshot, build_edge_register_command, build_enroll_command,
-    build_hosts_export, build_p2p_join_command, build_relay_run_command, build_ssh_export,
-    build_upgrade_command, simulate_policy,
+    ValidateNetworkResult, VerifyAuditReq, WarpLiveHealth, WarpLiveMetrics, WarpSnapshot,
+    build_audit_ndjson, build_edge_register_command, build_enroll_command, build_hosts_export,
+    build_p2p_join_command, build_relay_run_command, build_ssh_export, build_upgrade_command,
+    simulate_policy,
 };
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
@@ -54,6 +55,8 @@ type HmacSha256 = Hmac<Sha256>;
 #[derive(Debug, Clone)]
 pub struct WarpPluginConfig {
     pub control_url: String,
+    pub public_control_url: String,
+    pub internal_url: String,
     pub admin_url: String,
     pub service_secret_file: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
@@ -70,7 +73,9 @@ pub struct WarpPluginConfig {
 impl Default for WarpPluginConfig {
     fn default() -> Self {
         Self {
-            control_url: "http://127.0.0.1:9090".to_owned(),
+            control_url: "http://127.0.0.1:8080".to_owned(),
+            public_control_url: String::new(),
+            internal_url: "http://127.0.0.1:9090".to_owned(),
             admin_url: "http://127.0.0.1:9091".to_owned(),
             service_secret_file: None,
             token_file: None,
@@ -91,6 +96,12 @@ impl WarpPluginConfig {
         let mut cfg = Self::default();
         if let Some(v) = env_str("WARP_CONTROL_URL").or_else(|| env_str("CONTROL_PLANE_URL")) {
             cfg.control_url = v;
+        }
+        cfg.public_control_url = env_str("WARP_PUBLIC_CONTROL_URL")
+            .or_else(|| env_str("HALO_PUBLIC_ORIGIN"))
+            .unwrap_or_else(|| cfg.control_url.clone());
+        if let Some(v) = env_str("WARP_INTERNAL_URL") {
+            cfg.internal_url = v;
         }
         if let Some(v) = env_str("WARP_ADMIN_URL") {
             cfg.admin_url = v;
@@ -134,9 +145,16 @@ impl WarpPlugin {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let cache = BffCache::new(Duration::from_secs(cfg.cache_ttl_secs.max(1)), 512);
+        let public_control_url = if cfg.public_control_url.trim().is_empty() {
+            cfg.control_url.clone()
+        } else {
+            cfg.public_control_url
+        };
         let backend = WarpBackend::new(
             http,
             cfg.control_url,
+            public_control_url,
+            cfg.internal_url,
             cfg.admin_url,
             TokenFileLoader::new(cfg.service_secret_file),
             TokenFileLoader::new(cfg.token_file),
@@ -190,11 +208,19 @@ impl HaloBffPlugin for WarpPlugin {
             )
             .route("/bff/v1/warp/export/hosts", get(warp_export_hosts))
             .route("/bff/v1/warp/export/ssh-config", get(warp_export_ssh))
+            .route(
+                "/bff/v1/warp/export/audit.ndjson",
+                get(warp_export_audit_ndjson),
+            )
             // Orgs & Networks
             .route("/bff/v1/warp/orgs", post(warp_create_org))
             .route("/bff/v1/warp/orgs/{id}", delete(warp_delete_org))
             .route("/bff/v1/warp/networks", post(warp_create_network))
             .route("/bff/v1/warp/networks/{id}", delete(warp_delete_network))
+            .route(
+                "/bff/v1/warp/networks/{id}/validate",
+                post(warp_validate_network),
+            )
             // Enrollment & Service Tokens
             .route("/bff/v1/warp/enroll-tokens", post(warp_mint_enroll_token))
             .route(
@@ -233,6 +259,10 @@ impl HaloBffPlugin for WarpPlugin {
                 "/bff/v1/warp/devices/{id}/consent",
                 post(warp_set_send_consent),
             )
+            .route(
+                "/bff/v1/warp/devices/{id}/expiry",
+                patch(warp_set_device_expiry),
+            )
             // Routes
             .route("/bff/v1/warp/routes/subnet", post(warp_add_subnet_route))
             .route(
@@ -261,6 +291,10 @@ impl HaloBffPlugin for WarpPlugin {
             .route("/bff/v1/warp/serves/{id}", delete(warp_delete_serve))
             .route("/bff/v1/warp/ssh/kill", post(warp_kill_ssh))
             .route("/bff/v1/warp/ssh/{id}/recording", get(warp_ssh_recording))
+            .route(
+                "/bff/v1/warp/ssh/{id}/recording.cast",
+                get(warp_ssh_recording_download),
+            )
             .route("/bff/v1/warp/ssh/policies", post(warp_add_ssh_policy))
             .route(
                 "/bff/v1/warp/ssh/policies/{id}",
@@ -307,6 +341,10 @@ impl HaloBffPlugin for WarpPlugin {
                 "/bff/v1/warp/api-keys/{id}/revoke",
                 post(warp_revoke_api_key),
             )
+            .route(
+                "/bff/v1/warp/auth-tokens/{jti}/revoke",
+                post(warp_revoke_auth_token),
+            )
             .route("/bff/v1/warp/ops/migrate", post(warp_run_migrations))
             .route("/bff/v1/warp/ops/gen-key", post(warp_generate_keys))
             .route("/bff/v1/warp/audit/verify", post(warp_verify_audit))
@@ -335,30 +373,32 @@ impl HaloBffPlugin for WarpPlugin {
         })
     }
 
-    fn list_ssh_keys(&self, _id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
-        Some(Box::pin(async move { self.backend.list_ssh_keys().await }))
+    fn list_ssh_keys(&self, id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
+        Some(Box::pin(
+            async move { self.backend.list_ssh_keys(&id).await },
+        ))
     }
 
     fn add_ssh_key(
         &self,
-        _id: Identity,
+        id: Identity,
         req: CreateSshKeyReq,
     ) -> Option<BoxFuture<'_, BffResult<SshKeyItem>>> {
         Some(Box::pin(async move {
             if !halo_core::format::validate_ssh_pubkey(&req.public_key) {
                 return Err(BffError::bad_request("invalid OpenSSH public key"));
             }
-            self.backend.add_ssh_key(&req).await
+            self.backend.add_ssh_key(&id, &req).await
         }))
     }
 
     fn delete_ssh_key(
         &self,
-        _id: Identity,
+        id: Identity,
         key_id: String,
     ) -> Option<BoxFuture<'_, BffResult<ActionResult>>> {
         Some(Box::pin(async move {
-            self.backend.delete_ssh_key(&key_id).await?;
+            self.backend.delete_ssh_key(&id, &key_id).await?;
             Ok(action_ok("SSH key removed"))
         }))
     }
@@ -440,6 +480,19 @@ async fn warp_export_ssh(
     ))
 }
 
+async fn warp_export_audit_ndjson(
+    State(state): State<Arc<WarpRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Response> {
+    let _ = state.host.require_admin(&headers, "warp")?;
+    let snap = state.backend.snapshot().await?;
+    Ok(text_download(
+        build_audit_ndjson(&snap.audit_logs),
+        "warp-audit.ndjson",
+        "application/x-ndjson; charset=utf-8",
+    ))
+}
+
 async fn warp_create_org(
     State(state): State<Arc<WarpRouteState>>,
     headers: HeaderMap,
@@ -474,6 +527,15 @@ async fn warp_delete_network(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "warp")?;
     Ok(Json(state.backend.delete_network(&id).await?))
+}
+
+async fn warp_validate_network(
+    State(state): State<Arc<WarpRouteState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> BffResult<Json<ValidateNetworkResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "warp")?;
+    Ok(Json(state.backend.validate_network(&id).await?))
 }
 
 async fn warp_mint_enroll_token(
@@ -591,6 +653,21 @@ async fn warp_set_send_consent(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "warp")?;
     Ok(Json(state.backend.set_send_consent(&id, &req.mode).await?))
+}
+
+async fn warp_set_device_expiry(
+    State(state): State<Arc<WarpRouteState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<DeviceExpiryReq>,
+) -> BffResult<Json<ActionResult>> {
+    let identity = state.host.require_admin_mutation(&headers, "warp")?;
+    Ok(Json(
+        state
+            .backend
+            .set_device_expiry(&identity, &id, &req.expires_in)
+            .await?,
+    ))
 }
 
 async fn warp_add_subnet_route(
@@ -715,8 +792,23 @@ async fn warp_ssh_recording(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> BffResult<Json<SshRecording>> {
-    let _ = state.host.require_admin(&headers, "warp")?;
-    Ok(Json(state.backend.ssh_recording(&id).await?))
+    let identity = state.host.require_admin(&headers, "warp")?;
+    Ok(Json(state.backend.ssh_recording(&identity, &id).await?))
+}
+
+async fn warp_ssh_recording_download(
+    State(state): State<Arc<WarpRouteState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> BffResult<Response> {
+    let identity = state.host.require_admin(&headers, "warp")?;
+    let rec = state.backend.ssh_recording(&identity, &id).await?;
+    let fname = format!("{}.cast", rec.session_id);
+    Ok(text_download(
+        rec.content,
+        &fname,
+        "application/x-asciicast; charset=utf-8",
+    ))
 }
 
 async fn warp_add_ssh_policy(
@@ -1014,6 +1106,17 @@ async fn warp_revoke_api_key(
     Ok(Json(state.backend.revoke_api_key(&id).await?))
 }
 
+async fn warp_revoke_auth_token(
+    State(state): State<Arc<WarpRouteState>>,
+    headers: HeaderMap,
+    AxumPath(jti): AxumPath<String>,
+) -> BffResult<Json<ActionResult>> {
+    let identity = state.host.require_admin_mutation(&headers, "warp")?;
+    Ok(Json(
+        state.backend.revoke_auth_token(&identity, &jti).await?,
+    ))
+}
+
 async fn warp_run_migrations(
     State(state): State<Arc<WarpRouteState>>,
     headers: HeaderMap,
@@ -1163,6 +1266,8 @@ async fn warp_leave_p2p(
 pub struct WarpBackend {
     http: reqwest::Client,
     control_url: String,
+    public_control_url: String,
+    internal_url: String,
     admin_url: String,
     service_secret: TokenFileLoader,
     token: TokenFileLoader,
@@ -1181,6 +1286,8 @@ impl WarpBackend {
     pub fn new(
         http: reqwest::Client,
         control_url: String,
+        public_control_url: String,
+        internal_url: String,
         admin_url: String,
         service_secret: TokenFileLoader,
         token: TokenFileLoader,
@@ -1193,9 +1300,17 @@ impl WarpBackend {
         state_dir: Option<PathBuf>,
         cache: BffCache,
     ) -> Self {
+        let ctrl = control_url.trim_end_matches('/').to_owned();
+        let pub_ctrl = if public_control_url.trim().is_empty() {
+            ctrl.clone()
+        } else {
+            public_control_url.trim_end_matches('/').to_owned()
+        };
         Self {
             http,
-            control_url: control_url.trim_end_matches('/').to_owned(),
+            control_url: ctrl,
+            public_control_url: pub_ctrl,
+            internal_url: internal_url.trim_end_matches('/').to_owned(),
             admin_url: admin_url.trim_end_matches('/').to_owned(),
             service_secret,
             token,
@@ -1416,7 +1531,7 @@ impl WarpBackend {
         out
     }
 
-    /// Signs and sends a live admin command to Warp's `/internal/v1/*` HMAC-authenticated API.
+    /// Signs and sends a live admin POST command to Warp's `/internal/v1/*` HMAC-authenticated API.
     pub async fn signed_admin_post(
         &self,
         path: &str,
@@ -1449,12 +1564,92 @@ impl WarpBackend {
         Ok(serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "ok": true })))
     }
 
+    async fn signed_admin_get(&self, path: &str) -> BffResult<serde_json::Value> {
+        let url = format!("{}{path}", self.admin_url);
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(2));
+        if let Some(secret) = self.service_secret.get() {
+            let (ts, nonce, sig) = sign_warp_internal_request(&secret, "GET", path, b"")?;
+            req = req
+                .header("x-warp-timestamp", ts)
+                .header("x-warp-nonce", nonce)
+                .header("x-warp-signature", sig);
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| BffError::upstream(format!("warp admin GET failed: {e}")))?;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(BffError::from_upstream_response(status, &text));
+        }
+        serde_json::from_str(&text)
+            .map_err(|e| BffError::upstream(format!("invalid warp admin JSON: {e}")))
+    }
+
+    async fn fetch_live_health(&self) -> Option<WarpLiveHealth> {
+        let (h_res, r_res) = tokio::join!(
+            self.signed_admin_get("/internal/v1/health"),
+            self.signed_admin_get("/internal/v1/ready"),
+        );
+        if h_res.is_err() && r_res.is_err() {
+            return None;
+        }
+        let mut out = WarpLiveHealth::default();
+        if let Ok(h) = h_res {
+            out.status = h
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ok")
+                .to_owned();
+            out.version = h
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            out.ws_connections = h
+                .get("ws_connections")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            out.listen_connected = h
+                .get("listen_connected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        }
+        if let Ok(r) = r_res {
+            out.ready = r.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+            out.db_ok = r.get("db").and_then(|v| v.as_bool()).unwrap_or(false);
+            out.listen_ok = r.get("listen").and_then(|v| v.as_bool()).unwrap_or(false);
+        }
+        Some(out)
+    }
+
+    async fn fetch_live_metrics(&self) -> Option<WarpLiveMetrics> {
+        let url = format!("{}/metrics", self.internal_url);
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body = resp.text().await.ok()?;
+        Some(parse_prometheus_metrics(&body))
+    }
+
     pub async fn snapshot(&self) -> BffResult<WarpSnapshot> {
         const KEY: &str = "warp:snapshot";
         if let Some(cached) = self.cache.get_json::<WarpSnapshot>(KEY).await {
             return Ok(cached);
         }
-        let readyz = fetch_readyz(&self.http, &self.control_url, "warp").await;
+        let (readyz, live_health, live_metrics) = tokio::join!(
+            fetch_readyz(&self.http, &self.control_url, "warp"),
+            self.fetch_live_health(),
+            self.fetch_live_metrics(),
+        );
         let mut snap = if let Some(ref db_path) = self.sqlite_path
             && db_path.is_file()
         {
@@ -1474,7 +1669,7 @@ impl WarpBackend {
         }
 
         if snap.ops.control_url.is_empty() {
-            snap.ops.control_url = self.control_url.clone();
+            snap.ops.control_url = self.public_control_url.clone();
         }
         if snap.ops.edge_domain.is_empty() {
             snap.ops.edge_domain = self.edge_domain.clone();
@@ -1487,6 +1682,8 @@ impl WarpBackend {
             snap.ops.last_audit_ok = true;
         }
         snap.ops.readyz = readyz;
+        snap.ops.live_health = live_health;
+        snap.ops.live_metrics = live_metrics;
 
         self.cache.put_json(KEY, &snap).await;
         Ok(snap)
@@ -1566,14 +1763,24 @@ impl WarpBackend {
         Ok(action_ok("Deleted managed network"))
     }
 
+    pub async fn validate_network(&self, id: &str) -> BffResult<ValidateNetworkResult> {
+        let clean = assert_id(id, "network ID")?;
+        let path = format!("/internal/v1/networks/{}/validate", encode_segment(&clean));
+        let val = self
+            .signed_admin_post(&path, &serde_json::json!({}))
+            .await?;
+        serde_json::from_value(val)
+            .map_err(|e| BffError::upstream(format!("invalid network validate response: {e}")))
+    }
+
     // --- Enrollment & Service Tokens ---
 
-    /// Mints an enrollment token via `warp admin --json token create`.
+    /// Mints an enrollment token via `warp admin --json enroll-token create`.
     pub async fn mint_enroll_token(&self, req: &MintEnrollTokenReq) -> BffResult<MintedWarpToken> {
         let net_id = assert_id(&req.network_id, "network ID")?;
         let ttl_minutes = assert_range((req.ttl_seconds / 60).max(1), 1, 525_600, "TTL minutes")?;
         let mut args = vec![
-            "token".to_owned(),
+            "enroll-token".to_owned(),
             "create".to_owned(),
             "--network".to_owned(),
             net_id,
@@ -1592,13 +1799,13 @@ impl WarpBackend {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned();
-        let command = build_enroll_command(&self.control_url, &token);
+        let command = build_enroll_command(&self.public_control_url, &token);
         Ok(MintedWarpToken {
             kind: "enrollment_token".to_owned(),
             label: "Enrollment token".to_owned(),
             token,
             command,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: None,
             expires_at: val
@@ -1612,7 +1819,7 @@ impl WarpBackend {
     pub async fn revoke_enroll_token(&self, hash: &str) -> BffResult<ActionResult> {
         let clean = assert_id(hash, "token hash")?;
         self.run_warp_admin_cmd(&[
-            "token".to_owned(),
+            "enroll-token".to_owned(),
             "revoke".to_owned(),
             "--".to_owned(),
             clean,
@@ -1622,7 +1829,7 @@ impl WarpBackend {
         Ok(action_ok("Revoked enrollment token"))
     }
 
-    /// Mints a relay, edge, or auth token via `warp admin --json`.
+    /// Mints a relay, edge, or enrollment token via `warp admin --json`.
     pub async fn mint_service_token(
         &self,
         req: &MintServiceTokenReq,
@@ -1631,7 +1838,10 @@ impl WarpBackend {
         let ttl_minutes = assert_range((ttl_secs / 60).max(1), 1, 525_600, "TTL minutes")?;
         let (args, real_relay, real_edge, domain_used, region_used) = match req.kind.as_str() {
             "relay" => {
-                let relay_url = req.url.clone().unwrap_or_else(|| self.control_url.clone());
+                let relay_url = req
+                    .url
+                    .clone()
+                    .unwrap_or_else(|| self.public_control_url.clone());
                 let region = req
                     .region
                     .clone()
@@ -1699,7 +1909,7 @@ impl WarpBackend {
             }
             _ => (
                 vec![
-                    "token".to_owned(),
+                    "enroll-token".to_owned(),
                     "create".to_owned(),
                     "--network".to_owned(),
                     assert_id(&req.name, "network ID")?,
@@ -1722,20 +1932,20 @@ impl WarpBackend {
             .to_owned();
         let command = match req.kind.as_str() {
             "relay" => build_relay_run_command(
-                &self.control_url,
+                &self.public_control_url,
                 &token,
-                real_relay.as_deref().unwrap_or(&self.control_url),
+                real_relay.as_deref().unwrap_or(&self.public_control_url),
                 &region_used,
             ),
-            "edge" => build_edge_register_command(&self.control_url, &token, &domain_used),
-            _ => build_enroll_command(&self.control_url, &token),
+            "edge" => build_edge_register_command(&self.public_control_url, &token, &domain_used),
+            _ => build_enroll_command(&self.public_control_url, &token),
         };
         Ok(MintedWarpToken {
             kind: req.kind.clone(),
             label: format!("{} token", req.kind),
             token,
             command,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: real_relay,
             edge_url: real_edge,
             expires_at: val
@@ -1896,6 +2106,37 @@ impl WarpBackend {
         Ok(action_ok(format!("Send consent set to {clean}")))
     }
 
+    pub async fn set_device_expiry(
+        &self,
+        identity: &Identity,
+        endpoint_id: &str,
+        expires_in: &str,
+    ) -> BffResult<ActionResult> {
+        let ep = assert_id(endpoint_id, "endpoint ID")?;
+        let clean_exp = assert_safe_text(expires_in, "expires_in", false)?;
+        let url = format!(
+            "{}/v1/device/expiry?endpoint_id={}",
+            self.control_url,
+            encode_segment(&ep)
+        );
+        let payload = serde_json::json!({ "expires_in": clean_exp });
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PATCH,
+            &url,
+            Some(&payload),
+            &hdr_refs,
+        )
+        .await?;
+        self.cache.invalidate("warp:snapshot").await;
+        Ok(action_ok(format!(
+            "Updated inactivity expiry to {clean_exp}"
+        )))
+    }
+
     // --- Routes ---
 
     pub async fn add_subnet_route(&self, req: &AddSubnetRouteReq) -> BffResult<ActionResult> {
@@ -1938,6 +2179,7 @@ impl WarpBackend {
         let ep = assert_id(&req.endpoint_id, "endpoint ID")?;
         let host = assert_host(&req.hostname, "hostname")?;
         let ip = assert_ip(&req.target_ip, "target IP")?;
+        let desc = assert_safe_text(&req.description, "description", true)?;
         let args = vec![
             "route".to_owned(),
             "hostname-add".to_owned(),
@@ -1950,9 +2192,32 @@ impl WarpBackend {
             "--target-ip".to_owned(),
             ip,
         ];
-        self.run_warp_admin_json(&args).await?;
+        let val = self.run_warp_admin_json(&args).await?;
+        if (req.is_wildcard || !desc.is_empty())
+            && let Some(row_id) = val.get("id").and_then(|v| v.as_str())
+            && let Some(ref db_path) = self.sqlite_path
+        {
+            let p = db_path.clone();
+            let id = row_id.to_owned();
+            let is_wc = i64::from(req.is_wildcard);
+            let d = desc.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(conn) = rusqlite::Connection::open(&p) {
+                    let _ = conn.execute(
+                        "UPDATE hostname_routes SET is_wildcard = ?1, description = ?2 WHERE id = ?3",
+                        rusqlite::params![is_wc, d, id],
+                    );
+                }
+            })
+            .await;
+        }
         self.cache.invalidate("warp:snapshot").await;
-        Ok(action_ok(format!("Added hostname route {host}")))
+        let label = if req.is_wildcard {
+            format!("*.{host}")
+        } else {
+            host
+        };
+        Ok(action_ok(format!("Added hostname route {label}")))
     }
 
     pub async fn delete_hostname_route(&self, id: &str) -> BffResult<ActionResult> {
@@ -2006,7 +2271,26 @@ impl WarpBackend {
             args.push("--basic-auth-user".to_owned());
             args.push(assert_token(user, "basic auth user")?);
         }
-        self.run_warp_admin_json(&args).await?;
+        let val = self.run_warp_admin_json(&args).await?;
+        if let Some(ttl_raw) = req.ttl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let clean_ttl = assert_duration(ttl_raw)?;
+            if let Some(exp_iso) = ttl_duration_to_iso(&clean_ttl)
+                && let Some(row_id) = val.get("id").and_then(|v| v.as_str())
+                && let Some(ref db_path) = self.sqlite_path
+            {
+                let p = db_path.clone();
+                let id = row_id.to_owned();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(conn) = rusqlite::Connection::open(&p) {
+                        let _ = conn.execute(
+                            "UPDATE tunnels SET expires_at = ?1 WHERE id = ?2",
+                            rusqlite::params![exp_iso, id],
+                        );
+                    }
+                })
+                .await;
+            }
+        }
         self.cache.invalidate("warp:snapshot").await;
         Ok(action_ok(format!("Opened tunnel {sub}.{dom}")))
     }
@@ -2024,11 +2308,84 @@ impl WarpBackend {
         Ok(action_ok("Stopped public tunnel"))
     }
 
+    async fn resolve_tunnel_endpoint(
+        &self,
+        tunnel_id: &str,
+        supplied: Option<&str>,
+    ) -> Option<String> {
+        if let Some(ep) = supplied.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(ep.to_owned());
+        }
+        let snap = self.snapshot().await.ok()?;
+        snap.tunnels
+            .into_iter()
+            .find(|t| t.id == tunnel_id)
+            .map(|t| t.endpoint_id)
+    }
+
+    async fn resolve_serve_endpoint(
+        &self,
+        serve_id: &str,
+        supplied: Option<&str>,
+    ) -> Option<String> {
+        if let Some(ep) = supplied.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(ep.to_owned());
+        }
+        let snap = self.snapshot().await.ok()?;
+        snap.serves
+            .into_iter()
+            .find(|s| s.id == serve_id)
+            .map(|s| s.endpoint_id)
+    }
+
+    async fn resolve_ssh_endpoint(
+        &self,
+        session_id: &str,
+        supplied: Option<&str>,
+    ) -> Option<String> {
+        if let Some(ep) = supplied.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(ep.to_owned());
+        }
+        let snap = self.snapshot().await.ok()?;
+        snap.ssh_sessions
+            .into_iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.target_endpoint_id)
+    }
+
+    async fn resolve_transfer_endpoint(
+        &self,
+        transfer_id: &str,
+        supplied: Option<&str>,
+    ) -> Option<String> {
+        if let Some(ep) = supplied.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(ep.to_owned());
+        }
+        let snap = self.snapshot().await.ok()?;
+        snap.transfers
+            .into_iter()
+            .find(|x| x.id == transfer_id)
+            .map(|x| {
+                if !x.receiver_endpoint_id.is_empty() {
+                    x.receiver_endpoint_id
+                } else {
+                    x.sender_endpoint_id
+                }
+            })
+    }
+
     pub async fn stop_tunnel(&self, req: &StopTunnelReq) -> BffResult<ActionResult> {
-        if self.service_secret.get().is_some() {
+        if self.service_secret.get().is_some()
+            && let Some(ep) = self
+                .resolve_tunnel_endpoint(&req.tunnel_id, req.endpoint_id.as_deref())
+                .await
+        {
             self.signed_admin_post(
                 "/internal/v1/tunnels/stop",
-                &serde_json::json!({ "tunnel_id": req.tunnel_id }),
+                &serde_json::json!({
+                    "endpoint_id": ep,
+                    "tunnel_id": req.tunnel_id,
+                }),
             )
             .await?;
             self.cache.invalidate("warp:snapshot").await;
@@ -2046,6 +2403,15 @@ impl WarpBackend {
         };
         let pattern = assert_safe_text(&req.match_pattern, "match pattern", false)?;
         let port = assert_range(req.target_port, 1, 65535, "target port")?;
+        let target_ep = match req
+            .target_endpoint_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(ep) => Some(assert_id(ep, "target endpoint ID")?),
+            None => None,
+        };
         let mut args = vec![
             "tunnel".to_owned(),
             "rule-add".to_owned(),
@@ -2061,7 +2427,23 @@ impl WarpBackend {
         if req.strip_prefix {
             args.push("--strip-prefix".to_owned());
         }
-        self.run_warp_admin_json(&args).await?;
+        let val = self.run_warp_admin_json(&args).await?;
+        if let Some(ep) = target_ep
+            && let Some(row_id) = val.get("id").and_then(|v| v.as_str())
+            && let Some(ref db_path) = self.sqlite_path
+        {
+            let p = db_path.clone();
+            let id = row_id.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(conn) = rusqlite::Connection::open(&p) {
+                    let _ = conn.execute(
+                        "UPDATE tunnel_routing_rules SET target_endpoint_id = ?1 WHERE id = ?2",
+                        rusqlite::params![ep, id],
+                    );
+                }
+            })
+            .await;
+        }
         self.cache.invalidate("warp:snapshot").await;
         Ok(action_ok(format!("Added proxy rule {pattern}")))
     }
@@ -2130,10 +2512,17 @@ impl WarpBackend {
     }
 
     pub async fn stop_serve(&self, req: &StopServeReq) -> BffResult<ActionResult> {
-        if self.service_secret.get().is_some() {
+        if self.service_secret.get().is_some()
+            && let Some(ep) = self
+                .resolve_serve_endpoint(&req.serve_id, req.endpoint_id.as_deref())
+                .await
+        {
             self.signed_admin_post(
                 "/internal/v1/serves/stop",
-                &serde_json::json!({ "serve_id": req.serve_id }),
+                &serde_json::json!({
+                    "endpoint_id": ep,
+                    "serve_id": req.serve_id,
+                }),
             )
             .await?;
             self.cache.invalidate("warp:snapshot").await;
@@ -2143,8 +2532,13 @@ impl WarpBackend {
     }
 
     pub async fn kill_ssh(&self, req: &KillSshReq) -> BffResult<ActionResult> {
-        if self.service_secret.get().is_some() {
+        if self.service_secret.get().is_some()
+            && let Some(ep) = self
+                .resolve_ssh_endpoint(&req.session_id, req.endpoint_id.as_deref())
+                .await
+        {
             let body = serde_json::json!({
+                "endpoint_id": ep,
                 "session_id": req.session_id,
                 "reason": req.reason.as_deref().unwrap_or("terminated by admin"),
             });
@@ -2178,6 +2572,18 @@ impl WarpBackend {
         } else {
             "allow"
         };
+        let recorder = match req
+            .recorder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(r) => Some(assert_selector(r, "recorder")?),
+            None => None,
+        };
+        let check_period = req
+            .check_period_secs
+            .map(|s| s.clamp(60, 86_400 * 30) as i64);
         let mut args = vec![
             "ssh".to_owned(),
             "policy-add".to_owned(),
@@ -2199,7 +2605,24 @@ impl WarpBackend {
         if req.record_session {
             args.push("--record".to_owned());
         }
-        self.run_warp_admin_json(&args).await?;
+        let val = self.run_warp_admin_json(&args).await?;
+        if (recorder.is_some() || req.enforce_recorder || check_period.is_some())
+            && let Some(row_id) = val.get("id").and_then(|v| v.as_str())
+            && let Some(ref db_path) = self.sqlite_path
+        {
+            let p = db_path.clone();
+            let id = row_id.to_owned();
+            let enf = i64::from(req.enforce_recorder);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(conn) = rusqlite::Connection::open(&p) {
+                    let _ = conn.execute(
+                        "UPDATE ssh_policies SET recorder = ?1, enforce_recorder = ?2, check_period_secs = ?3 WHERE id = ?4",
+                        rusqlite::params![recorder, enf, check_period, id],
+                    );
+                }
+            })
+            .await;
+        }
         self.cache.invalidate("warp:snapshot").await;
         Ok(action_ok(format!("Added SSH policy {name}")))
     }
@@ -2218,10 +2641,17 @@ impl WarpBackend {
     }
 
     pub async fn accept_transfer(&self, req: &TransferActionReq) -> BffResult<ActionResult> {
-        if self.service_secret.get().is_some() {
+        if self.service_secret.get().is_some()
+            && let Some(ep) = self
+                .resolve_transfer_endpoint(&req.transfer_id, req.endpoint_id.as_deref())
+                .await
+        {
             self.signed_admin_post(
                 "/internal/v1/transfers/accept",
-                &serde_json::json!({ "transfer_id": req.transfer_id }),
+                &serde_json::json!({
+                    "endpoint_id": ep,
+                    "transfer_id": req.transfer_id,
+                }),
             )
             .await?;
             self.cache.invalidate("warp:snapshot").await;
@@ -2242,10 +2672,17 @@ impl WarpBackend {
     }
 
     pub async fn reject_transfer(&self, req: &TransferActionReq) -> BffResult<ActionResult> {
-        if self.service_secret.get().is_some() {
+        if self.service_secret.get().is_some()
+            && let Some(ep) = self
+                .resolve_transfer_endpoint(&req.transfer_id, req.endpoint_id.as_deref())
+                .await
+        {
             self.signed_admin_post(
                 "/internal/v1/transfers/reject",
-                &serde_json::json!({ "transfer_id": req.transfer_id }),
+                &serde_json::json!({
+                    "endpoint_id": ep,
+                    "transfer_id": req.transfer_id,
+                }),
             )
             .await?;
             self.cache.invalidate("warp:snapshot").await;
@@ -2306,9 +2743,9 @@ impl WarpBackend {
         Ok(MintedWarpToken {
             kind: "edge_token".to_owned(),
             label: format!("Edge registration token for {name} (*.{edge_domain})"),
-            command: build_edge_register_command(&self.control_url, &token, edge_domain),
+            command: build_edge_register_command(&self.public_control_url, &token, edge_domain),
             token,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: Some(format!("https://{edge_domain}")),
             expires_at: val
@@ -2344,9 +2781,13 @@ impl WarpBackend {
         Ok(MintedWarpToken {
             kind: "edge_token".to_owned(),
             label: "Edge registration token".to_owned(),
-            command: build_edge_register_command(&self.control_url, &token, &self.edge_domain),
+            command: build_edge_register_command(
+                &self.public_control_url,
+                &token,
+                &self.edge_domain,
+            ),
             token,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: Some(format!("https://{}", self.edge_domain)),
             expires_at: val
@@ -2460,9 +2901,9 @@ impl WarpBackend {
         Ok(MintedWarpToken {
             kind: "relay_token".to_owned(),
             label: format!("Relay registration token for {name}"),
-            command: build_relay_run_command(&self.control_url, &token, &url, &region),
+            command: build_relay_run_command(&self.public_control_url, &token, &url, &region),
             token,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: Some(url),
             edge_url: None,
             expires_at: val
@@ -2499,13 +2940,13 @@ impl WarpBackend {
             kind: "relay_token".to_owned(),
             label: "Relay registration token".to_owned(),
             command: build_relay_run_command(
-                &self.control_url,
+                &self.public_control_url,
                 &token,
                 "https://relay.example",
                 "eu-central",
             ),
             token,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: None,
             expires_at: val
@@ -2861,7 +3302,7 @@ impl WarpBackend {
             label: format!("API key {name}"),
             command: format!("export WARP_API_KEY=\"{secret}\""),
             token: secret,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: None,
             expires_at,
@@ -2880,6 +3321,44 @@ impl WarpBackend {
         .await?;
         self.cache.invalidate("warp:snapshot").await;
         Ok(action_ok("Revoked API key"))
+    }
+
+    pub async fn revoke_auth_token(
+        &self,
+        identity: &Identity,
+        jti: &str,
+    ) -> BffResult<ActionResult> {
+        let clean = assert_id(jti, "token JTI")?;
+        let cli_res = self
+            .run_warp_admin_cmd(&[
+                "token".to_owned(),
+                "revoke".to_owned(),
+                "--".to_owned(),
+                clean.clone(),
+            ])
+            .await;
+
+        let url = format!("{}/api/v1/internal/revocations", self.control_url);
+        let body = serde_json::json!({ "jti": clean, "revoked": true });
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let http_res = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdr_refs,
+        )
+        .await;
+
+        if let Err(err) = cli_res
+            && http_res.is_err()
+        {
+            return Err(err);
+        }
+        self.cache.invalidate("warp:snapshot").await;
+        Ok(action_ok(format!("Revoked PQ auth token {clean}")))
     }
 
     pub async fn run_migrations(&self) -> BffResult<MigrationResult> {
@@ -3239,7 +3718,7 @@ impl WarpBackend {
         self.run_warp_client_cmd(&[
             "upgrade-to-managed".to_owned(),
             "--control-url".to_owned(),
-            self.control_url.clone(),
+            self.public_control_url.clone(),
             "--token".to_owned(),
             minted.token.clone(),
         ])
@@ -3248,9 +3727,9 @@ impl WarpBackend {
         Ok(MintedWarpToken {
             kind: "enrollment_token".to_owned(),
             label: "Upgraded P2P mesh to managed control plane".to_owned(),
-            command: build_upgrade_command(&self.control_url, &minted.token),
+            command: build_upgrade_command(&self.public_control_url, &minted.token),
             token: minted.token,
-            control_url: Some(self.control_url.clone()),
+            control_url: Some(self.public_control_url.clone()),
             relay_url: None,
             edge_url: None,
             expires_at: minted.expires_at,
@@ -3266,10 +3745,24 @@ impl WarpBackend {
         Ok(action_ok(format!("Left P2P mesh {net}")))
     }
 
-    pub async fn ssh_recording(&self, session_id: &str) -> BffResult<SshRecording> {
+    pub async fn ssh_recording(
+        &self,
+        identity: &Identity,
+        session_id: &str,
+    ) -> BffResult<SshRecording> {
         if !halo_core::format::validate_slug(session_id) {
             return Err(BffError::bad_request("invalid SSH session ID"));
         }
+        let meta = self.snapshot().await.ok().and_then(|s| {
+            s.ssh_recordings
+                .into_iter()
+                .find(|r| r.session_id == session_id)
+        });
+        let content_sha256 = meta
+            .as_ref()
+            .and_then(|m| (!m.content_sha256.is_empty()).then(|| m.content_sha256.clone()));
+        let s3_key = meta.and_then(|m| m.s3_key);
+
         if let Some(ref dir) = self.recordings_dir {
             for ext in ["cast", "jsonl", "log"] {
                 let candidate = dir.join(format!("{session_id}.{ext}"));
@@ -3286,6 +3779,8 @@ impl WarpBackend {
                         }
                         .to_owned(),
                         content,
+                        content_sha256,
+                        s3_key,
                     });
                 }
             }
@@ -3295,26 +3790,133 @@ impl WarpBackend {
             self.control_url,
             encode_segment(session_id)
         );
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let content =
-            send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &[]).await?;
+            send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdr_refs)
+                .await?;
         Ok(SshRecording {
             session_id: session_id.to_owned(),
             format: "asciicast-v2".to_owned(),
             content,
+            content_sha256,
+            s3_key,
         })
     }
 
-    pub async fn list_ssh_keys(&self) -> BffResult<Vec<SshKeyItem>> {
-        proxy_list_ssh_keys(&self.http, &self.token, &self.control_url, &[]).await
+    pub async fn list_ssh_keys(&self, identity: &Identity) -> BffResult<Vec<SshKeyItem>> {
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        proxy_list_ssh_keys(&self.http, &self.token, &self.control_url, &hdr_refs).await
     }
 
-    pub async fn add_ssh_key(&self, req: &CreateSshKeyReq) -> BffResult<SshKeyItem> {
-        proxy_add_ssh_key(&self.http, &self.token, &self.control_url, req, &[]).await
+    pub async fn add_ssh_key(
+        &self,
+        identity: &Identity,
+        req: &CreateSshKeyReq,
+    ) -> BffResult<SshKeyItem> {
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        proxy_add_ssh_key(&self.http, &self.token, &self.control_url, req, &hdr_refs).await
     }
 
-    pub async fn delete_ssh_key(&self, id: &str) -> BffResult<()> {
-        proxy_delete_ssh_key(&self.http, &self.token, &self.control_url, id, &[]).await
+    pub async fn delete_ssh_key(&self, identity: &Identity, id: &str) -> BffResult<()> {
+        let hdrs = proxy_identity_headers(identity);
+        let hdr_refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        proxy_delete_ssh_key(&self.http, &self.token, &self.control_url, id, &hdr_refs).await
     }
+}
+
+fn proxy_identity_headers(identity: &Identity) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(user) = identity
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push(("x-forwarded-preferred-username", user.to_owned()));
+        out.push(("x-forwarded-user", user.to_owned()));
+    }
+    if !identity.roles.is_empty() {
+        let mut roles: Vec<&str> = identity.roles.iter().map(String::as_str).collect();
+        roles.sort_unstable();
+        out.push(("x-forwarded-groups", roles.join(",")));
+    }
+    out
+}
+
+pub fn parse_prometheus_metrics(text: &str) -> WarpLiveMetrics {
+    let mut out = WarpLiveMetrics {
+        scraped: true,
+        ..Default::default()
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(metric_full) = parts.next() else {
+            continue;
+        };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(val) = val_str.parse::<f64>() else {
+            continue;
+        };
+        let name = metric_full.split('{').next().unwrap_or(metric_full);
+        match name {
+            "warp_http_requests_total" => {
+                out.http_requests_total =
+                    out.http_requests_total.saturating_add(val.max(0.0) as u64);
+            }
+            "warp_auth_failures_total" => {
+                out.auth_failures_total =
+                    out.auth_failures_total.saturating_add(val.max(0.0) as u64);
+            }
+            "warp_devices_online" => {
+                out.devices_online = val as i64;
+            }
+            "warp_ws_connected" => {
+                out.ws_connected = val as i64;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn ttl_duration_to_iso(dur: &str) -> Option<String> {
+    if dur.len() < 2 {
+        return None;
+    }
+    let (num_str, unit) = dur.split_at(dur.len() - 1);
+    let n: i64 = num_str.parse().ok()?;
+    let mult = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    let target = unix_now().checked_add(n.checked_mul(mult)?)?;
+    let days = target.div_euclid(86_400);
+    let rem = target.rem_euclid(86_400);
+    let h = rem / 3600;
+    let m = (rem % 3600) / 60;
+    let s = rem % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if mo <= 2 { y + 1 } else { y };
+    Some(format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z"))
 }
 
 /// Computes Warp's canonical HMAC-SHA256 internal admin headers matching `service_auth.rs`.
@@ -3520,6 +4122,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn sqlite_snapshot_reads_real_warp_migrations_schema() {
+        let dir = std::env::temp_dir().join(format!("halo-warp-real-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("real.db");
+        let _ = std::fs::remove_file(&db_path);
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE organization (id TEXT PRIMARY KEY, name TEXT, slug TEXT, quick_enroll_enabled INT, snapshot_version INT, created_at TEXT);
+             INSERT INTO organization VALUES ('o1', 'Bresilla', 'bresilla', 1, 7, '2026-12-01T00:00:00Z');
+             CREATE TABLE networks (id TEXT PRIMARY KEY, organization_id TEXT, name TEXT, cidr TEXT, mtu INT, default_action TEXT, icmp_policy TEXT, version INT, created_at TEXT);
+             INSERT INTO networks VALUES ('n1', 'o1', 'core', '10.70.0.0/24', 1280, 'allow', 'allow', 3, '2026-12-01T00:00:00Z');
+             CREATE TABLE devices (endpoint_id TEXT PRIMARY KEY, organization_id TEXT, name TEXT, device_type TEXT, tenant_ipv6 TEXT, public_ip TEXT, agent_connected INT, last_seen TEXT, expired_at TEXT, os TEXT, metadata TEXT);
+             INSERT INTO devices VALUES ('ep1', 'o1', 'hive', 'agent', 'fd7a::1', '1.2.3.4', 1, '2026-12-13T00:00:00Z', '2027-01-01T00:00:00Z', 'linux', '{\"labels\":{\"env\":\"prod\"},\"effectiveConfig\":{\"dns\":true}}');
+             CREATE TABLE network_memberships (network_id TEXT, endpoint_id TEXT, assigned_ip TEXT, status TEXT);
+             INSERT INTO network_memberships VALUES ('n1', 'ep1', '10.70.0.2', 'active');
+             CREATE TABLE device_tags (endpoint_id TEXT, tag TEXT);
+             INSERT INTO device_tags VALUES ('ep1', 'server');
+             CREATE TABLE exit_node_config (endpoint_id TEXT, allowed_cidrs TEXT, enabled INT);
+             INSERT INTO exit_node_config VALUES ('ep1', '[\"0.0.0.0/0\"]', 1);
+             CREATE TABLE endpoint_send_settings (endpoint_id TEXT, consent TEXT, inbox_path TEXT, pin_blobs INT);
+             INSERT INTO endpoint_send_settings VALUES ('ep1', 'auto_accept', '/var/inbox', 1);
+             CREATE TABLE peer_metrics (network_id TEXT, from_endpoint_id TEXT, to_endpoint_id TEXT, latency_ms REAL, bytes_tx INT, bytes_rx INT, packet_loss_bps INT, direct INT, updated_at TEXT);
+             INSERT INTO peer_metrics VALUES ('n1', 'ep1', 'ep2', 3.5, 1024, 2048, 0, 1, '2026-12-13T01:00:00Z');
+             CREATE TABLE device_presence_events (id INT, endpoint_id TEXT, organization_id TEXT, network_id TEXT, event TEXT, public_ip TEXT, at TEXT);
+             INSERT INTO device_presence_events VALUES (1, 'ep1', 'o1', 'n1', 'connected', '1.2.3.4', '2026-12-13T00:30:00Z');
+             CREATE TABLE edges (id TEXT, organization_id TEXT, name TEXT, public_ip TEXT, port INT, status TEXT, region TEXT, active_tunnels INT, last_heartbeat TEXT, metadata TEXT);
+             INSERT INTO edges VALUES ('e1', 'o1', 'edge-fra', '5.6.7.8', 443, 'online', 'eu', 2, '2026-12-13T00:00:00Z', '{\"certValidUntil\":\"2027-05-01T00:00:00Z\"}');
+             CREATE TABLE edge_heartbeats (id TEXT, edge_id TEXT, active_tunnels INT, recorded_at TEXT);
+             INSERT INTO edge_heartbeats VALUES ('eh1', 'e1', 2, '2026-12-13T00:00:00Z');
+             CREATE TABLE relay_heartbeats (id TEXT, relay_id TEXT, recorded_at TEXT, active_connections INT, bytes_forwarded INT, metrics TEXT);
+             INSERT INTO relay_heartbeats VALUES ('rh1', 'r1', '2026-12-13T00:00:00Z', 3, 4096, NULL);
+             CREATE TABLE org_usage_monthly (organization_id TEXT, month INT, relay_bytes INT, public_tunnel_bytes INT, updated_at TEXT);
+             INSERT INTO org_usage_monthly VALUES ('o1', 202612, 5000, 9000, '2026-12-13T00:00:00Z');
+             CREATE TABLE organization_domains (id TEXT, organization_id TEXT, domain TEXT, edge_id TEXT, tls_mode TEXT, verified INT, cert_valid_until TEXT, created_at TEXT);
+             INSERT INTO organization_domains VALUES ('d1', 'o1', 'bresilla.app', 'e1', 'wildcard_cert', 1, '2027-01-01', '2026-12-01');
+             CREATE TABLE organization_cas (id TEXT, organization_id TEXT, common_name TEXT, fingerprint_sha256 TEXT, status TEXT, not_after TEXT, created_at TEXT);
+             INSERT INTO organization_cas VALUES ('ca1', 'o1', 'Mesh CA', 'sha256:real', 'active', '2030-01-01', '2026-12-01');
+             CREATE TABLE internal_certificates (id TEXT, organization_id TEXT, ca_id TEXT, endpoint_id TEXT, hostname TEXT, fingerprint_sha256 TEXT, not_before TEXT, not_after TEXT, revoked_at TEXT);
+             INSERT INTO internal_certificates VALUES ('ic1', 'o1', 'ca1', 'ep1', 'hive.internal', 'sha256:leaf', '2026-12-01', '2027-12-01', NULL);
+             CREATE TABLE hostname_routes (id TEXT, network_id TEXT, endpoint_id TEXT, hostname TEXT, target_ip TEXT, is_wildcard INT, description TEXT, enabled INT);
+             INSERT INTO hostname_routes VALUES ('hr1', 'n1', 'ep1', '*.svc.warp', '10.70.0.2', 1, 'wildcard svc', 1);
+             CREATE TABLE tunnel_routing_rules (id TEXT, tunnel_id TEXT, kind TEXT, path_pattern TEXT, external_port INT, target_port INT, target_endpoint_id TEXT, strip_prefix INT, priority INT, enabled INT);
+             INSERT INTO tunnel_routing_rules VALUES ('tr1', 't1', 'path', '/api/*', NULL, 8081, 'ep1', 1, 100, 1);
+             CREATE TABLE tunnel_request_logs (id TEXT, tunnel_id TEXT, method TEXT, path TEXT, status_code INT, latency_ms INT, source_ip TEXT, created_at TEXT);
+             INSERT INTO tunnel_request_logs VALUES ('rl1', 't1', 'GET', '/health', 200, 12, '9.9.9.9', '2026-12-13T01:00:00Z');
+             CREATE TABLE serve_sessions (id TEXT, serve_id TEXT, peer_endpoint_id TEXT, peer_hostname TEXT, connected_at TEXT, bytes_in INT, bytes_out INT, last_seen_at TEXT);
+             INSERT INTO serve_sessions VALUES ('ss1', 'sv1', 'ep1', 'hive', '2026-12-13T00:00:00Z', 100, 200, '2026-12-13T00:05:00Z');
+             CREATE TABLE ssh_sessions (id TEXT, src_endpoint_id TEXT, dst_endpoint_id TEXT, ssh_user TEXT, started_at TEXT, ended_at TEXT, status TEXT, recorded INT, recording_bytes INT);
+             INSERT INTO ssh_sessions VALUES ('sh1', 'ep1', 'ep2', 'root', '2026-12-13T00:00:00Z', NULL, 'active', 1, 512);
+             CREATE TABLE ssh_recordings (session_id TEXT, content_sha256 TEXT, byte_size INT, duration_ms INT, s3_key TEXT, created_at TEXT);
+             INSERT INTO ssh_recordings VALUES ('sh1', 'abc123', 512, 4200, 's3://warp/sh1.cast', '2026-12-13T00:01:00Z');
+             CREATE TABLE ssh_policies (id TEXT, organization_id TEXT, network_id TEXT, name TEXT, src_selector TEXT, dst_selector TEXT, users TEXT, record INT, action TEXT, check_period_secs INT, recorder TEXT, enforce_recorder INT, priority INT);
+             INSERT INTO ssh_policies VALUES ('sp1', 'o1', NULL, 'admins', '[\"tag:admin\"]', '[\"tag:server\"]', '[\"root\"]', 1, 'accept', 3600, 'rec1', 1, 100);
+             CREATE TABLE file_transfers (id TEXT, sender_endpoint_id TEXT, receiver_endpoint_id TEXT, file_name TEXT, size_bytes INT, status TEXT, blake3_hash TEXT, progress_pct INT, bytes_transferred INT, error TEXT, created_at TEXT);
+             INSERT INTO file_transfers VALUES ('ft1', 'ep1', 'ep2', 'bundle.tar', 1000, 'offered', 'b3hash', 40, 400, NULL, '2026-12-13T00:00:00Z');
+             CREATE TABLE policies (id TEXT, network_id TEXT, slug TEXT, name TEXT, action TEXT, src_selector TEXT, dst_selector TEXT, protocol TEXT, ports TEXT, src_posture TEXT, order_index INT, enabled INT);
+             INSERT INTO policies VALUES ('p1', 'n1', 'allow-ssh', 'Allow SSH', 'allow', '[\"tag:admin\"]', '[\"tag:server\"]', 'tcp', '[22]', 'disk-enc', 10, 1);
+             CREATE TABLE policy_revisions (id TEXT, network_id TEXT, version INT, author_id TEXT, summary TEXT, created_at TEXT);
+             INSERT INTO policy_revisions VALUES ('pr1', 'n1', 3, 'u1', 'add ssh rule', '2026-12-13T00:00:00Z');
+             CREATE TABLE posture_definitions (id TEXT, organization_id TEXT, network_id TEXT, name TEXT, description TEXT, assertions TEXT, enforcement TEXT, remediation TEXT, enabled INT);
+             INSERT INTO posture_definitions VALUES ('pd1', 'o1', NULL, 'disk-enc', 'Disk enc', '{\"disk\":true}', 'enforce', 'LUKS', 1);
+             CREATE TABLE posture_evaluations (endpoint_id TEXT, posture_definition_id TEXT, passed INT, failing_assertions TEXT, evaluated_at TEXT);
+             INSERT INTO posture_evaluations VALUES ('ep1', 'pd1', 1, '[]', '2026-12-13T00:00:00Z');
+             CREATE TABLE node_groups (id TEXT, organization_id TEXT, network_id TEXT, name TEXT, description TEXT, ha_enabled INT, active_endpoint_id TEXT);
+             INSERT INTO node_groups VALUES ('ng1', 'o1', 'n1', 'ingress', 'HA ingress', 1, 'ep1');
+             CREATE TABLE node_group_members (group_id TEXT, endpoint_id TEXT, priority INT);
+             INSERT INTO node_group_members VALUES ('ng1', 'ep1', 100);
+             CREATE TABLE \"user\" (id TEXT, name TEXT, email TEXT, role TEXT, status TEXT, last_active_at TEXT, created_at TEXT);
+             INSERT INTO \"user\" VALUES ('u1', 'Trim', 'trim@bresilla.com', 'owner', 'active', '2026-12-13', '2026-12-01');
+             CREATE TABLE organization_role (id TEXT, organization_id TEXT, role TEXT, \"position\" INT, permission TEXT);
+             INSERT INTO organization_role VALUES ('r1', 'o1', 'owner', 1000, '{\"network\":[\"*\"]}');
+             CREATE TABLE api_keys (id TEXT, organization_id TEXT, name TEXT, secret_prefix TEXT, scopes TEXT, expires_at TEXT, revoked_at TEXT, created_at TEXT);
+             INSERT INTO api_keys VALUES ('k1', 'o1', 'ci', 'wk_real', '[\"network:read\"]', '2027-01-01', NULL, '2026-12-01');
+             CREATE TABLE auth_tokens (jti TEXT PRIMARY KEY, subject TEXT, name TEXT, alg TEXT, scopes TEXT, created_at INT, expires_at INT, revoked INT);
+             INSERT INTO auth_tokens VALUES ('jti-1', 'sub', 'tok', 'ml-dsa', '[\"all\"]', 1765584000, 1797120000, 0);
+             CREATE TABLE audit_events (sequence_number INT, organization_id TEXT, event_type TEXT, actor_id TEXT, actor_ip TEXT, target_type TEXT, target_id TEXT, message TEXT, severity_id INT, status_id INT, diff_before TEXT, diff_after TEXT, prev_entry_hash TEXT, entry_hash TEXT, \"time\" TEXT);
+             INSERT INTO audit_events VALUES (1, 'o1', 'policy.update', 'u1', '10.0.0.1', 'policy', 'p1', 'updated', 2, 1, '{\"a\":1}', '{\"a\":2}', '0000', 'abcd', '2026-12-13T00:00:00Z');
+             CREATE TABLE _warp_migrations (version INT, description TEXT);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO _warp_migrations VALUES (3, 's3_offload')", [])
+            .unwrap();
+        drop(conn);
+
+        let snap = read_warp_sqlite_snapshot(&db_path).unwrap();
+        assert_eq!(snap.organizations.len(), 1);
+        assert_eq!(snap.devices.len(), 1);
+        let d = &snap.devices[0];
+        assert_eq!(d.tags, vec!["server"]);
+        assert!(d.exit_node);
+        assert_eq!(d.exit_allowed_cidrs, vec!["0.0.0.0/0"]);
+        assert_eq!(d.send_consent.as_deref(), Some("auto_accept"));
+        assert_eq!(d.send_inbox_path.as_deref(), Some("/var/inbox"));
+        assert!(d.send_pin_blobs);
+        assert_eq!(d.latency_ms, Some(3.5));
+        assert_eq!(d.path.as_deref(), Some("direct"));
+        assert!(d.effective_config.is_some());
+        assert_eq!(d.expired_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+        assert_eq!(
+            snap.edges[0].cert_valid_until.as_deref(),
+            Some("2027-05-01T00:00:00Z")
+        );
+        assert_eq!(snap.edge_heartbeats.len(), 1);
+        assert_eq!(snap.relay_heartbeats.len(), 1);
+        assert_eq!(snap.org_usage.len(), 1);
+        assert_eq!(snap.internal_certificates.len(), 1);
+        assert!(snap.hostname_routes[0].is_wildcard);
+        assert_eq!(
+            snap.tunnel_rules[0].target_endpoint_id.as_deref(),
+            Some("ep1")
+        );
+        assert_eq!(snap.tunnel_request_logs.len(), 1);
+        assert_eq!(snap.serve_sessions.len(), 1);
+        assert_eq!(snap.ssh_sessions[0].source_endpoint_id, "ep1");
+        assert_eq!(
+            snap.ssh_recordings[0].s3_key.as_deref(),
+            Some("s3://warp/sh1.cast")
+        );
+        assert_eq!(snap.ssh_policies[0].action, "allow");
+        assert_eq!(snap.ssh_policies[0].check_period_secs, Some(3600));
+        assert!(snap.ssh_policies[0].enforce_recorder);
+        assert_eq!(snap.transfers[0].status, "pending");
+        assert_eq!(snap.transfers[0].blake3_hash, "b3hash");
+        assert_eq!(snap.transfers[0].progress_pct, 40);
+        assert_eq!(snap.policy_revisions.len(), 1);
+        assert!(snap.node_groups[0].ha_enabled);
+        assert_eq!(
+            snap.node_groups[0].active_endpoint_id.as_deref(),
+            Some("ep1")
+        );
+        assert_eq!(snap.node_groups[0].members.len(), 1);
+        assert_eq!(snap.audit_logs[0].entry_hash, "abcd");
+        assert_eq!(snap.auth_tokens[0].id, "jti-1");
+        assert_eq!(snap.ops.migrations_applied, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_prometheus_metrics_extracts_counters_and_gauges() {
+        let sample = "# HELP warp_http_requests_total Total HTTP\n\
+warp_http_requests_total{method=\"GET\",status=\"200\"} 40\n\
+warp_http_requests_total{method=\"POST\",status=\"201\"} 12\n\
+warp_auth_failures_total{reason=\"bad_sig\"} 3\n\
+warp_devices_online 14\n\
+warp_ws_connected 9\n";
+        let m = parse_prometheus_metrics(sample);
+        assert!(m.scraped);
+        assert_eq!(m.http_requests_total, 52);
+        assert_eq!(m.auth_failures_total, 3);
+        assert_eq!(m.devices_online, 14);
+        assert_eq!(m.ws_connected, 9);
+    }
+
     #[tokio::test]
     async fn cli_commands_match_warp_admin_contract() {
         let dir = std::env::temp_dir().join(format!("halo-warp-cli-{}", std::process::id()));
@@ -3527,7 +4285,7 @@ mod tests {
         let log_file = dir.join("argv.log");
         let fake_bin = dir.join("warp");
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> \"{}\"\ncase \"$*\" in\n  *\"token create\"*) echo '{{\"token\":\"wt_test123\",\"expires_at\":\"2027-01-01T00:00:00Z\"}}' ;;\n  *\"audit verify\"*) echo '{{\"org\":\"bresilla\",\"ok\":true,\"events_verified\":42,\"first_sequence\":1,\"last_sequence\":42}}' ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n",
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\ncase \"$*\" in\n  *\"enroll-token create\"*) echo '{{\"token\":\"wt_test123\",\"expires_at\":\"2027-01-01T00:00:00Z\"}}' ;;\n  *\"audit verify\"*) echo '{{\"org\":\"bresilla\",\"ok\":true,\"events_verified\":42,\"first_sequence\":1,\"last_sequence\":42}}' ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n",
             log_file.display()
         );
         std::fs::write(&fake_bin, script).unwrap();
@@ -3536,7 +4294,8 @@ mod tests {
         let cfg = WarpPluginConfig {
             warp_bin: fake_bin.to_string_lossy().into_owned(),
             database_url: Some("sqlite:///tmp/test.db".to_owned()),
-            control_url: "https://warp.bresilla.com".to_owned(),
+            control_url: "http://127.0.0.1:8080".to_owned(),
+            public_control_url: "https://warp.bresilla.com".to_owned(),
             edge_domain: "bresilla.app".to_owned(),
             ..Default::default()
         };
@@ -3556,6 +4315,7 @@ mod tests {
         assert!(minted.command.contains(
             "sudo warp enroll --control-url https://warp.bresilla.com --token wt_test123"
         ));
+        assert!(!minted.command.contains("127.0.0.1"));
 
         let verified = plugin
             .backend()
@@ -3576,8 +4336,7 @@ mod tests {
         );
 
         let log = std::fs::read_to_string(&log_file).unwrap();
-        assert!(log.contains("token create --network net-1 --ttl-minutes 60 --tag server"));
-        assert!(!log.contains("enroll-token"));
+        assert!(log.contains("enroll-token create --network net-1 --ttl-minutes 60 --tag server"));
         assert!(log.contains("audit verify --org bresilla"));
 
         let _ = std::fs::remove_dir_all(&dir);

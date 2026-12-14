@@ -319,3 +319,45 @@ td pre { margin: 0; white-space: pre-wrap; font-size: var(--site-font-tiny); }
   .card { padding: var(--s3) var(--s4); }
   section.set > h3, section.set > div { padding-left: var(--s3); padding-right: var(--s3); }
 }
+
+/* Toast notification stack. */
+.toast-stack { position: fixed; right: 16px; bottom: 16px; z-index: 9500; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: 10px 14px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); background: var(--raised); color: var(--fg); box-shadow: var(--popup-shadow); font-size: var(--site-font-small); animation: site-toast-in 180ms ease both; }
+.toast.ok { border-left-color: var(--ok); }
+.toast.warn { border-left-color: var(--warn); }
+.toast.fail { border-left-color: var(--bad); }
+.toast .toast-x { padding: 2px 6px; border: 0; background: transparent; color: var(--mute); cursor: pointer; font-size: 14px; line-height: 1; }
+.toast .toast-x:hover { color: var(--fg); filter: none; }
+
+/* Reusable kit primitives: sparkline tooltip, sortable headers, segmented bar, live pill, skeletons, shortcuts. */
+.spark-wrap { position: relative; display: inline-flex; flex-direction: column; gap: 2px; vertical-align: middle; }
+.spark-wrap svg.spark { display: block; cursor: crosshair; }
+.spark-tip { font-size: var(--site-font-tiny); color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sort-th { background: transparent; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.sort-th:hover { color: var(--accent-ink); filter: none; }
+.sort-th .sort-ind { font-size: 10px; color: var(--accent-ink); }
+.seg-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); gap: 1px; }
+.seg-bar > i { display: block; height: 100%; min-width: 2px; transition: width 180ms ease; }
+.seg-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: var(--site-font-tiny); color: var(--mute); }
+.seg-legend .seg-item { display: inline-flex; align-items: center; gap: 6px; }
+.seg-legend .seg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.live-pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); font-size: var(--site-font-tiny); color: var(--mute); }
+.live-pill .st { margin-right: 0; width: 7px; height: 7px; }
+.live-pill.active .st.ok { animation: site-pulse 2.2s ease-in-out infinite; }
+.live-pill button { padding: 0 4px; height: 20px; border: 0; background: transparent; color: var(--mute); font-size: var(--site-font-tiny); }
+.live-pill button:hover { color: var(--fg); filter: none; }
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: var(--s7) var(--s5); color: var(--mute); text-align: center; }
+.empty-state svg { width: 28px; height: 28px; opacity: 0.65; }
+.empty-state b { color: var(--fg); font-weight: 500; }
+.skel { background: linear-gradient(90deg, var(--panel) 25%, var(--hover) 50%, var(--panel) 75%); background-size: 200% 100%; border-radius: var(--site-radius-small); animation: site-shimmer 1.4s ease-in-out infinite; }
+.skel-line { height: 14px; width: 100%; }
+.skel-tile { height: 112px; border: 1px solid var(--line); border-radius: var(--site-radius-large); }
+.shortcut-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; font-size: var(--site-font-small); }
+.shortcut-grid kbd { font-family: var(--site-code-font); font-size: var(--site-font-tiny); padding: 2px 7px; border-radius: var(--site-radius-small); border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); white-space: nowrap; }
+.tile { transition: border-color 120ms ease, background-color 120ms ease; }
+@keyframes site-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes site-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@keyframes site-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .toast, .live-pill.active .st.ok, .skel { animation: none; }
+}

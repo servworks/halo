@@ -2,11 +2,50 @@
 
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
-use halo_core::{HaloTransportExt, PaletteState, UiPrefs, format::bar_state};
+use halo_core::{
+    HaloTransportExt, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs,
+    format::{bar_state, format_relative_time},
+};
 use halo_protocol::{
     CreateSshKeyReq, Flash, FlashKind, SessionInfo, SshKeyItem, StatusTone,
     tokens::{BRESILLA_LOGO_SVG, icon_path},
 };
+
+/// Context holding dynamic plugin-contributed command palette items.
+#[derive(Clone, Copy)]
+pub struct DynamicPaletteCtx(pub Signal<Vec<PaletteItem>>);
+
+/// Keyboard shortcut description rendered inside `ShortcutsModal`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShortcutHint {
+    pub keys: String,
+    pub label: String,
+}
+
+/// Context holding active plugin keyboard shortcut hints.
+#[derive(Clone, Copy)]
+pub struct PluginShortcutsCtx(pub Signal<Vec<ShortcutHint>>);
+
+/// Replaces the dynamic command palette items contributed by the active plugin.
+pub fn set_palette_items(items: Vec<PaletteItem>) {
+    if let Some(mut ctx) = try_use_context::<DynamicPaletteCtx>() {
+        ctx.0.set(items);
+    }
+}
+
+/// Replaces the plugin-specific keyboard shortcuts shown in the `?` shortcuts modal.
+pub fn set_plugin_shortcuts(items: Vec<ShortcutHint>) {
+    if let Some(mut ctx) = try_use_context::<PluginShortcutsCtx>() {
+        ctx.0.set(items);
+    }
+}
+
+/// Toast entry managed by `ToastStack`.
+#[derive(Clone, PartialEq)]
+pub struct ToastItem {
+    pub id: u64,
+    pub flash: Flash,
+}
 
 pub fn copy_to_clipboard(text: &str) {
     if let Some(win) = web_sys::window() {
@@ -131,8 +170,15 @@ pub fn PageBand(
     }
 }
 
-/// Reads server Unix epoch seconds from `<meta name="halo-now">` injected by `halo-bff`.
+/// Returns current Unix epoch seconds from the browser clock, falling back to `<meta name="halo-now">`.
 pub fn page_now_secs() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let ms = js_sys::Date::now();
+        if ms.is_finite() && ms > 0.0 {
+            return (ms / 1000.0) as i64;
+        }
+    }
     web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.query_selector("meta[name='halo-now']").ok().flatten())
@@ -199,6 +245,443 @@ pub fn UsageBar(ratio: f64) -> Element {
             i { class: "{cls}", style: "width: {pct}%;" }
         }
         "{pct}%"
+    }
+}
+
+#[component]
+pub fn ToastStack(toasts: Vec<ToastItem>, on_dismiss: EventHandler<u64>) -> Element {
+    if toasts.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "toast-stack", role: "region", aria_live: "polite", aria_label: "Notifications",
+            for t in toasts {
+                {
+                    let id = t.id;
+                    let cls = match t.flash.kind {
+                        FlashKind::Success => "toast ok",
+                        FlashKind::Warn => "toast warn",
+                        FlashKind::Error => "toast fail",
+                        FlashKind::Info => "toast",
+                    };
+                    rsx! {
+                        div { key: "{id}", class: "{cls}",
+                            span { "{t.flash.message}" }
+                            button {
+                                r#type: "button",
+                                class: "toast-x",
+                                aria_label: "Dismiss",
+                                onclick: move |_| on_dismiss.call(id),
+                                "×"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SparkPoint {
+    pub label: String,
+    pub value: f64,
+    pub display: String,
+}
+
+#[component]
+pub fn Sparkline(
+    points: Vec<SparkPoint>,
+    #[props(default = 120)] width: u32,
+    #[props(default = 28)] height: u32,
+) -> Element {
+    let mut hovered = use_signal(|| Option::<usize>::None);
+    if points.len() < 2 {
+        return rsx! { span { class: "mute", "—" } };
+    }
+    let min_v = points.iter().map(|p| p.value).fold(f64::INFINITY, f64::min);
+    let max_v = points
+        .iter()
+        .map(|p| p.value)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let span = (max_v - min_v).max(1e-9);
+    let w = width as f64;
+    let h = height as f64;
+    let pad = 2.0;
+    let coords: Vec<(f64, f64)> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let x = pad + (i as f64 / (points.len() - 1) as f64) * (w - 2.0 * pad);
+            let y = (h - pad) - ((p.value - min_v) / span) * (h - 2.0 * pad);
+            (x, y)
+        })
+        .collect();
+    let poly: String = coords
+        .iter()
+        .map(|(x, y)| format!("{x:.1},{y:.1}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let area = format!(
+        "{:.1},{:.1} {} {:.1},{:.1}",
+        coords[0].0,
+        h - pad,
+        poly,
+        coords[coords.len() - 1].0,
+        h - pad
+    );
+    let n = points.len();
+    let active_idx = hovered().filter(|&i| i < n);
+    let active_pt = active_idx.map(|i| (&points[i], coords[i]));
+
+    rsx! {
+        span {
+            class: "spark-wrap",
+            onmouseleave: move |_| hovered.set(None),
+            svg {
+                class: "spark",
+                width: "{width}",
+                height: "{height}",
+                view_box: "0 0 {width} {height}",
+                polygon {
+                    points: "{area}",
+                    fill: "color-mix(in srgb, var(--accent) 16%, transparent)",
+                }
+                polyline { points: "{poly}" }
+                if let Some((_, (cx, cy))) = active_pt {
+                    line {
+                        x1: "{cx:.1}",
+                        y1: "0",
+                        x2: "{cx:.1}",
+                        y2: "{height}",
+                        stroke: "var(--line-strong)",
+                        stroke_width: "1",
+                    }
+                    circle {
+                        cx: "{cx:.1}",
+                        cy: "{cy:.1}",
+                        r: "2.5",
+                        fill: "var(--accent)",
+                    }
+                }
+                for (idx, (cx, _)) in coords.iter().enumerate() {
+                    {
+                        let seg_w = (w / n as f64).max(3.0);
+                        let rx = (cx - seg_w / 2.0).max(0.0);
+                        rsx! {
+                            rect {
+                                x: "{rx:.1}",
+                                y: "0",
+                                width: "{seg_w:.1}",
+                                height: "{height}",
+                                fill: "transparent",
+                                onmouseenter: move |_| hovered.set(Some(idx)),
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((pt, _)) = active_pt {
+                span { class: "spark-tip", "{pt.label}: {pt.display}" }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BarSegment {
+    pub label: String,
+    pub value: f64,
+    pub display: String,
+    pub color: String,
+}
+
+#[component]
+pub fn SegmentedBar(
+    segments: Vec<BarSegment>,
+    #[props(default = true)] show_legend: bool,
+) -> Element {
+    let total: f64 = segments.iter().map(|s| s.value.max(0.0)).sum();
+    if total <= 0.0 || segments.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            div { class: "seg-bar",
+                for seg in &segments {
+                    if seg.value > 0.0 {
+                        {
+                            let pct = (seg.value / total) * 100.0;
+                            let tip = format!("{}: {} ({pct:.1}%)", seg.label, seg.display);
+                            rsx! {
+                                i {
+                                    title: "{tip}",
+                                    style: "width: {pct:.2}%; background: {seg.color};",
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if show_legend {
+                div { class: "seg-legend",
+                    for seg in &segments {
+                        if seg.value > 0.0 {
+                            span { class: "seg-item",
+                                span { class: "seg-dot", style: "background: {seg.color};" }
+                                span { "{seg.label}" }
+                                strong { "{seg.display}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SortTh(
+    label: String,
+    column: String,
+    active_col: String,
+    descending: bool,
+    #[props(default = false)] numeric: bool,
+    on_sort: EventHandler<String>,
+) -> Element {
+    let is_active = active_col == column;
+    let aria_sort = if !is_active {
+        "none"
+    } else if descending {
+        "descending"
+    } else {
+        "ascending"
+    };
+    let cls = if numeric { "num" } else { "" };
+    let col = column.clone();
+    rsx! {
+        th { class: "{cls}", aria_sort: "{aria_sort}",
+            button {
+                r#type: "button",
+                class: "sort-th",
+                onclick: move |_| on_sort.call(col.clone()),
+                span { "{label}" }
+                if is_active {
+                    span { class: "sort-ind", if descending { "▼" } else { "▲" } }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn RelativeTime(ts: Option<i64>, #[props(default)] title: String) -> Element {
+    let now = page_now_secs();
+    let rel = format_relative_time(ts, now);
+    let tip = if !title.is_empty() {
+        title
+    } else {
+        ts.map(|v| v.to_string()).unwrap_or_default()
+    };
+    rsx! {
+        time { title: "{tip}", "{rel}" }
+    }
+}
+
+#[component]
+pub fn EmptyState(icon: String, title: String, #[props(default)] hint: String) -> Element {
+    rsx! {
+        div { class: "empty-state",
+            Icon { name: icon, size: 28 }
+            b { "{title}" }
+            if !hint.is_empty() {
+                span { "{hint}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SkeletonTiles(#[props(default = 4)] count: usize) -> Element {
+    rsx! {
+        div { class: "grid", aria_busy: "true",
+            for i in 0..count {
+                div { key: "{i}", class: "skel skel-tile" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SkeletonRows(#[props(default = 5)] count: usize) -> Element {
+    rsx! {
+        div { class: "card", aria_busy: "true",
+            for i in 0..count {
+                div { key: "{i}", class: "skel skel-line" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn LiveStatusPill(
+    label: String,
+    #[props(default = true)] active: bool,
+    #[props(default = StatusTone::Ok)] tone: StatusTone,
+    #[props(default)] on_toggle: Option<EventHandler<()>>,
+    #[props(default)] on_refresh: Option<EventHandler<()>>,
+) -> Element {
+    let cls = if active {
+        "live-pill active"
+    } else {
+        "live-pill"
+    };
+    rsx! {
+        span { class: "{cls}",
+            StatusDot { tone: if active { tone } else { StatusTone::None } }
+            span { "{label}" }
+            if let Some(toggle) = on_toggle {
+                button {
+                    r#type: "button",
+                    title: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
+                    onclick: move |_| toggle.call(()),
+                    if active { "pause" } else { "resume" }
+                }
+            }
+            if let Some(refresh) = on_refresh {
+                button {
+                    r#type: "button",
+                    title: "Refresh now",
+                    onclick: move |_| refresh.call(()),
+                    Icon { name: "refresh".to_owned(), size: 12 }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ConfirmDialog(
+    open: bool,
+    title: String,
+    message: String,
+    #[props(default)] confirm_phrase: Option<String>,
+    #[props(default = "Confirm".to_owned())] confirm_label: String,
+    on_confirm: EventHandler<()>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let mut typed = use_signal(String::new);
+    if !open {
+        return rsx! {};
+    }
+    let ready = confirm_phrase
+        .as_ref()
+        .is_none_or(|p| typed().trim() == p.trim());
+    rsx! {
+        div {
+            class: "modal-backdrop",
+            role: "dialog",
+            aria_modal: "true",
+            onclick: move |_| {
+                typed.set(String::new());
+                on_cancel.call(());
+            },
+            div {
+                class: "modal-card",
+                onclick: move |e| e.stop_propagation(),
+                h3 { style: "margin: 0 0 8px;", "{title}" }
+                p { class: "mute", "{message}" }
+                if let Some(phrase) = &confirm_phrase {
+                    div { class: "fields", style: "margin: 12px 0;",
+                        label { "Type {phrase}" }
+                        input {
+                            value: "{typed}",
+                            placeholder: "{phrase}",
+                            oninput: move |e| typed.set(e.value()),
+                        }
+                    }
+                }
+                div { class: "actions", style: "justify-content: flex-end; margin-top: 12px;",
+                    button {
+                        r#type: "button",
+                        class: "ghost small",
+                        onclick: move |_| {
+                            typed.set(String::new());
+                            on_cancel.call(());
+                        },
+                        "Cancel"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "danger small",
+                        disabled: !ready,
+                        onclick: move |_| {
+                            typed.set(String::new());
+                            on_confirm.call(());
+                        },
+                        "{confirm_label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ShortcutsModal(
+    open: bool,
+    #[props(default)] plugin_shortcuts: Vec<ShortcutHint>,
+    on_close: EventHandler<()>,
+) -> Element {
+    if !open {
+        return rsx! {};
+    }
+    let globals = [
+        (
+            "Ctrl+K / /",
+            "Open command palette & cross-service switcher",
+        ),
+        ("?", "Toggle keyboard shortcuts help"),
+        ("Ctrl + / − / 0", "Zoom interface in, out, or reset to 100%"),
+        ("Esc", "Close active modal, palette, or popover"),
+    ];
+    rsx! {
+        div {
+            class: "modal-backdrop",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "Keyboard shortcuts",
+            onclick: move |_| on_close.call(()),
+            div {
+                class: "modal-card",
+                onclick: move |e| e.stop_propagation(),
+                div { class: "top", style: "margin-bottom: 12px;",
+                    strong { "Keyboard Shortcuts" }
+                    button {
+                        r#type: "button",
+                        class: "ghost small",
+                        onclick: move |_| on_close.call(()),
+                        "Esc"
+                    }
+                }
+                div { class: "shortcut-grid",
+                    for (k, desc) in globals {
+                        kbd { "{k}" }
+                        span { "{desc}" }
+                    }
+                }
+                if !plugin_shortcuts.is_empty() {
+                    hr { style: "border: 0; border-top: 1px solid var(--line); margin: 14px 0;" }
+                    div { class: "mute", style: "font-size: var(--site-font-tiny); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.06em;", "Current App" }
+                    div { class: "shortcut-grid",
+                        for sh in plugin_shortcuts {
+                            kbd { "{sh.keys}" }
+                            span { "{sh.label}" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -284,8 +767,8 @@ pub fn Header(
     active_tab: String,
     on_tab: EventHandler<String>,
     on_open_palette: EventHandler<()>,
-    #[allow(unused_variables)] prefs: Signal<UiPrefs>,
-    #[allow(unused_variables)] on_prefs_change: EventHandler<UiPrefs>,
+    prefs: Signal<UiPrefs>,
+    on_prefs_change: EventHandler<UiPrefs>,
 ) -> Element {
     let mut mobile_open = use_signal(|| false);
     let user_label = session
@@ -306,6 +789,7 @@ pub fn Header(
         .first()
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
+    let cur_prefs = prefs();
 
     rsx! {
         header {
@@ -346,6 +830,16 @@ pub fn Header(
                 }
             }
             div { class: "who",
+                button {
+                    r#type: "button",
+                    class: "site-search-btn",
+                    title: "Command palette (Ctrl+K or /)",
+                    aria_label: "Open command palette",
+                    onclick: move |_| on_open_palette.call(()),
+                    Icon { name: "search".to_owned(), size: 13 }
+                    span { "Search" }
+                    kbd { "⌘K" }
+                }
                 if !user_label.is_empty() {
                     if !create_tabs.is_empty() {
                         details { class: "site-account nav-create",
@@ -391,8 +885,98 @@ pub fn Header(
                                         }
                                     }
                                 }
-                                hr { class: "acct-sep" }
                             }
+                            hr { class: "acct-sep" }
+                            div { class: "acct-prefs",
+                                div { class: "acct-row",
+                                    span { "Theme" }
+                                    span { class: "seg",
+                                        for (mode, lbl) in [(ThemeMode::System, "Auto"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")] {
+                                            {
+                                                let active = cur_prefs.theme == mode;
+                                                let p = cur_prefs.clone();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if active { "on" } else { "" },
+                                                        onclick: move |e| {
+                                                            e.stop_propagation();
+                                                            let mut next = p.clone();
+                                                            next.theme = mode;
+                                                            on_prefs_change.call(next);
+                                                        },
+                                                        "{lbl}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "acct-row",
+                                    span { "Zoom" }
+                                    span { class: "seg",
+                                        {
+                                            let p_out = cur_prefs.clone();
+                                            let p_rst = cur_prefs.clone();
+                                            let p_in = cur_prefs.clone();
+                                            let z = cur_prefs.zoom_pct;
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    onclick: move |e| {
+                                                        e.stop_propagation();
+                                                        let mut next = p_out.clone();
+                                                        next.zoom_out();
+                                                        on_prefs_change.call(next);
+                                                    },
+                                                    "−"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    onclick: move |e| {
+                                                        e.stop_propagation();
+                                                        let mut next = p_rst.clone();
+                                                        next.reset_zoom();
+                                                        on_prefs_change.call(next);
+                                                    },
+                                                    "{z}%"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    onclick: move |e| {
+                                                        e.stop_propagation();
+                                                        let mut next = p_in.clone();
+                                                        next.zoom_in();
+                                                        on_prefs_change.call(next);
+                                                    },
+                                                    "+"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "acct-row",
+                                    span { "Accent" }
+                                    {
+                                        let p_hue = cur_prefs.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "ghost small",
+                                                style: "padding: 2px 8px; height: 24px; font-size: var(--site-font-tiny);",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    let mut next = p_hue.clone();
+                                                    next.set_hue(next.accent_hue.wrapping_add(47));
+                                                    on_prefs_change.call(next);
+                                                },
+                                                "Roll hue ({cur_prefs.accent_hue}°)"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            hr { class: "acct-sep" }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }
                     }
@@ -418,6 +1002,7 @@ pub fn CommandPalette(
     palette: Signal<PaletteState>,
     on_close: EventHandler<()>,
     on_navigate_tab: EventHandler<String>,
+    #[props(default)] on_action: Option<EventHandler<String>>,
 ) -> Element {
     let state = palette();
     if !state.open {
@@ -425,10 +1010,23 @@ pub fn CommandPalette(
     }
     let filtered: Vec<_> = state.filtered().into_iter().cloned().collect();
     let selected = state.selected;
+    let group_label = |k: PaletteKind| -> &'static str {
+        match k {
+            PaletteKind::Route => "Current App",
+            PaletteKind::Entity => "Jump to",
+            PaletteKind::Service => "Services · Overlay",
+            PaletteKind::Action => "Actions",
+        }
+    };
+    let mut last_group: Option<PaletteKind> = None;
+
     rsx! {
         div {
             class: "site-palette-backdrop",
             "open": "true",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "Command palette",
             onclick: move |_| on_close.call(()),
             div {
                 class: "site-palette",
@@ -438,7 +1036,7 @@ pub fn CommandPalette(
                     input {
                         class: "site-palette-input",
                         r#type: "search",
-                        placeholder: "Search…",
+                        placeholder: "Jump to tab, item, service, or action…",
                         autofocus: true,
                         value: "{state.query}",
                         oninput: move |e| {
@@ -446,13 +1044,28 @@ pub fn CommandPalette(
                         },
                         onkeydown: move |e| {
                             match e.key() {
-                                Key::Escape => on_close.call(()),
-                                Key::ArrowDown => palette.write().move_down(),
-                                Key::ArrowUp => palette.write().move_up(),
+                                Key::Escape => {
+                                    e.prevent_default();
+                                    on_close.call(());
+                                }
+                                Key::ArrowDown => {
+                                    e.prevent_default();
+                                    palette.write().move_down();
+                                }
+                                Key::ArrowUp => {
+                                    e.prevent_default();
+                                    palette.write().move_up();
+                                }
                                 Key::Enter => {
+                                    e.prevent_default();
                                     if let Some(item) = palette().active_item().cloned() {
-                                        if item.target.starts_with("tab:") {
-                                            on_navigate_tab.call(item.target.trim_start_matches("tab:").to_owned());
+                                        if let Some(tab) = item.target.strip_prefix("tab:") {
+                                            on_navigate_tab.call(tab.to_owned());
+                                            on_close.call(());
+                                        } else if let Some(act) = item.target.strip_prefix("action:") {
+                                            if let Some(handler) = on_action {
+                                                handler.call(act.to_owned());
+                                            }
                                             on_close.call(());
                                         } else if let Some(win) = web_sys::window() {
                                             let _ = win.location().set_href(&item.target);
@@ -465,50 +1078,80 @@ pub fn CommandPalette(
                     }
                     span { class: "site-palette-kbd", "Esc" }
                 }
-                div { class: "site-palette-list", role: "listbox", aria_label: "Services",
+                div { class: "site-palette-list", role: "listbox", aria_label: "Commands",
                     if filtered.is_empty() {
-                        div { class: "site-palette-empty", "No matching services" }
+                        div { class: "site-palette-empty", "No matching commands or services" }
                     } else {
-                        div { class: "site-palette-group", "Overlay · NetBird" }
                         for (idx, item) in filtered.into_iter().enumerate() {
                             {
+                                let show_header = last_group != Some(item.kind);
+                                last_group = Some(item.kind);
+                                let glabel = group_label(item.kind);
                                 let cls = if idx == selected { "site-palette-item active" } else { "site-palette-item" };
                                 let target = item.target.clone();
-                                if target.starts_with("tab:") {
-                                    let tab_name = target.trim_start_matches("tab:").to_owned();
-                                    rsx! {
-                                        button {
-                                            r#type: "button",
-                                            class: "{cls}",
-                                            onclick: move |_| {
-                                                on_navigate_tab.call(tab_name.clone());
-                                                on_close.call(());
-                                            },
-                                            Icon { name: item.icon.clone(), size: 16 }
-                                            span { class: "site-palette-name", "{item.label}" }
-                                            span { class: "site-palette-desc", "{item.description}" }
-                                        }
+                                rsx! {
+                                    if show_header {
+                                        div { class: "site-palette-group", "{glabel}" }
                                     }
-                                } else {
-                                    let host = target
-                                        .trim_start_matches("https://")
-                                        .trim_start_matches("http://")
-                                        .split('/')
-                                        .next()
-                                        .unwrap_or("");
-                                    rsx! {
-                                        a {
-                                            class: "{cls}",
-                                            href: "{target}",
-                                            aria_current: if item.is_current { "page" } else { "" },
-                                            Icon { name: item.icon.clone(), size: 16 }
-                                            span { class: "site-palette-name", "{item.label}" }
-                                            span { class: "site-palette-desc", "{item.description}" }
-                                            span { class: "site-palette-meta",
-                                                if item.is_current {
-                                                    span { class: "site-palette-here", "here" }
-                                                } else {
-                                                    "{host}"
+                                    if let Some(tab_name) = target.strip_prefix("tab:") {
+                                        {
+                                            let t = tab_name.to_owned();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "{cls}",
+                                                    onclick: move |_| {
+                                                        on_navigate_tab.call(t.clone());
+                                                        on_close.call(());
+                                                    },
+                                                    Icon { name: item.icon.clone(), size: 16 }
+                                                    span { class: "site-palette-name", "{item.label}" }
+                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                }
+                                            }
+                                        }
+                                    } else if let Some(act_name) = target.strip_prefix("action:") {
+                                        {
+                                            let a = act_name.to_owned();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "{cls}",
+                                                    onclick: move |_| {
+                                                        if let Some(handler) = on_action {
+                                                            handler.call(a.clone());
+                                                        }
+                                                        on_close.call(());
+                                                    },
+                                                    Icon { name: item.icon.clone(), size: 16 }
+                                                    span { class: "site-palette-name", "{item.label}" }
+                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        {
+                                            let host = target
+                                                .trim_start_matches("https://")
+                                                .trim_start_matches("http://")
+                                                .split('/')
+                                                .next()
+                                                .unwrap_or("");
+                                            rsx! {
+                                                a {
+                                                    class: "{cls}",
+                                                    href: "{target}",
+                                                    aria_current: if item.is_current { "page" } else { "" },
+                                                    Icon { name: item.icon.clone(), size: 16 }
+                                                    span { class: "site-palette-name", "{item.label}" }
+                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                    span { class: "site-palette-meta",
+                                                        if item.is_current {
+                                                            span { class: "site-palette-here", "here" }
+                                                        } else {
+                                                            "{host}"
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -517,6 +1160,10 @@ pub fn CommandPalette(
                             }
                         }
                     }
+                }
+                div { class: "site-palette-foot",
+                    span { "↑↓ navigate · ↵ select" }
+                    span { "/ or Ctrl+K · ? shortcuts" }
                 }
             }
         }

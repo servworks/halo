@@ -1,15 +1,19 @@
 //! Cast BFF plugin: pooled HTTP client, SSE log proxy, artifact proxy, rules, queues, builders & secrets.
 
 use crate::protocol::{
-    AddRepoReq, ArtifactItem, BuilderInput, BuilderInspectResult, BuilderSummary, BuildersState,
-    CapabilityRecord, CastOverview, CheckResultEntry, DAEMON_SECRET_FIELDS, DEFAULT_SYSTEMS,
-    DaemonSecretStatus, EvalWarning, JobDetail, JobPublication, LogStreamEvent, ProbeBuilderReq,
-    PutDaemonSecretsReq, PutSecretReq, QueueRunEntry, QueuesState, RepoRulesCache, RepoRulesConfig,
-    RepoRulesTrigger, RepoSettingsPayload, RepoSummary, RunDetail, RunSummary, RunTrigger,
-    SecretStatus, SetRepoCachesReq, SetRunPriorityReq, SetSystemReq, SystemAssignment,
-    ToggleRepoReq, TriggerRunReq, is_active_status, is_valid_address, is_valid_branch,
-    is_valid_builder_name, is_valid_features, is_valid_git_url, is_valid_host_key,
-    is_valid_identifier, is_valid_system, normalize_status, parse_repo_owner_name_from_url,
+    AddRepoReq, ArtifactItem, AttemptObservation, BuilderCacheStats, BuilderInput,
+    BuilderInspectResult, BuilderInventory, BuilderPolicy, BuilderProfile, BuilderSummary,
+    BuildersState, CapabilityRecord, CastMetrics, CastOverview, CheckResultEntry,
+    DAEMON_SECRET_FIELDS, DEFAULT_SYSTEMS, DaemonSecretStatus, DispatchRunReq, EvalWarning,
+    FeedEvent, HostkeyCandidateResult, JobAttempt, JobDetail, JobPublication, LogStreamEvent,
+    ManifestJobEntry, PinClaim, ProbeBuilderReq, PutDaemonSecretsReq, PutSecretReq, QueueRunEntry,
+    QueuesState, RepoRulesCache, RepoRulesConfig, RepoRulesTrigger, RepoSettingsPayload,
+    RepoSummary, ReusedFrom, RunDetail, RunManifest, RunSummary, RunTrigger, SecretStatus,
+    SetRepoCachesReq, SetRunPriorityReq, SetSystemReq, SystemAssignment, ToggleRepoReq,
+    TransferPinReq, TriggerRefReq, TriggerRunReq, is_active_status, is_valid_address,
+    is_valid_branch, is_valid_builder_name, is_valid_features, is_valid_git_url, is_valid_host_key,
+    is_valid_identifier, is_valid_secret_name, is_valid_system, normalize_status,
+    parse_repo_owner_name_from_url,
 };
 use axum::{
     Json, Router,
@@ -45,6 +49,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct CastPluginConfig {
     pub url: String,
+    pub metrics_url: String,
     pub host: Option<String>,
     pub token_file: Option<PathBuf>,
     pub secrets_dir: Option<PathBuf>,
@@ -56,6 +61,7 @@ impl Default for CastPluginConfig {
     fn default() -> Self {
         Self {
             url: "http://127.0.0.1:8085".to_owned(),
+            metrics_url: "http://127.0.0.1:8090/metrics".to_owned(),
             host: None,
             token_file: None,
             secrets_dir: None,
@@ -70,6 +76,9 @@ impl CastPluginConfig {
         let mut cfg = Self::default();
         if let Some(v) = env_str("CAST_URL") {
             cfg.url = v;
+        }
+        if let Some(v) = env_str("CAST_METRICS_URL") {
+            cfg.metrics_url = v;
         }
         cfg.host = env_str("CAST_HOST");
         cfg.token_file = env_cred_or_path("CAST_TOKEN_FILE", "cast-token");
@@ -97,7 +106,21 @@ impl CastPlugin {
     pub fn new(cfg: CastPluginConfig) -> Self {
         let http = reqwest::Client::builder()
             .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let ssh_http = reqwest::Client::builder()
+            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let stream_http = reqwest::Client::builder()
+            .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -109,6 +132,8 @@ impl CastPlugin {
             TokenFileLoader::new(cfg.token_file),
             cache,
         )
+        .with_clients(ssh_http, stream_http)
+        .with_metrics_url(cfg.metrics_url)
         .with_secrets_dir(cfg.secrets_dir)
         .with_default_systems(cfg.default_systems);
         Self {
@@ -147,10 +172,24 @@ impl HaloBffPlugin for CastPlugin {
         Ok(Router::new()
             .route("/bff/v1/cast/overview", get(cast_overview))
             .route("/bff/v1/cast/queues", get(cast_queues))
+            .route("/bff/v1/cast/feed/stream", get(cast_feed_stream))
+            .route("/bff/v1/cast/metrics", get(cast_metrics))
             .route("/bff/v1/cast/repos", post(cast_add_repo))
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}",
                 patch(cast_toggle_repo).delete(cast_remove_repo),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/runs",
+                get(cast_repo_runs),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/dispatch",
+                post(cast_dispatch_run),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/triggers",
+                post(cast_trigger_ref),
             )
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}/rules",
@@ -162,9 +201,11 @@ impl HaloBffPlugin for CastPlugin {
                     .put(cast_set_repo_caches)
                     .delete(cast_clear_repo_caches),
             )
+            .route("/bff/v1/cast/badge/{owner}/{name}", get(cast_repo_badge))
             .route("/bff/v1/cast/runs/trigger", post(cast_trigger_run))
             .route("/bff/v1/cast/runs/cancel-all", post(cast_cancel_all_runs))
             .route("/bff/v1/cast/runs/{id}", get(cast_run_detail))
+            .route("/bff/v1/cast/runs/{id}/manifests", get(cast_run_manifests))
             .route("/bff/v1/cast/runs/{id}/cancel", post(cast_cancel_run))
             .route("/bff/v1/cast/runs/{id}/restart", post(cast_restart_run))
             .route(
@@ -182,9 +223,16 @@ impl HaloBffPlugin for CastPlugin {
                 "/bff/v1/cast/jobs/{id}/log/stream",
                 get(cast_job_log_stream),
             )
+            .route("/bff/v1/cast/jobs/{id}/artifacts", get(cast_job_artifacts))
             .route(
                 "/bff/v1/cast/jobs/{id}/artifacts/{name}",
                 get(cast_job_artifact),
+            )
+            .route("/bff/v1/cast/jobs/{id}/nar", get(cast_job_nar))
+            .route("/bff/v1/cast/jobs/{id}/attempts", get(cast_job_attempts))
+            .route(
+                "/bff/v1/cast/attempts/{id}/observations",
+                get(cast_attempt_observations),
             )
             .route(
                 "/bff/v1/cast/publications/{id}/retry",
@@ -211,8 +259,20 @@ impl HaloBffPlugin for CastPlugin {
                 post(cast_inspect_builder),
             )
             .route(
+                "/bff/v1/cast/builders/{name}/policy",
+                get(cast_get_builder_policy).put(cast_put_builder_policy),
+            )
+            .route(
+                "/bff/v1/cast/builders/{name}/job-probe",
+                post(cast_job_probe_builder),
+            )
+            .route(
                 "/bff/v1/cast/builders/{name}/probe",
                 post(cast_probe_builder),
+            )
+            .route(
+                "/bff/v1/cast/builders/{name}/probe/{system}/cancel",
+                post(cast_cancel_probe),
             )
             .route("/bff/v1/cast/systems/{system}", put(cast_set_system))
             .route(
@@ -220,6 +280,9 @@ impl HaloBffPlugin for CastPlugin {
                 post(cast_verify_system),
             )
             .route("/bff/v1/cast/systems/{system}/test", post(cast_test_system))
+            .route("/bff/v1/cast/pins", get(cast_list_pins))
+            .route("/bff/v1/cast/pins/{key}", delete(cast_delete_pin))
+            .route("/bff/v1/cast/pins/{key}/transfer", post(cast_transfer_pin))
             .route(
                 "/bff/v1/cast/daemon-secrets",
                 get(cast_list_daemon_secrets).put(cast_save_daemon_secrets),
@@ -350,11 +413,104 @@ async fn ensure_job_visible(
     ))
 }
 
+async fn ensure_repo_visible(
+    state: &CastRouteState,
+    headers: &HeaderMap,
+    full_name: &str,
+) -> BffResult<()> {
+    if state.host.identity(headers).signed_in() {
+        return Ok(());
+    }
+    let ov = state.backend.overview().await?;
+    match ov.repos.iter().find(|r| r.full_name == full_name) {
+        Some(r) if !r.private => Ok(()),
+        _ => Err(BffError::forbidden(
+            "sign in to view this private repository",
+        )),
+    }
+}
+
 fn validate_repo_parts(owner: &str, name: &str) -> BffResult<String> {
     if !validate_segment(owner) || !validate_segment(name) {
         return Err(BffError::bad_request("invalid repository owner or name"));
     }
     Ok(format!("{owner}/{name}"))
+}
+
+#[derive(Deserialize)]
+struct BranchOptQuery {
+    #[serde(default)]
+    branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NarFormatQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn cast_feed_stream(State(state): State<Arc<CastRouteState>>) -> BffResult<Response> {
+    Ok(state.backend.stream_feed_sse().await.into_response())
+}
+
+async fn cast_metrics(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<CastMetrics>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    Ok(Json(state.backend.metrics().await))
+}
+
+async fn cast_repo_runs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<BranchOptQuery>,
+) -> BffResult<Json<Vec<RunSummary>>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    let branch = q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    if let Some(b) = branch
+        && !is_valid_branch(b)
+    {
+        return Err(BffError::bad_request("invalid branch name"));
+    }
+    Ok(Json(state.backend.repo_runs(&full, branch).await?))
+}
+
+async fn cast_dispatch_run(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(req): Json<DispatchRunReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    Ok(Json(state.backend.dispatch_run(&full, &req).await?))
+}
+
+async fn cast_trigger_ref(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(req): Json<TriggerRefReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    Ok(Json(state.backend.trigger_ref(&full, &req).await?))
+}
+
+async fn cast_repo_badge(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<BranchOptQuery>,
+) -> BffResult<Response> {
+    let clean_name = name.strip_suffix(".svg").unwrap_or(&name);
+    let full = validate_repo_parts(&owner, clean_name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    let branch = q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    state.backend.proxy_badge(&owner, clean_name, branch).await
 }
 
 async fn cast_overview(
@@ -672,6 +828,31 @@ async fn cast_run_log_stream(
         .into_response())
 }
 
+async fn cast_run_manifests(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<Vec<RunManifest>>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid run identifier"));
+    }
+    let detail = state.backend.run_detail(&id).await?;
+    ensure_run_visible(&state, &headers, &detail).await?;
+    Ok(Json(state.backend.run_manifests(&id).await?))
+}
+
+async fn cast_job_artifacts(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<Vec<ArtifactItem>>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    ensure_job_visible(&state, &headers, &id).await?;
+    Ok(Json(state.backend.job_artifacts(&id).await?))
+}
+
 async fn cast_job_artifact(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -682,6 +863,70 @@ async fn cast_job_artifact(
     }
     ensure_job_visible(&state, &headers, &id).await?;
     state.backend.download_artifact(&id, &name).await
+}
+
+async fn cast_job_nar(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<NarFormatQuery>,
+) -> BffResult<Response> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    let fmt = match q.format.as_deref().unwrap_or("nar") {
+        "tar" => "tar",
+        "nar" => "nar",
+        _ => return Err(BffError::bad_request("format must be tar or nar")),
+    };
+    ensure_job_visible(&state, &headers, &id).await?;
+    state.backend.download_job_nar(&id, fmt).await
+}
+
+async fn cast_job_attempts(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<Vec<JobAttempt>>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    ensure_job_visible(&state, &headers, &id).await?;
+    Ok(Json(state.backend.job_attempts(&id).await?))
+}
+
+async fn cast_attempt_observations(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<Vec<AttemptObservation>>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid attempt identifier"));
+    }
+    if !state.host.identity(&headers).signed_in() {
+        // Verify attempt belongs to a public job if caller is anonymous.
+        let mut ov = state.backend.overview().await?;
+        filter_visible_overview(&mut ov, false);
+        let mut allowed = false;
+        'outer: for run in ov.runs.iter().take(25) {
+            if let Ok(detail) = state.backend.run_detail(&run.id).await {
+                for job in &detail.jobs {
+                    if let Ok(attempts) = state.backend.job_attempts(&job.id).await
+                        && attempts.iter().any(|a| a.id == id)
+                    {
+                        allowed = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        if !allowed {
+            return Err(BffError::forbidden(
+                "sign in to view observations for this attempt",
+            ));
+        }
+    }
+    Ok(Json(state.backend.attempt_observations(&id).await?))
 }
 
 async fn cast_builders(
@@ -740,7 +985,7 @@ async fn cast_refresh_hostkey(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> BffResult<Json<ActionResult>> {
+) -> BffResult<Json<HostkeyCandidateResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
     if !is_valid_builder_name(&name) {
         return Err(BffError::bad_request("names: a-z 0-9 -"));
@@ -760,6 +1005,43 @@ async fn cast_inspect_builder(
     Ok(Json(state.backend.inspect_builder(&name).await?))
 }
 
+async fn cast_get_builder_policy(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> BffResult<Json<BuilderPolicy>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    if !is_valid_builder_name(&name) {
+        return Err(BffError::bad_request("names: a-z 0-9 -"));
+    }
+    Ok(Json(state.backend.get_builder_policy(&name).await?))
+}
+
+async fn cast_put_builder_policy(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<BuilderPolicy>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_builder_name(&name) {
+        return Err(BffError::bad_request("names: a-z 0-9 -"));
+    }
+    Ok(Json(state.backend.put_builder_policy(&name, &req).await?))
+}
+
+async fn cast_job_probe_builder(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_builder_name(&name) {
+        return Err(BffError::bad_request("names: a-z 0-9 -"));
+    }
+    Ok(Json(state.backend.job_probe_builder(&name).await?))
+}
+
 async fn cast_probe_builder(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -776,6 +1058,55 @@ async fn cast_probe_builder(
             .probe_builder(&name, &req.system, req.emulated_on.as_deref())
             .await?,
     ))
+}
+
+async fn cast_cancel_probe(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((name, system)): Path<(String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_builder_name(&name) || !is_valid_system(&system) {
+        return Err(BffError::bad_request("invalid builder or system"));
+    }
+    Ok(Json(state.backend.cancel_probe(&name, &system).await?))
+}
+
+async fn cast_list_pins(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<Vec<PinClaim>>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    Ok(Json(state.backend.list_pins().await?))
+}
+
+async fn cast_delete_pin(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&key) {
+        return Err(BffError::bad_request("invalid pin key"));
+    }
+    Ok(Json(state.backend.delete_pin(&key).await?))
+}
+
+async fn cast_transfer_pin(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(req): Json<TransferPinReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&key) {
+        return Err(BffError::bad_request("invalid pin key"));
+    }
+    let Some((owner, name)) = req.repo.trim().split_once('/') else {
+        return Err(BffError::bad_request("target repo must be owner/name"));
+    };
+    let full = validate_repo_parts(owner, name)?;
+    Ok(Json(state.backend.transfer_pin(&key, &full).await?))
 }
 
 async fn cast_set_system(
@@ -911,7 +1242,10 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
 
 pub struct CastBackend {
     http: reqwest::Client,
+    ssh_http: reqwest::Client,
+    stream_http: reqwest::Client,
     base_url: String,
+    metrics_url: String,
     host_header: Option<String>,
     token: TokenFileLoader,
     cache: BffCache,
@@ -928,9 +1262,25 @@ impl CastBackend {
         token: TokenFileLoader,
         cache: BffCache,
     ) -> Self {
+        let ssh_http = reqwest::Client::builder()
+            .pool_max_idle_per_host(8)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| http.clone());
+        let stream_http = reqwest::Client::builder()
+            .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| http.clone());
         Self {
             http,
+            ssh_http,
+            stream_http,
             base_url: base_url.trim_end_matches('/').to_owned(),
+            metrics_url: "http://127.0.0.1:8090/metrics".to_owned(),
             host_header,
             token,
             cache,
@@ -938,6 +1288,19 @@ impl CastBackend {
             default_systems: DEFAULT_SYSTEMS.iter().map(|s| (*s).to_owned()).collect(),
             check_results: RwLock::new(BTreeMap::new()),
         }
+    }
+
+    pub fn with_clients(mut self, ssh_http: reqwest::Client, stream_http: reqwest::Client) -> Self {
+        self.ssh_http = ssh_http;
+        self.stream_http = stream_http;
+        self
+    }
+
+    pub fn with_metrics_url(mut self, url: String) -> Self {
+        if !url.trim().is_empty() {
+            self.metrics_url = url.trim().to_owned();
+        }
+        self
     }
 
     pub fn with_secrets_dir(mut self, dir: Option<PathBuf>) -> Self {
@@ -1194,7 +1557,416 @@ impl CastBackend {
                 .or_else(|| v.get("jobs").and_then(|a| a.as_array()))
                 .cloned()
         });
-        Ok(parse_run_detail(val, jobs_override))
+        let mut detail = parse_run_detail(val, jobs_override);
+
+        // Fetch artifacts for completed jobs (GET /runs/{id}/jobs omits artifacts).
+        let need_artifacts: Vec<(usize, String)> = detail
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| {
+                j.artifacts.is_empty()
+                    && (j.attr.starts_with("@job::")
+                        || matches!(j.status.as_str(), "succeeded" | "cached" | "reused"))
+            })
+            .take(24)
+            .map(|(idx, j)| (idx, j.id.clone()))
+            .collect();
+        if !need_artifacts.is_empty() {
+            let futs = need_artifacts.into_iter().map(|(idx, jid)| async move {
+                let items = self.job_artifacts(&jid).await.unwrap_or_default();
+                (idx, items)
+            });
+            for (idx, items) in futures_util::future::join_all(futs).await {
+                if !items.is_empty()
+                    && let Some(job) = detail.jobs.get_mut(idx)
+                {
+                    job.artifacts = items;
+                }
+            }
+        }
+        Ok(detail)
+    }
+
+    pub async fn repo_runs(&self, repo: &str, branch: Option<&str>) -> BffResult<Vec<RunSummary>> {
+        let hdrs = self.extra_headers();
+        let mut url = format!(
+            "{}/api/v1/repos/{}/runs",
+            self.base_url,
+            encode_path_segments(repo)
+        );
+        if let Some(b) = branch.filter(|s| !s.is_empty()) {
+            url.push_str("?branch=");
+            url.push_str(&encode_segment(b));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("runs").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        let mut runs: Vec<RunSummary> = arr
+            .into_iter()
+            .map(|raw| {
+                let mut run = parse_run_summary(raw);
+                if run.repo.is_empty() || run.repo == run.repo_id {
+                    run.repo = repo.to_owned();
+                }
+                run
+            })
+            .collect();
+        runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(runs)
+    }
+
+    pub async fn dispatch_run(&self, repo: &str, req: &DispatchRunReq) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/repos/{}/dispatch",
+            self.base_url,
+            encode_path_segments(repo)
+        );
+        let mut body = serde_json::json!({ "inputs": req.inputs });
+        if let Some(r) = req
+            .r#ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body["ref"] = serde_json::Value::String(r.to_owned());
+        }
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        self.cache.invalidate("cast:overview").await;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let run_id = parsed
+            .get("run_id")
+            .or_else(|| parsed.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        Ok(ActionResult {
+            ok: true,
+            message: format!("dispatched workflow for {repo}"),
+            redirect: run_id,
+        })
+    }
+
+    pub async fn trigger_ref(&self, repo: &str, req: &TriggerRefReq) -> BffResult<ActionResult> {
+        let kind = match req.kind.trim().to_ascii_lowercase().as_str() {
+            "push" => "push",
+            "tag" => "tag",
+            _ => return Err(BffError::bad_request("trigger kind must be push or tag")),
+        };
+        let git_ref = req.r#ref.trim();
+        if git_ref.is_empty() || !is_valid_branch(git_ref) {
+            return Err(BffError::bad_request("invalid branch or tag ref"));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/repos/{}/triggers",
+            self.base_url,
+            encode_path_segments(repo)
+        );
+        let mut body = serde_json::json!({
+            "kind": kind,
+            "ref": git_ref,
+        });
+        if let Some(c) = req
+            .commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body["commit"] = serde_json::Value::String(c.to_owned());
+        }
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        self.cache.invalidate("cast:overview").await;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let run_id = parsed
+            .get("run_id")
+            .or_else(|| parsed.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        Ok(ActionResult {
+            ok: true,
+            message: format!("triggered {kind} on {git_ref}"),
+            redirect: run_id,
+        })
+    }
+
+    pub async fn proxy_badge(
+        &self,
+        owner: &str,
+        name: &str,
+        branch: Option<&str>,
+    ) -> BffResult<Response> {
+        let mut url = format!(
+            "{}/badge/{}/{}.svg",
+            self.base_url,
+            encode_segment(owner),
+            encode_segment(name)
+        );
+        if let Some(b) = branch.filter(|s| !s.is_empty()) {
+            url.push_str("?branch=");
+            url.push_str(&encode_segment(b));
+        }
+        let mut req = self.http.get(&url);
+        if let Some(h) = &self.host_header {
+            req = req.header("host", h);
+        }
+        if let Some(bearer) = self.token.get() {
+            req = req.bearer_auth(bearer);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BffError::upstream(format!("badge fetch failed: {e}")))?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(BffError::from_upstream_response(st, &text));
+        }
+        let svg = resp.bytes().await.unwrap_or_default();
+        let mut out = Response::new(Body::from(svg));
+        out.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("image/svg+xml"),
+        );
+        out.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        Ok(out)
+    }
+
+    pub async fn run_manifests(&self, run_id: &str) -> BffResult<Vec<RunManifest>> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/runs/{}/manifests",
+            self.base_url,
+            encode_segment(run_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_run_manifests(val))
+    }
+
+    pub async fn job_artifacts(&self, job_id: &str) -> BffResult<Vec<ArtifactItem>> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/jobs/{}/artifacts",
+            self.base_url,
+            encode_segment(job_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("artifacts").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(parse_artifacts_list(job_id, &arr))
+    }
+
+    pub async fn job_attempts(&self, job_id: &str) -> BffResult<Vec<JobAttempt>> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/jobs/{}/attempts",
+            self.base_url,
+            encode_segment(job_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("attempts").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr.into_iter().map(parse_job_attempt).collect())
+    }
+
+    pub async fn attempt_observations(
+        &self,
+        attempt_id: &str,
+    ) -> BffResult<Vec<AttemptObservation>> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/attempts/{}/observations",
+            self.base_url,
+            encode_segment(attempt_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("observations").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr.into_iter().map(parse_attempt_observation).collect())
+    }
+
+    pub async fn metrics(&self) -> CastMetrics {
+        let host = self.host_header.as_deref().unwrap_or("cast.bresilla.com");
+        let mut req = self
+            .http
+            .get(&self.metrics_url)
+            .timeout(Duration::from_secs(5))
+            .header("host", host);
+        if let Some(bearer) = self.token.get() {
+            req = req.bearer_auth(bearer);
+        }
+        let Ok(resp) = req.send().await else {
+            return CastMetrics::default();
+        };
+        if !resp.status().is_success() {
+            return CastMetrics::default();
+        }
+        let Ok(text) = resp.text().await else {
+            return CastMetrics::default();
+        };
+        parse_prometheus_metrics(&text)
+    }
+
+    /// Streams Cast's `/api/v1/feed?wait=20s` long-poll changes as SSE `feed` events.
+    pub async fn stream_feed_sse(
+        &self,
+    ) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>> + use<>> {
+        let stream_http = self.stream_http.clone();
+        let base_url = self.base_url.clone();
+        let host_header = self.host_header.clone();
+        let token_path = self.token.path().map(PathBuf::from);
+        let cache = self.cache.clone();
+
+        let stream = async_stream::stream! {
+            let token_loader = TokenFileLoader::new(token_path);
+            let mut cursor: Option<String> = None;
+            loop {
+                let mut url = format!("{base_url}/api/v1/feed?wait=20s");
+                if let Some(ref seq) = cursor {
+                    url.push_str("&since=");
+                    url.push_str(&encode_segment(seq));
+                }
+                let mut req = stream_http.get(&url);
+                if let Some(ref h) = host_header {
+                    req = req.header("host", h);
+                }
+                if let Some(bearer) = token_loader.get() {
+                    req = req.bearer_auth(bearer);
+                }
+                match req.send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let text = resp.text().await.unwrap_or_default();
+                        let val: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                        let next_seq = val
+                            .get("seq")
+                            .or_else(|| val.get("cursor"))
+                            .or_else(|| val.get("last_id"))
+                            .and_then(|v| {
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+                            });
+                        let has_events = val
+                            .get("events")
+                            .and_then(|a| a.as_array())
+                            .is_some_and(|a| !a.is_empty())
+                            || val.as_array().is_some_and(|a| !a.is_empty())
+                            || (next_seq.is_some() && next_seq != cursor);
+                        if let Some(s) = next_seq {
+                            cursor = Some(s);
+                        }
+                        if has_events {
+                            cache.invalidate("cast:overview").await;
+                            let ev = FeedEvent {
+                                seq: cursor.clone(),
+                                kind: "update".to_owned(),
+                            };
+                            yield Ok(
+                                SseEvent::default()
+                                    .event("feed")
+                                    .data(serde_json::to_string(&ev).unwrap_or_default()),
+                            );
+                        } else {
+                            let ev = FeedEvent {
+                                seq: cursor.clone(),
+                                kind: "heartbeat".to_owned(),
+                            };
+                            yield Ok(
+                                SseEvent::default()
+                                    .event("feed")
+                                    .data(serde_json::to_string(&ev).unwrap_or_default()),
+                            );
+                        }
+                    }
+                    Ok(resp) if resp.status() == StatusCode::NOT_FOUND => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        cache.invalidate("cast:overview").await;
+                        let ev = FeedEvent {
+                            seq: None,
+                            kind: "poll".to_owned(),
+                        };
+                        yield Ok(
+                            SseEvent::default()
+                                .event("feed")
+                                .data(serde_json::to_string(&ev).unwrap_or_default()),
+                        );
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            }
+        };
+        Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
     }
 
     pub async fn add_repo(&self, req: &AddRepoReq) -> BffResult<ActionResult> {
@@ -1639,7 +2411,7 @@ impl CastBackend {
             encode_segment(job_id),
             encode_segment(name)
         );
-        let mut req = self.http.get(&url);
+        let mut req = self.stream_http.get(&url);
         if let Some(h) = &self.host_header {
             req = req.header("host", h);
         }
@@ -1668,6 +2440,54 @@ impl CastBackend {
         }
         let safe_disp = name.replace(['"', '\r', '\n'], "_");
         if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_disp}\"")) {
+            out.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+        }
+        Ok(out)
+    }
+
+    pub async fn download_job_nar(&self, job_id: &str, format: &str) -> BffResult<Response> {
+        let url = format!(
+            "{}/api/v1/jobs/{}/nar?format={}",
+            self.base_url,
+            encode_segment(job_id),
+            encode_segment(format)
+        );
+        let mut req = self.stream_http.get(&url);
+        if let Some(h) = &self.host_header {
+            req = req.header("host", h);
+        }
+        if let Some(bearer) = self.token.get() {
+            req = req.bearer_auth(bearer);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BffError::upstream(format!("output download failed: {e}")))?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(BffError::from_upstream_response(st, &text));
+        }
+        let default_ct = if format == "tar" {
+            "application/x-tar"
+        } else {
+            "application/zstd"
+        };
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(default_ct)
+            .to_owned();
+        let body = Body::from_stream(resp.bytes_stream());
+        let mut out = Response::new(body);
+        if let Ok(hv) = HeaderValue::from_str(&ct) {
+            out.headers_mut().insert(header::CONTENT_TYPE, hv);
+        }
+        let ext = if format == "tar" { "tar" } else { "nar.zst" };
+        let short_id = &job_id[..job_id.len().min(12)];
+        let filename = format!("job-{short_id}.{ext}");
+        if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
             out.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
         }
         Ok(out)
@@ -1709,7 +2529,7 @@ impl CastBackend {
         };
 
         let mut req = self
-            .http
+            .stream_http
             .get(&sse_path)
             .header("accept", "text/event-stream");
         if let Some(h) = &self.host_header {
@@ -1725,7 +2545,10 @@ impl CastBackend {
 
         let mut is_plain_stream = false;
         if resp.status() == StatusCode::NOT_FOUND {
-            let mut fallback = self.http.get(&text_path).header("accept", "text/plain");
+            let mut fallback = self
+                .stream_http
+                .get(&text_path)
+                .header("accept", "text/plain");
             if let Some(h) = &self.host_header {
                 fallback = fallback.header("host", h);
             }
@@ -2036,7 +2859,9 @@ impl CastBackend {
             self.base_url,
             encode_segment(name)
         );
-        match send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await {
+        match send_text_with_token(&self.ssh_http, &self.token, Method::POST, &url, None, &hdrs)
+            .await
+        {
             Ok(text) => {
                 let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                 let res = parsed
@@ -2063,19 +2888,41 @@ impl CastBackend {
         }
     }
 
-    pub async fn refresh_hostkey(&self, name: &str) -> BffResult<ActionResult> {
+    pub async fn refresh_hostkey(&self, name: &str) -> BffResult<HostkeyCandidateResult> {
         let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/builders/{}/hostkey",
             self.base_url,
             encode_segment(name)
         );
-        let _ =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
-        Ok(ActionResult {
-            ok: true,
-            message: format!("saved {name}'s host key"),
-            redirect: None,
+        let text =
+            send_text_with_token(&self.ssh_http, &self.token, Method::POST, &url, None, &hdrs)
+                .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let candidate = parsed
+            .get("candidate")
+            .or_else(|| parsed.get("host_key"))
+            .or_else(|| parsed.get("key"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let saved = parsed
+            .get("saved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let message = if saved {
+            format!("saved {name}'s host key")
+        } else if !candidate.is_empty() {
+            format!("fetched candidate host key for {name} (not saved — verify and trust)")
+        } else {
+            format!("no candidate host key returned for {name}")
+        };
+        Ok(HostkeyCandidateResult {
+            builder: name.to_owned(),
+            candidate,
+            saved,
+            message,
         })
     }
 
@@ -2087,7 +2934,7 @@ impl CastBackend {
             encode_segment(name)
         );
         let val = send_json_with_token::<serde_json::Value>(
-            &self.http,
+            &self.ssh_http,
             &self.token,
             Method::POST,
             &url,
@@ -2095,14 +2942,157 @@ impl CastBackend {
             &hdrs,
         )
         .await?;
-        let pkg_sys = val
-            .get("profile")
-            .and_then(|p| p.get("package_system"))
-            .or_else(|| val.get("package_system"))
+        Ok(parse_builder_inspect(val))
+    }
+
+    pub async fn get_builder_policy(&self, name: &str) -> BffResult<BuilderPolicy> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/builders/{}/policy",
+            self.base_url,
+            encode_segment(name)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_builder_policy(&val))
+    }
+
+    pub async fn put_builder_policy(
+        &self,
+        name: &str,
+        policy: &BuilderPolicy,
+    ) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/builders/{}/policy",
+            self.base_url,
+            encode_segment(name)
+        );
+        let body = serde_json::json!({
+            "trusted": policy.trusted,
+            "labels": policy.labels,
+            "slots": policy.slots,
+        });
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PUT,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("policy saved for {name}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn job_probe_builder(&self, name: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/builders/{}/job-probe",
+            self.base_url,
+            encode_segment(name)
+        );
+        let text =
+            send_text_with_token(&self.ssh_http, &self.token, Method::POST, &url, None, &hdrs)
+                .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let detail = parsed
+            .get("status")
+            .or_else(|| parsed.get("message"))
             .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        Ok(BuilderInspectResult {
-            package_system: pkg_sys,
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ok");
+        self.record_check(format!("machine:{name}"), format!("ci-probe: {detail}"));
+        Ok(ActionResult {
+            ok: true,
+            message: format!("CI job probe on {name}: {detail}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn cancel_probe(&self, name: &str, system: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/builders/{}/probe/{}/cancel",
+            self.base_url,
+            encode_segment(name),
+            encode_segment(system)
+        );
+        let _ =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        self.record_check(format!("system:{system}"), "cancelled");
+        Ok(ActionResult {
+            ok: true,
+            message: format!("cancelled probe for {system} on {name}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn list_pins(&self) -> BffResult<Vec<PinClaim>> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/pins", self.base_url);
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await
+        .unwrap_or_else(|_| serde_json::json!([]));
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("pins").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr.into_iter().map(parse_pin_claim).collect())
+    }
+
+    pub async fn delete_pin(&self, key: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/pins/{}", self.base_url, encode_segment(key));
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("released pin claim '{key}'"),
+            redirect: None,
+        })
+    }
+
+    pub async fn transfer_pin(&self, key: &str, repo: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/pins/{}/transfer",
+            self.base_url,
+            encode_segment(key)
+        );
+        let body = serde_json::json!({ "repo": repo });
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("transferred pin '{key}' to {repo}"),
+            redirect: None,
         })
     }
 
@@ -2371,6 +3361,10 @@ impl CastBackend {
                 let item_scope = opt_str_field(&s, "scope", "repo")
                     .filter(|sc| !sc.is_empty())
                     .unwrap_or_else(|| scoped.unwrap_or("global").to_owned());
+                let refs = parse_string_list(s.get("refs"), Vec::new());
+                let created_at = opt_ts_field(&s, "created_at", "createdAt");
+                let updated_at =
+                    opt_ts_field(&s, "updated_at", "updatedAt").or_else(|| created_at.clone());
                 SecretStatus {
                     name: s
                         .get("name")
@@ -2378,7 +3372,9 @@ impl CastBackend {
                         .unwrap_or("")
                         .to_owned(),
                     scope: item_scope,
-                    updated_at: opt_ts_field(&s, "updated_at", "updatedAt"),
+                    refs,
+                    created_at,
+                    updated_at,
                     saved: s.get("saved").and_then(|b| b.as_bool()).unwrap_or(true),
                 }
             })
@@ -2386,6 +3382,27 @@ impl CastBackend {
     }
 
     pub async fn put_secret(&self, req: &PutSecretReq) -> BffResult<ActionResult> {
+        let name = req.name.trim();
+        if !is_valid_secret_name(name) {
+            return Err(BffError::bad_request(
+                "secret name must be uppercase [A-Z][A-Z0-9_]*",
+            ));
+        }
+        if req.value.is_empty() {
+            return Err(BffError::bad_request("secret value is required"));
+        }
+        let refs: Vec<String> = req
+            .refs
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if refs.is_empty() {
+            return Err(BffError::bad_request(
+                "at least one ref glob (e.g. main, v*, or *) is required",
+            ));
+        }
         let hdrs = self.extra_headers();
         let scoped = req
             .repo
@@ -2397,15 +3414,14 @@ impl CastBackend {
                 "{}/api/v1/repos/{}/secrets/{}",
                 self.base_url,
                 encode_path_segments(r),
-                encode_segment(&req.name)
+                encode_segment(name)
             ),
-            None => format!(
-                "{}/api/v1/secrets/{}",
-                self.base_url,
-                encode_segment(&req.name)
-            ),
+            None => format!("{}/api/v1/secrets/{}", self.base_url, encode_segment(name)),
         };
-        let body = serde_json::json!({ "value": req.value });
+        let body = serde_json::json!({
+            "value": req.value,
+            "refs": refs,
+        });
         let _ = send_text_with_token(
             &self.http,
             &self.token,
@@ -2417,7 +3433,7 @@ impl CastBackend {
         .await?;
         Ok(ActionResult {
             ok: true,
-            message: format!("secret '{}' saved", req.name),
+            message: format!("secret '{name}' saved"),
             redirect: None,
         })
     }
@@ -2622,6 +3638,27 @@ pub fn parse_repo_settings(raw: serde_json::Value) -> RepoSettingsPayload {
         _ => Vec::new(),
     };
 
+    let discovery = match cfg_obj.and_then(|c| c.get("discovery")) {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        Some(serde_json::Value::Object(map)) => {
+            if let Some(roots) = map.get("roots").and_then(|v| v.as_array()) {
+                roots
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            } else {
+                map.iter()
+                    .filter(|(_, v)| v.as_bool().unwrap_or(false))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            }
+        }
+        _ => Vec::new(),
+    };
+
     let config = RepoRulesConfig {
         trigger: RepoRulesTrigger {
             mode,
@@ -2651,6 +3688,7 @@ pub fn parse_repo_settings(raw: serde_json::Value) -> RepoSettingsPayload {
             .filter(|s| !s.is_empty())
             .unwrap_or("flake.lock")
             .to_owned(),
+        discovery,
         cache: RepoRulesCache {
             default: cache_default,
             pin: cache_pin,
@@ -2825,6 +3863,80 @@ pub fn parse_run_detail(
     }
 }
 
+fn parse_artifacts_list(job_id: &str, arr: &[serde_json::Value]) -> Vec<ArtifactItem> {
+    arr.iter()
+        .filter_map(|a| {
+            let name = str_field(a, "name", "name");
+            if name.is_empty() {
+                return None;
+            }
+            Some(ArtifactItem {
+                download_url: format!(
+                    "/bff/v1/cast/jobs/{}/artifacts/{}",
+                    encode_segment(job_id),
+                    encode_segment(&name)
+                ),
+                name,
+                size_bytes: a
+                    .get("size_bytes")
+                    .or_else(|| a.get("size"))
+                    .and_then(|n| n.as_u64())
+                    .unwrap_or(0),
+                files: a.get("files").and_then(|n| n.as_u64()).unwrap_or(0),
+                nix_linked: a
+                    .get("nix_linked")
+                    .or_else(|| a.get("nixLinked"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false),
+                content_type: opt_str_field(a, "content_type", "contentType"),
+            })
+        })
+        .collect()
+}
+
+fn parse_reused_from(v: Option<&serde_json::Value>) -> Option<ReusedFrom> {
+    let raw = v?;
+    if raw.is_null() {
+        return None;
+    }
+    if let Some(s) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(ReusedFrom {
+            run_id: None,
+            job_id: Some(s.to_owned()),
+            log_id: None,
+        });
+    }
+    if let Some(obj) = raw.as_object() {
+        let run_id = obj
+            .get("run_id")
+            .or_else(|| obj.get("runId"))
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let job_id = obj
+            .get("job_id")
+            .or_else(|| obj.get("jobId"))
+            .or_else(|| obj.get("id"))
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let log_id = obj
+            .get("log_id")
+            .or_else(|| obj.get("logId"))
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if run_id.is_some() || job_id.is_some() || log_id.is_some() {
+            return Some(ReusedFrom {
+                run_id,
+                job_id,
+                log_id,
+            });
+        }
+    }
+    None
+}
+
 fn parse_job_detail(v: serde_json::Value) -> JobDetail {
     let id = str_field(&v, "id", "id");
     let publications: Vec<JobPublication> = v
@@ -2847,29 +3959,10 @@ fn parse_job_detail(v: serde_json::Value) -> JobDetail {
     let artifacts = v
         .get("artifacts")
         .and_then(|a| a.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|a| {
-                    let name = str_field(a, "name", "name");
-                    ArtifactItem {
-                        download_url: format!(
-                            "/bff/v1/cast/jobs/{}/artifacts/{}",
-                            encode_segment(&id),
-                            encode_segment(&name)
-                        ),
-                        name,
-                        size_bytes: a
-                            .get("size_bytes")
-                            .or_else(|| a.get("size"))
-                            .and_then(|n| n.as_u64())
-                            .unwrap_or(0),
-                        content_type: opt_str_field(a, "content_type", "contentType"),
-                    }
-                })
-                .collect()
-        })
+        .map(|arr| parse_artifacts_list(&id, arr))
         .unwrap_or_default();
     let raw_status = normalize_status(&str_field(&v, "status", "state"));
+    let reused_from = parse_reused_from(v.get("reused_from").or_else(|| v.get("reusedFrom")));
     let cached = raw_status == "cached"
         || v.get("cached").and_then(|b| b.as_bool()).unwrap_or(false)
         || v.get("cache_status").and_then(|s| s.as_str()) == Some("cached");
@@ -2891,6 +3984,7 @@ fn parse_job_detail(v: serde_json::Value) -> JobDetail {
         system: str_field(&v, "system", "system"),
         status,
         cached,
+        reused_from,
         builder: opt_str_field(&v, "builder", "builder"),
         drv_path: opt_str_field(&v, "drv_path", "drvPath"),
         outputs: v
@@ -2912,6 +4006,288 @@ fn parse_job_detail(v: serde_json::Value) -> JobDetail {
         error: opt_str_field(&v, "error", "error"),
         warnings: parse_warnings(v.get("warnings")),
     }
+}
+
+fn parse_run_manifests(val: serde_json::Value) -> Vec<RunManifest> {
+    let items: Vec<serde_json::Value> = if let Some(arr) = val.as_array() {
+        arr.clone()
+    } else if let Some(arr) = val.get("manifests").and_then(|a| a.as_array()) {
+        arr.clone()
+    } else if val.is_object() {
+        vec![val]
+    } else {
+        Vec::new()
+    };
+    items
+        .into_iter()
+        .map(|m| {
+            let jobs = m
+                .get("jobs")
+                .or_else(|| m.get("entries"))
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|j| ManifestJobEntry {
+                            attr: opt_str_field(j, "attr", "attribute")
+                                .or_else(|| opt_str_field(j, "name", "name"))
+                                .unwrap_or_default(),
+                            system: str_field(j, "system", "system"),
+                            blocked_reason: opt_str_field(j, "blocked_reason", "blockedReason"),
+                            candidates: parse_string_list(j.get("candidates"), Vec::new()),
+                            alias_of: opt_str_field(j, "alias_of", "aliasOf"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            RunManifest {
+                id: str_field(&m, "id", "id"),
+                lock_sha256: opt_str_field(&m, "lock_sha256", "lockSha256"),
+                disallowed_caches: parse_string_list(
+                    m.get("disallowed_caches")
+                        .or_else(|| m.get("disallowedCaches")),
+                    Vec::new(),
+                ),
+                empty_reason: opt_str_field(&m, "empty_reason", "emptyReason"),
+                jobs,
+                raw: Some(m),
+            }
+        })
+        .collect()
+}
+
+fn parse_job_attempt(v: serde_json::Value) -> JobAttempt {
+    JobAttempt {
+        id: str_field(&v, "id", "id"),
+        ordinal: v
+            .get("ordinal")
+            .or_else(|| v.get("attempt"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(1) as u32,
+        mode: opt_str_field(&v, "mode", "execution_mode").unwrap_or_default(),
+        status: normalize_status(&str_field(&v, "status", "state")),
+        builder: opt_str_field(&v, "builder", "builder_name"),
+        started_at: opt_ts_field(&v, "started_at", "startedAt"),
+        finished_at: opt_ts_field(&v, "finished_at", "finishedAt"),
+        duration_ms: v
+            .get("duration_ms")
+            .or_else(|| v.get("durationMs"))
+            .and_then(|n| n.as_u64()),
+        error: opt_str_field(&v, "error", "last_error"),
+    }
+}
+
+fn parse_attempt_observation(v: serde_json::Value) -> AttemptObservation {
+    let host = str_field(&v, "host", "hostname");
+    let port = v.get("port").and_then(|n| n.as_u64()).map(|p| p as u16);
+    let endpoint = opt_str_field(&v, "endpoint", "target")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match port {
+            Some(p) if !host.is_empty() => format!("{host}:{p}"),
+            _ => host.clone(),
+        });
+    AttemptObservation {
+        id: str_field(&v, "id", "id"),
+        endpoint,
+        host,
+        port,
+        protocol: opt_str_field(&v, "protocol", "proto").unwrap_or_default(),
+        kind: opt_str_field(&v, "kind", "type").unwrap_or_default(),
+        authorized: v
+            .get("authorized")
+            .or_else(|| v.get("allowed"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        count: v.get("count").and_then(|n| n.as_u64()).unwrap_or(1),
+        seen_at: opt_ts_field(&v, "seen_at", "created_at"),
+    }
+}
+
+fn parse_builder_inspect(val: serde_json::Value) -> BuilderInspectResult {
+    let prof = val.get("profile").unwrap_or(&val);
+    let pkg_sys = prof
+        .get("package_system")
+        .or_else(|| val.get("package_system"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let profile = BuilderProfile {
+        package_system: pkg_sys.clone(),
+        nix_version: prof
+            .get("nix_version")
+            .or_else(|| val.get("nix_version"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        cores: prof
+            .get("cores")
+            .or_else(|| val.get("cores"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as u32),
+        max_jobs: prof
+            .get("max_jobs")
+            .or_else(|| val.get("max_jobs"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as u32),
+    };
+
+    let inv = val.get("inventory").unwrap_or(&val);
+    let inventory = BuilderInventory {
+        processors_total: inv
+            .get("processors_total")
+            .or_else(|| inv.get("processors"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as u32),
+        processors_online: inv
+            .get("processors_online")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as u32),
+        memory_total_bytes: inv.get("memory_total_bytes").and_then(|n| n.as_u64()),
+        memory_available_bytes: inv.get("memory_available_bytes").and_then(|n| n.as_u64()),
+        store_total_bytes: inv.get("store_total_bytes").and_then(|n| n.as_u64()),
+        store_free_bytes: inv.get("store_free_bytes").and_then(|n| n.as_u64()),
+        store_used_bytes: inv.get("store_used_bytes").and_then(|n| n.as_u64()),
+    };
+
+    let parse_cache_obj = |name: String, obj: &serde_json::Value| BuilderCacheStats {
+        name: opt_str_field(obj, "name", "cache")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name),
+        bytes: obj.get("bytes").and_then(|n| n.as_u64()).unwrap_or(0),
+        limit_bytes: obj
+            .get("limit_bytes")
+            .or_else(|| obj.get("max_bytes"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0),
+        entries: obj.get("entries").and_then(|n| n.as_u64()).unwrap_or(0),
+        evicted_entries: obj
+            .get("evicted_entries")
+            .or_else(|| obj.get("evicted_count"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0),
+        evicted_bytes: obj
+            .get("evicted_bytes")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0),
+    };
+
+    let caches = match val.get("caches") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| parse_cache_obj(format!("cache-{idx}"), c))
+            .collect(),
+        Some(serde_json::Value::Object(map)) => {
+            if map.contains_key("bytes") || map.contains_key("entries") {
+                vec![parse_cache_obj(
+                    "default".to_owned(),
+                    &serde_json::Value::Object(map.clone()),
+                )]
+            } else {
+                map.iter()
+                    .map(|(k, v)| parse_cache_obj(k.clone(), v))
+                    .collect()
+            }
+        }
+        _ => Vec::new(),
+    };
+
+    BuilderInspectResult {
+        package_system: pkg_sys,
+        profile,
+        inventory,
+        caches,
+    }
+}
+
+fn parse_builder_policy(val: &serde_json::Value) -> BuilderPolicy {
+    let obj = val.get("policy").filter(|v| v.is_object()).unwrap_or(val);
+    BuilderPolicy {
+        trusted: obj
+            .get("trusted")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        labels: parse_string_list(obj.get("labels"), Vec::new()),
+        slots: obj
+            .get("slots")
+            .or_else(|| obj.get("ci_slots"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as u32,
+    }
+}
+
+fn parse_pin_claim(v: serde_json::Value) -> PinClaim {
+    PinClaim {
+        key: opt_str_field(&v, "key", "pin")
+            .or_else(|| opt_str_field(&v, "name", "id"))
+            .unwrap_or_default(),
+        repo: opt_str_field(&v, "repo", "owner_repo").unwrap_or_default(),
+        cache: opt_str_field(&v, "cache", "target_cache"),
+        pin_name: opt_str_field(&v, "pin_name", "pinName"),
+        store_path: opt_str_field(&v, "store_path", "storePath"),
+        updated_at: opt_ts_field(&v, "updated_at", "created_at"),
+    }
+}
+
+/// Parses Prometheus text exposition metrics from Cast's `/metrics` endpoint.
+pub fn parse_prometheus_metrics(text: &str) -> CastMetrics {
+    let mut m = CastMetrics {
+        available: true,
+        ..Default::default()
+    };
+    let mut parsed_any = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((lhs, val_part)) = line.rsplit_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(val) = val_part.trim().parse::<f64>() else {
+            continue;
+        };
+        if !val.is_finite() {
+            continue;
+        }
+        let lhs = lhs.trim();
+        let (metric_name, labels_str) = match lhs.split_once('{') {
+            Some((name, rest)) => (name.trim(), rest.trim_end_matches('}')),
+            None => (lhs, ""),
+        };
+        parsed_any = true;
+        let status_label = extract_prom_label(labels_str, "status")
+            .or_else(|| extract_prom_label(labels_str, "state"));
+        let int_val = val.max(0.0).round() as u64;
+        match metric_name {
+            "cast_runs_total" | "runs_total" => {
+                m.runs_total = m.runs_total.saturating_add(int_val);
+                if let Some(st) = status_label {
+                    *m.runs_by_status.entry(st).or_default() += int_val;
+                }
+            }
+            "cast_jobs_total" | "jobs_total" => {
+                m.jobs_total = m.jobs_total.saturating_add(int_val);
+                if let Some(st) = status_label {
+                    *m.jobs_by_status.entry(st).or_default() += int_val;
+                }
+            }
+            "cast_publish_queue_pending" | "publish_queue_pending" => {
+                m.publish_queue_pending = int_val;
+            }
+            "cast_s3_storage_configured" | "s3_storage_configured" => {
+                m.s3_storage_configured = val >= 0.5;
+            }
+            _ => {}
+        }
+    }
+    m.available = parsed_any;
+    m
+}
+
+fn extract_prom_label(labels: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=\"");
+    let start = labels.find(&prefix)? + prefix.len();
+    let rest = &labels[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
 }
 
 fn parse_builder(v: serde_json::Value) -> BuilderSummary {
@@ -3251,5 +4627,253 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = Request::builder().uri("/");
+    }
+
+    #[test]
+    fn preserves_interrupted_unneeded_and_reused_from() {
+        assert_eq!(normalize_status("interrupted"), "interrupted");
+        assert_eq!(normalize_status("unneeded"), "unneeded");
+        assert_eq!(normalize_status("reused"), "reused");
+
+        let detail = parse_run_detail(
+            json!({
+                "run": {"id": "r1", "status": "succeeded"},
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "run_id": "r1",
+                        "attr": "checks.x86_64-linux.test",
+                        "system": "x86_64-linux",
+                        "status": "interrupted"
+                    },
+                    {
+                        "id": "j2",
+                        "run_id": "r1",
+                        "attr": "packages.x86_64-linux.app",
+                        "system": "x86_64-linux",
+                        "status": "unneeded"
+                    },
+                    {
+                        "id": "j3",
+                        "run_id": "r1",
+                        "attr": "packages.x86_64-linux.cached",
+                        "system": "x86_64-linux",
+                        "status": "succeeded",
+                        "reused_from": {"run_id": "r0", "job_id": "j0", "log_id": "l0"}
+                    }
+                ]
+            }),
+            None,
+        );
+        assert_eq!(detail.jobs[0].status, "interrupted");
+        assert_eq!(detail.jobs[1].status, "unneeded");
+        assert_eq!(
+            detail.jobs[2].reused_from,
+            Some(ReusedFrom {
+                run_id: Some("r0".to_owned()),
+                job_id: Some("j0".to_owned()),
+                log_id: Some("l0".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_prometheus_metrics() {
+        let sample = r#"
+# HELP cast_runs_total Total runs by status
+# TYPE cast_runs_total counter
+cast_runs_total{status="succeeded"} 42
+cast_runs_total{status="failed"} 3
+cast_jobs_total{status="succeeded"} 120
+cast_jobs_total{status="cached"} 30
+cast_publish_queue_pending 4
+cast_s3_storage_configured 1
+"#;
+        let parsed = parse_prometheus_metrics(sample);
+        assert!(parsed.available);
+        assert_eq!(parsed.runs_total, 45);
+        assert_eq!(parsed.runs_by_status.get("succeeded"), Some(&42));
+        assert_eq!(parsed.runs_by_status.get("failed"), Some(&3));
+        assert_eq!(parsed.jobs_total, 150);
+        assert_eq!(parsed.publish_queue_pending, 4);
+        assert!(parsed.s3_storage_configured);
+    }
+
+    #[tokio::test]
+    async fn validates_job_secrets_and_hostkey_tofu_flow() {
+        let captured_secret: Arc<RwLock<Option<serde_json::Value>>> = Arc::new(RwLock::new(None));
+        let cap_sec_clone = Arc::clone(&captured_secret);
+        let captured_builder: Arc<RwLock<Option<serde_json::Value>>> = Arc::new(RwLock::new(None));
+        let cap_bld_clone = Arc::clone(&captured_builder);
+
+        let upstream = Router::new()
+            .route(
+                "/api/v1/secrets/DEPLOY_TOKEN",
+                put(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_sec_clone);
+                    async move {
+                        *cap.write().unwrap() = Some(body);
+                        Json(json!({"ok": true}))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/secrets",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "name": "DEPLOY_TOKEN",
+                            "refs": ["main", "v*"],
+                            "created_at": "2026-01-01T00:00:00Z"
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/api/v1/builders/worker-1/hostkey",
+                post(|| async {
+                    Json(json!({
+                        "candidate": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCandidateKey1234567890",
+                        "saved": false
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/builders",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "id": "b1",
+                            "name": "worker-1",
+                            "address": "10.0.0.5",
+                            "user": "cast-worker",
+                            "jobs": 4,
+                            "speed": 1,
+                            "enabled": true,
+                            "host_key": ""
+                        }
+                    ]))
+                })
+                .post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_bld_clone);
+                    async move {
+                        *cap.write().unwrap() = Some(body);
+                        Json(json!({"ok": true}))
+                    }
+                }),
+            )
+            .route("/api/v1/systems", get(|| async { Json(json!([])) }))
+            .route(
+                "/api/v1/builders/worker-1/capabilities",
+                get(|| async { Json(json!([])) }),
+            );
+        let upstream_url = spawn_router(upstream).await;
+
+        let plugin = CastPlugin::new(CastPluginConfig {
+            url: upstream_url,
+            ..Default::default()
+        });
+        let host = Arc::new(BffHost {
+            app_id: "cast".to_owned(),
+            mode_is_fixture: false,
+            http: reqwest::Client::new(),
+            cache: BffCache::new(Duration::from_secs(1), 64),
+            auth: Arc::new(TestAuth),
+        });
+        let app = plugin.router(host).unwrap();
+        let bff_url = spawn_router(app).await;
+        let client = reqwest::Client::new();
+
+        // Lowercase secret name rejected.
+        let bad_name = client
+            .put(format!("{bff_url}/bff/v1/cast/secrets"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({"name": "lower_key", "value": "secret", "refs": ["main"]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_name.status(), StatusCode::BAD_REQUEST);
+
+        // Empty refs rejected.
+        let bad_refs = client
+            .put(format!("{bff_url}/bff/v1/cast/secrets"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({"name": "DEPLOY_TOKEN", "value": "secret", "refs": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_refs.status(), StatusCode::BAD_REQUEST);
+
+        // Valid uppercase name + refs succeeds and forwards {"value", "refs"}.
+        let ok_sec = client
+            .put(format!("{bff_url}/bff/v1/cast/secrets"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({"name": "DEPLOY_TOKEN", "value": "s3cr3t", "refs": ["main", "v*"]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_sec.status(), StatusCode::OK);
+        let sent = captured_secret.read().unwrap().clone().unwrap();
+        assert_eq!(sent["value"], "s3cr3t");
+        assert_eq!(sent["refs"], json!(["main", "v*"]));
+
+        // Listing secrets preserves refs + created_at.
+        let listed: Vec<SecretStatus> = client
+            .get(format!("{bff_url}/bff/v1/cast/secrets"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].refs, vec!["main", "v*"]);
+        assert_eq!(
+            listed[0].created_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+
+        // Hostkey TOFU flow: fetch returns candidate with saved=false and does not claim saved.
+        let hk: HostkeyCandidateResult = client
+            .post(format!("{bff_url}/bff/v1/cast/builders/worker-1/hostkey"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!hk.saved);
+        assert!(hk.candidate.starts_with("ssh-ed25519 "));
+        assert!(hk.message.contains("not saved"));
+
+        // Trust & save via PUT /bff/v1/cast/builders/{name}.
+        let trust_resp = client
+            .put(format!("{bff_url}/bff/v1/cast/builders/worker-1"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({
+                "name": "worker-1",
+                "address": "10.0.0.5",
+                "user": "cast-worker",
+                "jobs": 4,
+                "speed": 1,
+                "features": [],
+                "systems": [],
+                "host_key": hk.candidate,
+                "enabled": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(trust_resp.status(), StatusCode::OK);
+        let saved_bld = captured_builder.read().unwrap().clone().unwrap();
+        assert_eq!(saved_bld["host_key"], hk.candidate);
     }
 }

@@ -1,6 +1,53 @@
 .band .seg a, .band .seg button { height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
+.band .diag-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
 form:has(input[name=kind][value=btrbk]:checked) .for-restic,
 form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 .key-box { display: flex; gap: var(--s2); align-items: flex-start; }
 .key-box pre { flex: 1; }
 .steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s2); }
+
+/* Two-column proportional breakdown grid */
+.grid.two-col { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); }
+
+/* Section header with inline filter chips */
+section.set > h3.set-head-flex { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.fpills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+button.fpill { height: 24px; padding: 0 10px; border-radius: 999px; font-size: var(--site-font-tiny); }
+
+/* NixOS revision cell */
+.sys-rev { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sys-rev code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
+/* Timers toolbar & cells */
+.timer-search { min-width: 220px; flex: 0 1 280px; }
+.timer-cell { display: flex; flex-direction: column; gap: 2px; }
+.timer-unit-chip { margin-left: 6px; font-family: var(--site-code-font); }
+.timer-desc { font-size: var(--site-font-tiny); }
+.exit-bad { color: var(--bad); font-weight: 600; }
+
+/* Live Services Health Matrix */
+.probe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(175px, 100%), 1fr)); gap: var(--s3); }
+.probe-card { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border: 1px solid var(--line);
+  border-radius: var(--site-radius); background: var(--page); color: inherit; text-decoration: none;
+  transition: border-color 120ms ease, background-color 120ms ease; }
+.probe-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) calc(var(--tint) * 1.8), var(--page)); }
+.probe-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.probe-name { display: inline-flex; align-items: center; }
+.probe-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--site-font-tiny); }
+
+/* Certificate lifetime progress bar */
+.cert-life { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.cert-bar { width: 72px; margin-right: 0; }
+
+/* Pins & bank-gc run details */
+.pin-path { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.pin-path code { word-break: break-all; }
+.gc-details summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+.gc-details summary::-webkit-details-marker { display: none; }
+.gc-details[open] summary { margin-bottom: var(--s2); }
+.gc-details pre { max-height: 220px; overflow: auto; font-size: var(--site-font-tiny); line-height: 1.5; }
+
+/* Dump manager heartbeat & disk picker */
+.dump-mgr-bar { margin-bottom: var(--s4); }
+.disk-row.in-use { opacity: 0.65; background: var(--panel); }
+.disk-row.in-use input { cursor: not-allowed; }

@@ -1,9 +1,12 @@
-//! Settings view: Cast health, Accounts info, Daemon secrets (bank-token/pin-token), and Job secrets.
+//! Settings view: Cast health, Live Prometheus metrics, Accounts, Daemon secrets, Job secrets, and Pin claims.
 
-use crate::protocol::{DAEMON_SECRET_FIELDS, DaemonSecretStatus, PutSecretReq};
+use crate::protocol::{
+    DAEMON_SECRET_FIELDS, DaemonSecretStatus, PinClaim, PutSecretReq, parse_secret_refs,
+};
 use crate::state::CastStore;
 use crate::web::fmt_when;
 use dioxus::prelude::*;
+use halo_core::format::format_count;
 use halo_plugin::{
     kit::{Badge, ConfirmButton, Icon, PageBand, StatusDot},
     web::BrowserTransport,
@@ -12,10 +15,113 @@ use halo_protocol::{Flash, StatusTone};
 use std::collections::BTreeMap;
 
 #[component]
+fn PinClaimRow(
+    mut store: Signal<CastStore>,
+    pin: PinClaim,
+    repo_names: Vec<String>,
+    transport: BrowserTransport,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut target_repo = use_signal(|| pin.repo.clone());
+    let key_tx = pin.key.clone();
+    let key_del = pin.key.clone();
+    let c_tx = transport.clone();
+    let c_del = transport.clone();
+
+    rsx! {
+        tr {
+            td { code { "{pin.key}" } }
+            td {
+                if pin.repo.is_empty() {
+                    span { class: "mute", "unclaimed" }
+                } else {
+                    code { "{pin.repo}" }
+                }
+            }
+            td {
+                if let Some(cache) = &pin.cache {
+                    Badge { label: cache.clone(), tone: StatusTone::None }
+                    " "
+                }
+                if let Some(sp) = &pin.store_path {
+                    code { class: "mute", "{sp}" }
+                } else if pin.cache.is_none() {
+                    span { class: "mute", "—" }
+                }
+            }
+            td { class: "mute", "{pin.updated_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
+            td { class: "num",
+                span { class: "actions",
+                    form {
+                        class: "row inline",
+                        onsubmit: move |e: Event<FormData>| {
+                            e.prevent_default();
+                            let client = c_tx.clone();
+                            let key = key_tx.clone();
+                            let repo = target_repo().trim().to_owned();
+                            if repo.is_empty() {
+                                on_flash.call(Flash::error("select or enter target repo owner/name"));
+                                return;
+                            }
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                match st.transfer_pin(&client, &key, repo).await {
+                                    Ok(res) => {
+                                        store.set(st);
+                                        on_flash.call(Flash::success(res.message));
+                                    }
+                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                }
+                            });
+                        },
+                        if !repo_names.is_empty() {
+                            select {
+                                value: "{target_repo}",
+                                onchange: move |e| target_repo.set(e.value()),
+                                option { value: "", selected: target_repo().is_empty(), "select repo…" }
+                                for r in &repo_names {
+                                    option { value: "{r}", selected: target_repo() == *r, "{r}" }
+                                }
+                            }
+                        } else {
+                            input {
+                                placeholder: "owner/name",
+                                value: "{target_repo}",
+                                oninput: move |e| target_repo.set(e.value()),
+                            }
+                        }
+                        button { r#type: "submit", class: "ghost small", "Transfer" }
+                    }
+                    ConfirmButton {
+                        label: "Release".to_owned(),
+                        class: "danger small".to_owned(),
+                        on_confirm: move |_| {
+                            let client = c_del.clone();
+                            let key = key_del.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                match st.delete_pin(&client, &key).await {
+                                    Ok(res) => {
+                                        store.set(st);
+                                        on_flash.call(Flash::success(res.message));
+                                    }
+                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn SettingsPage(
     mut store: Signal<CastStore>,
     transport: BrowserTransport,
     is_admin: bool,
+    #[props(default = false)] auto_open_add_secret: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut bank_token = use_signal(String::new);
@@ -23,6 +129,7 @@ pub fn SettingsPage(
 
     let mut sec_name = use_signal(String::new);
     let mut sec_val = use_signal(String::new);
+    let mut sec_refs = use_signal(|| "main, v*".to_owned());
     let mut sec_repo = use_signal(String::new);
     let mut filter_scope = use_signal(|| "global".to_owned());
 
@@ -128,9 +235,11 @@ pub fn SettingsPage(
                 Some(r)
             }
         };
+        let refs = parse_secret_refs(&sec_refs());
         let req = PutSecretReq {
             name: sec_name().trim().to_owned(),
             value: sec_val(),
+            refs,
             repo: repo_opt.clone(),
         };
         spawn(async move {
@@ -158,6 +267,11 @@ pub fn SettingsPage(
         .is_some_and(|s| s.saved);
     let c_clear_bank = transport.clone();
     let c_clear_pin = transport.clone();
+    let c_refresh_metrics = transport.clone();
+    let c_refresh_pins = transport.clone();
+
+    let metrics_opt = current.metrics.data().cloned();
+    let pins_opt = current.pins.data().cloned();
 
     rsx! {
         PageBand {
@@ -178,6 +292,71 @@ pub fn SettingsPage(
                     dd { Badge { label: health_status, tone: running_tone } }
                     dt { "version" }
                     dd { "{health_version}" }
+                }
+            }
+            div { class: "tile",
+                h3 {
+                    "Live metrics"
+                    button {
+                        r#type: "button",
+                        class: "ghost small",
+                        style: "margin-left: auto;",
+                        onclick: move |_| {
+                            let client = c_refresh_metrics.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                st.load_metrics(&client).await;
+                                store.set(st);
+                            });
+                        },
+                        "Refresh"
+                    }
+                }
+                if let Some(m) = metrics_opt {
+                    if m.available {
+                        dl {
+                            dt { "runs total" }
+                            dd {
+                                strong { "{format_count(m.runs_total)}" }
+                                if !m.runs_by_status.is_empty() {
+                                    div { class: "chips", style: "margin-top: 4px;",
+                                        for (st_name, cnt) in &m.runs_by_status {
+                                            span { class: "chip", "{st_name}: {cnt}" }
+                                        }
+                                    }
+                                }
+                            }
+                            dt { "jobs total" }
+                            dd {
+                                strong { "{format_count(m.jobs_total)}" }
+                                if !m.jobs_by_status.is_empty() {
+                                    div { class: "chips", style: "margin-top: 4px;",
+                                        for (st_name, cnt) in &m.jobs_by_status {
+                                            span { class: "chip", "{st_name}: {cnt}" }
+                                        }
+                                    }
+                                }
+                            }
+                            dt { "publish queue" }
+                            dd {
+                                Badge {
+                                    label: format!("{} pending", m.publish_queue_pending),
+                                    tone: if m.publish_queue_pending > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                                }
+                            }
+                            dt { "S3 storage" }
+                            dd {
+                                Badge {
+                                    label: if m.s3_storage_configured { "configured" } else { "not configured" },
+                                    tone: if m.s3_storage_configured { StatusTone::Ok } else { StatusTone::None },
+                                }
+                            }
+                        }
+                    } else {
+                        span { class: "mute", "Prometheus /metrics unreachable or empty." }
+                    }
+                } else {
+                    span { class: "mute", "Loading server metrics…" }
                 }
             }
             div { class: "tile",
@@ -338,7 +517,7 @@ pub fn SettingsPage(
                         }
                     }
                 }
-                details { class: "reveal",
+                details { class: "reveal", open: auto_open_add_secret,
                     summary {
                         Icon { name: "plus".to_owned(), size: 15 }
                         "Add job secret"
@@ -348,7 +527,7 @@ pub fn SettingsPage(
                             label { "name" }
                             input {
                                 required: true,
-                                placeholder: "SIGNING_KEY",
+                                placeholder: "SIGNING_KEY (uppercase A-Z, 0-9, _)",
                                 value: "{sec_name}",
                                 oninput: move |e| sec_name.set(e.value()),
                             }
@@ -360,6 +539,13 @@ pub fn SettingsPage(
                                 for r in &repo_names {
                                     option { value: "{r}", selected: sec_repo() == *r, "{r}" }
                                 }
+                            }
+                            label { "allowed refs" }
+                            input {
+                                required: true,
+                                placeholder: "main, v* (or * for all refs)",
+                                value: "{sec_refs}",
+                                oninput: move |e| sec_refs.set(e.value()),
                             }
                             label { "value" }
                             input {
@@ -382,7 +568,8 @@ pub fn SettingsPage(
                                 tr {
                                     th { "name" }
                                     th { "scope" }
-                                    th { "updated" }
+                                    th { "refs" }
+                                    th { "created" }
                                     th { class: "num", "" }
                                 }
                             }
@@ -392,11 +579,28 @@ pub fn SettingsPage(
                                         let sname = s.name.clone();
                                         let sscope = s.scope.clone();
                                         let c = transport.clone();
+                                        let created_disp = s
+                                            .created_at
+                                            .as_deref()
+                                            .or(s.updated_at.as_deref())
+                                            .map(fmt_when)
+                                            .unwrap_or_else(|| "—".to_owned());
                                         rsx! {
                                             tr {
                                                 td { code { "{s.name}" } }
                                                 td { "{s.scope}" }
-                                                td { class: "mute", "{s.updated_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
+                                                td {
+                                                    if s.refs.is_empty() {
+                                                        span { class: "mute", "—" }
+                                                    } else {
+                                                        div { class: "chips",
+                                                            for r in &s.refs {
+                                                                span { class: "chip", "{r}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                td { class: "mute", "{created_disp}" }
                                                 td { class: "num",
                                                     ConfirmButton {
                                                         label: "Delete".to_owned(),
@@ -428,6 +632,61 @@ pub fn SettingsPage(
                             }
                         }
                     }
+                }
+            }
+        }
+        section { class: "set",
+            h3 {
+                "Pin claims"
+                if let Some(ref list) = pins_opt {
+                    span { class: "note", "{list.len()} claimed" }
+                }
+                button {
+                    r#type: "button",
+                    class: "ghost small",
+                    style: "float: right;",
+                    onclick: move |_| {
+                        let client = c_refresh_pins.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            st.load_pins(&client).await;
+                            store.set(st);
+                        });
+                    },
+                    "Refresh"
+                }
+            }
+            div {
+                if let Some(list) = pins_opt {
+                    if list.is_empty() {
+                        div { class: "empty", "No cast-claimed pins." }
+                    } else {
+                        table {
+                            thead {
+                                tr {
+                                    th { "pin key" }
+                                    th { "owner repo" }
+                                    th { "cache / store path" }
+                                    th { "updated" }
+                                    th { class: "num", "" }
+                                }
+                            }
+                            tbody {
+                                for pin in list {
+                                    PinClaimRow {
+                                        key: "{pin.key}",
+                                        store,
+                                        pin,
+                                        repo_names: repo_names.clone(),
+                                        transport: transport.clone(),
+                                        on_flash,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "empty", "Loading pin claims…" }
                 }
             }
         }

@@ -23,7 +23,7 @@ pub fn manifest() -> PluginManifest {
             view: ExternalViewKind::Dashboard,
         })
         .collect();
-    let commands = tabs
+    let mut commands: Vec<PluginCommand> = tabs
         .iter()
         .map(|(id, label)| PluginCommand {
             id: format!("tab:{id}"),
@@ -33,6 +33,43 @@ pub fn manifest() -> PluginManifest {
             target: format!("tab:{id}"),
         })
         .collect();
+    commands.extend([
+        PluginCommand {
+            id: "tab:keys".to_owned(),
+            label: "Access Keys".to_owned(),
+            description: "Manage S3 access keys and STS credentials".to_owned(),
+            icon: "key".to_owned(),
+            target: "tab:keys".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:ssh".to_owned(),
+            label: "SSH Keys".to_owned(),
+            description: "Manage SSH keys for CLI login".to_owned(),
+            icon: "key".to_owned(),
+            target: "tab:ssh".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:new-bucket".to_owned(),
+            label: "New bucket".to_owned(),
+            description: "Create an S3 bucket".to_owned(),
+            icon: "plus".to_owned(),
+            target: "tab:new-bucket".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:new-key".to_owned(),
+            label: "New access key".to_owned(),
+            description: "Create a scoped or full-access S3 key".to_owned(),
+            icon: "key".to_owned(),
+            target: "tab:new-key".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:mint-sts".to_owned(),
+            label: "Mint STS credentials".to_owned(),
+            description: "Issue short-lived ephemeral S3 session credentials".to_owned(),
+            icon: "key".to_owned(),
+            target: "tab:mint-sts".to_owned(),
+        },
+    ]);
 
     PluginManifest::compiled("silo", "silo", "S3 object storage", "box")
         .with_url("https://silo.bresilla.com/")

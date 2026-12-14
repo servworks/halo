@@ -1,4 +1,4 @@
-//! DTOs and actions for the `bank` (Nix binary cache, pins, artifacts, LFS & OCI) app.
+//! DTOs and actions for the `bank` (Nix binary cache, pins, tokens, artifacts, LFS & OCI) app.
 
 use halo_protocol::ReadyzInfo;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,40 @@ pub struct CacheSummary {
     pub newest_push: Option<String>,
     #[serde(default)]
     pub pruned: bool,
+    #[serde(default)]
+    pub oci_count: u64,
+    #[serde(default)]
+    pub artifact_count: u64,
+    #[serde(default)]
+    pub release_count: u64,
+    #[serde(default)]
+    pub lfs_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CacheRetentionConfig {
+    Global,
+    Period(u32),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheConfigInfo {
+    #[serde(default)]
+    pub substituter_endpoint: Option<String>,
+    #[serde(default)]
+    pub api_endpoint: Option<String>,
+    #[serde(default)]
+    pub public_key: String,
+    #[serde(default)]
+    pub is_public: bool,
+    #[serde(default)]
+    pub store_dir: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub upstream_cache_key_names: Vec<String>,
+    #[serde(default)]
+    pub retention_period: Option<CacheRetentionConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +86,64 @@ pub struct StorePathItem {
     pub held_by_pins: Vec<String>,
     #[serde(default)]
     pub system: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorePathDetail {
+    pub cache: String,
+    pub store_path: String,
+    pub hash: String,
+    pub name: String,
+    #[serde(default)]
+    pub nar_hash: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub deriver: Option<String>,
+    #[serde(default)]
+    pub sigs: Vec<String>,
+    #[serde(default)]
+    pub ca: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub last_accessed_at: Option<String>,
+    #[serde(default)]
+    pub nar_size: u64,
+    #[serde(default)]
+    pub compressed_size: u64,
+    #[serde(default)]
+    pub compression: String,
+    #[serde(default)]
+    pub num_chunks: u64,
+    #[serde(default)]
+    pub references: Vec<String>,
+    #[serde(default)]
+    pub referrers: Vec<String>,
+    #[serde(default)]
+    pub held_by_pins: Vec<String>,
+    #[serde(default)]
+    pub raw_narinfo: Option<String>,
+    #[serde(default)]
+    pub is_public: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalPathHit {
+    pub cache: String,
+    pub store_path: String,
+    pub hash: String,
+    pub name: String,
+    #[serde(default)]
+    pub nar_size_bytes: u64,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub is_public: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +206,61 @@ pub struct CacheStorageOverview {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopPathEntry {
+    pub cache: String,
+    pub store_path: String,
+    pub name: String,
+    pub hash: String,
+    pub nar_size_bytes: u64,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageAnalytics {
+    pub uncompressed_nar_bytes: u64,
+    pub compressed_chunk_bytes: u64,
+    pub blob_bytes: u64,
+    pub artifact_bytes: u64,
+    pub oci_bytes: u64,
+    pub lfs_bytes: u64,
+    #[serde(default)]
+    pub top_paths: Vec<TopPathEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankMetricsSnapshot {
+    pub uptime_secs: u64,
+    pub http_2xx: u64,
+    pub http_3xx: u64,
+    pub http_4xx: u64,
+    pub http_5xx: u64,
+    pub caches_total: u64,
+    pub blobs_total: u64,
+    pub artifacts_total: u64,
+    pub revoked_tokens_total: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneSamplePath {
+    pub cache: String,
+    pub store_path: String,
+    pub nar_size_bytes: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrunePreviewResult {
+    pub cache: Option<String>,
+    pub count: usize,
+    pub reclaimable_bytes: u64,
+    #[serde(default)]
+    pub sample_paths: Vec<PruneSamplePath>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinTokenStatus {
     pub configured: bool,
     #[serde(default)]
@@ -138,20 +285,157 @@ pub struct PathListResult {
 pub struct ArtifactEntry {
     pub cache: String,
     pub path: String,
+    #[serde(default)]
+    pub kind: String,
     pub size_bytes: u64,
     #[serde(default)]
     pub sha256: String,
     #[serde(default)]
+    pub blake3: String,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub git_ref: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub metadata: serde_json::Value,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub immutable: bool,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OciRepoSummary {
+    #[serde(default)]
+    pub cache: String,
     pub name: String,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub manifest_count: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub latest_created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciManifestEntry {
+    pub digest: String,
+    pub media_type: String,
+    pub size_bytes: u64,
+    pub layer_count: u64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub subject_digest: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciRepoDetail {
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub manifests: Vec<OciManifestEntry>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciCacheListing {
+    pub repos: Vec<OciRepoDetail>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciReferrerItem {
+    pub digest: String,
+    pub media_type: String,
+    #[serde(default)]
+    pub artifact_type: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciManifestInspect {
+    pub repo: String,
+    pub reference: String,
+    pub digest: String,
+    pub media_type: String,
+    pub manifest_json: serde_json::Value,
+    #[serde(default)]
+    pub referrers: Vec<OciReferrerItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAsset {
+    pub tag: String,
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub blake3: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub immutable: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseChannelRef {
+    pub channel: String,
+    pub target: String,
+    #[serde(default)]
+    pub updated_by: Option<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRepoView {
+    pub repo: String,
+    #[serde(default)]
+    pub refs: Vec<ReleaseChannelRef>,
+    #[serde(default)]
+    pub releases: BTreeMap<String, Vec<ReleaseAsset>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutReleaseRefReq {
+    pub repo: String,
+    pub channel: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +443,45 @@ pub struct LfsOverview {
     pub enabled: bool,
     pub object_count: u64,
     pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsObjectEntry {
+    pub repo: String,
+    pub oid: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsCacheListing {
+    pub repos: Vec<String>,
+    pub objects: Vec<LfsObjectEntry>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankSshKeyItem {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateBankSshKeyReq {
+    pub name: String,
+    pub public_key: String,
+    #[serde(default)]
+    pub admin: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +493,10 @@ pub struct BankOverview {
     pub oci_repos: Vec<OciRepoSummary>,
     pub lfs: LfsOverview,
     pub readyz: ReadyzInfo,
+    #[serde(default)]
+    pub analytics: StorageAnalytics,
+    #[serde(default)]
+    pub metrics: Option<BankMetricsSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,15 +506,36 @@ pub struct CreateCacheReq {
     pub is_public: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCacheReq {
-    pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_public: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_cache_key_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_period: Option<CacheRetentionConfig>,
+    #[serde(default)]
+    pub rotate_keypair: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PruneReq {
     #[serde(default)]
     pub cache: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDeletePathsReq {
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDeletePinsReq {
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,4 +551,15 @@ pub struct CreateBankTokenReq {
     pub sub: String,
     pub access: String,
     pub validity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeJtiReq {
+    pub jti: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }

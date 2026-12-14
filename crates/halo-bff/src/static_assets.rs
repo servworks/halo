@@ -152,16 +152,20 @@ pub async fn serve_css(State(state): State<Arc<AppState>>, req_headers: HeaderMa
 }
 
 const INIT_JS: &str = r#"(function(){
-  var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom";
+  var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom", TCOOKIE="bresilla_theme", TKEY="site-theme";
   var host=location.hostname||"";
   var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
   document.documentElement.classList.add("site-navigation-ready");
   function valid(v){if(!v)return null;var n=Number(v);return Number.isInteger(n)&&n>=0&&n<360?String(n):null;}
   function validZoom(v){if(!v)return null;var n=Number(v);return Number.isFinite(n)&&n>=0.7&&n<=2.0?Math.round(n*100)/100:null;}
+  function validTheme(v){return v==="light"||v==="dark"||v==="system"?v:null;}
   function readCookie(name){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===name)return decodeURIComponent(p[i].slice(idx+1));}}catch(_){}return null;}
   function writeCookie(name,val,maxAge){try{var a=name+"="+encodeURIComponent(val)+"; Path=/; SameSite=Lax";if(maxAge)a+="; Max-Age="+maxAge;if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
   function readStorage(k){try{return localStorage.getItem(k);}catch(_){return null;}}
   function writeStorage(k,v){try{localStorage.setItem(k,v);}catch(_){}}
+  var theme=shared?(validTheme(readCookie(TCOOKIE))||validTheme(readStorage(TKEY))):(validTheme(readStorage(TKEY))||validTheme(readCookie(TCOOKIE)));
+  if(theme==="light"||theme==="dark")document.documentElement.setAttribute("data-theme",theme);
+  else document.documentElement.removeAttribute("data-theme");
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
   var reload=nav&&nav.type==="reload";
   var hue=reload?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));

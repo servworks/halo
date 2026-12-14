@@ -6,11 +6,17 @@ mod keys;
 mod object_detail;
 mod objects;
 mod settings;
+mod snippets;
+mod uploads;
 
 use crate::state::{BucketTab, SiloStore};
 use dioxus::prelude::*;
+use halo_core::{
+    PaletteItem, PaletteKind,
+    format::{format_bytes, format_count},
+};
 use halo_plugin::{
-    kit::{Icon, PageBand, SshKeysPanel},
+    kit::{Icon, PageBand, ShortcutHint, SshKeysPanel, set_palette_items, set_plugin_shortcuts},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, SessionInfo};
@@ -36,6 +42,26 @@ impl HaloWebPlugin for SiloWebPlugin {
 
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         crate::nav_tabs_for_session(session)
+    }
+
+    fn create_tabs(&self) -> Vec<(String, String, String)> {
+        vec![
+            (
+                "new-bucket".to_owned(),
+                "New bucket".to_owned(),
+                "box".to_owned(),
+            ),
+            (
+                "new-key".to_owned(),
+                "New access key".to_owned(),
+                "key".to_owned(),
+            ),
+            (
+                "mint-sts".to_owned(),
+                "Mint STS creds".to_owned(),
+                "key".to_owned(),
+            ),
+        ]
     }
 
     fn account_tabs(&self, is_admin: bool) -> Vec<(String, String)> {
@@ -106,6 +132,21 @@ pub fn SiloView(
     let mut last_nav_seq = use_signal(|| nav_seq);
     let mut cluster_loaded = use_signal(|| false);
     let mut keys_loaded = use_signal(|| false);
+    let mut last_palette_sig = use_signal(String::new);
+
+    // Register plugin shortcut hints once.
+    use_effect(move || {
+        set_plugin_shortcuts(vec![
+            ShortcutHint {
+                keys: "Ctrl+K".to_owned(),
+                label: "Jump directly to any bucket or action".to_owned(),
+            },
+            ShortcutHint {
+                keys: "Drag & Drop".to_owned(),
+                label: "Queue multiple files for upload inside a bucket".to_owned(),
+            },
+        ]);
+    });
 
     // Load overview once session grants read permission.
     let t_ov = transport.clone();
@@ -124,11 +165,60 @@ pub fn SiloView(
         },
     ));
 
-    // Load cluster or access keys lazily when entering admin tabs.
+    // Publish loaded buckets into dynamic Ctrl+K command palette.
+    let palette_sig = store
+        .read()
+        .overview
+        .data()
+        .map(|ov| {
+            ov.buckets
+                .iter()
+                .map(|b| format!("{}:{}", b.name, b.size_bytes.unwrap_or(0)))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    use_effect(use_reactive((&palette_sig,), move |(sig,)| {
+        if sig != last_palette_sig() {
+            last_palette_sig.set(sig);
+            let items: Vec<PaletteItem> = store
+                .read()
+                .overview
+                .data()
+                .map(|ov| {
+                    ov.buckets
+                        .iter()
+                        .map(|b| {
+                            let objs = b
+                                .objects
+                                .map(format_count)
+                                .unwrap_or_else(|| "—".to_owned());
+                            let sz = b
+                                .size_bytes
+                                .map(format_bytes)
+                                .unwrap_or_else(|| "—".to_owned());
+                            PaletteItem {
+                                id: format!("bucket:{}", b.name),
+                                label: b.name.clone(),
+                                description: format!("Bucket · {objs} objects · {sz}"),
+                                icon: "box".to_owned(),
+                                kind: PaletteKind::Entity,
+                                target: format!("tab:bucket:{}", b.name),
+                                is_current: false,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            set_palette_items(items);
+        }
+    }));
+
+    // Load cluster, access keys, or palette-selected bucket when entering tabs.
     let t_tab = transport.clone();
     use_effect(use_reactive(
-        (&active_tab, &is_admin),
-        move |(tab, admin)| {
+        (&active_tab, &is_admin, &can_read),
+        move |(tab, admin, read)| {
             if tab == "cluster" && admin && !cluster_loaded() {
                 cluster_loaded.set(true);
                 let c = t_tab.clone();
@@ -137,7 +227,10 @@ pub fn SiloView(
                     st.load_cluster(&c).await;
                     store.set(st);
                 });
-            } else if tab == "keys" && admin && !keys_loaded() {
+            } else if (tab == "keys" || tab == "new-key" || tab == "mint-sts")
+                && admin
+                && !keys_loaded()
+            {
                 keys_loaded.set(true);
                 let c = t_tab.clone();
                 spawn(async move {
@@ -145,16 +238,29 @@ pub fn SiloView(
                     st.load_keys(&c).await;
                     store.set(st);
                 });
+            } else if let Some(bname) = tab.strip_prefix("bucket:")
+                && read
+                && !bname.is_empty()
+                && store.read().active_bucket.as_deref() != Some(bname)
+            {
+                let c = t_tab.clone();
+                let bn = bname.to_owned();
+                spawn(async move {
+                    let mut st = store.read().clone();
+                    st.open_bucket_with_options(&c, bn, String::new(), false, false, None, false)
+                        .await;
+                    store.set(st);
+                });
             }
         },
     ));
 
-    // Clicking the Buckets top-nav resets nested bucket/object drill-down.
+    // Clicking top-nav or palette entries updates drill-down and refreshes state.
     let t_nav = transport.clone();
     use_effect(use_reactive((&nav_seq, &active_tab), move |(seq, tab)| {
         if seq != last_nav_seq() {
             last_nav_seq.set(seq);
-            if tab == "buckets" {
+            if tab == "buckets" || tab == "new-bucket" {
                 let mut w = store.write();
                 w.active_bucket = None;
                 w.active_object = None;
@@ -169,6 +275,18 @@ pub fn SiloView(
                         store.set(st);
                     });
                 }
+            } else if let Some(bname) = tab.strip_prefix("bucket:")
+                && can_read
+                && !bname.is_empty()
+            {
+                let c = t_nav.clone();
+                let bn = bname.to_owned();
+                spawn(async move {
+                    let mut st = store.read().clone();
+                    st.open_bucket_with_options(&c, bn, String::new(), false, false, None, false)
+                        .await;
+                    store.set(st);
+                });
             } else if tab == "cluster" && is_admin {
                 let c = t_nav.clone();
                 spawn(async move {
@@ -176,7 +294,7 @@ pub fn SiloView(
                     st.load_cluster(&c).await;
                     store.set(st);
                 });
-            } else if tab == "keys" && is_admin {
+            } else if (tab == "keys" || tab == "new-key" || tab == "mint-sts") && is_admin {
                 let c = t_nav.clone();
                 spawn(async move {
                     let mut st = store.read().clone();
@@ -207,17 +325,23 @@ pub fn SiloView(
         };
     }
 
-    if active_tab == "keys" {
+    if active_tab == "keys" || active_tab == "new-key" || active_tab == "mint-sts" {
         if !is_admin {
             return rsx! {
                 PageBand { title: "Forbidden".to_owned(), icon: "lock".to_owned() }
                 div { class: "card empty", "only storage admins on gate.bresilla.com may do that" }
             };
         }
+        let drawer = if active_tab == "new-key" || active_tab == "mint-sts" {
+            Some(active_tab.clone())
+        } else {
+            None
+        };
         return rsx! {
             keys::KeysView {
                 transport: transport.clone(),
                 store,
+                initial_drawer: drawer,
                 on_flash,
             }
         };
@@ -239,7 +363,9 @@ pub fn SiloView(
         };
     }
 
-    if let Some(active_bucket) = current.active_bucket.clone() {
+    if active_tab != "new-bucket"
+        && let Some(active_bucket) = current.active_bucket.clone()
+    {
         if let Some(active_key) = current.active_object.clone() {
             return rsx! {
                 object_detail::ObjectDetailView {
@@ -247,6 +373,18 @@ pub fn SiloView(
                     store,
                     bucket: active_bucket,
                     object_key: active_key,
+                    is_admin,
+                    can_write,
+                    on_flash,
+                }
+            };
+        }
+        if current.active_bucket_tab == BucketTab::Uploads {
+            return rsx! {
+                uploads::BucketUploadsView {
+                    transport: transport.clone(),
+                    store,
+                    bucket: active_bucket,
                     is_admin,
                     can_write,
                     on_flash,
@@ -286,6 +424,7 @@ pub fn SiloView(
             transport: transport.clone(),
             store,
             is_admin,
+            auto_open_create: active_tab == "new-bucket",
             on_flash,
         }
     }

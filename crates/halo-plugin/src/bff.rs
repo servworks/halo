@@ -468,7 +468,21 @@ pub async fn proxy_list_ssh_keys(
     base_url: &str,
     extra_headers: &[(&str, &str)],
 ) -> BffResult<Vec<SshKeyItem>> {
-    let url = format!("{}/api/v1/auth/ssh-keys", base_url.trim_end_matches('/'));
+    proxy_list_ssh_keys_with_query(http, token, base_url, None, extra_headers).await
+}
+
+pub async fn proxy_list_ssh_keys_with_query(
+    http: &reqwest::Client,
+    token: &TokenFileLoader,
+    base_url: &str,
+    query: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> BffResult<Vec<SshKeyItem>> {
+    let base = format!("{}/api/v1/auth/ssh-keys", base_url.trim_end_matches('/'));
+    let url = match query {
+        Some(q) if !q.is_empty() => format!("{base}?{q}"),
+        _ => base,
+    };
     let val: serde_json::Value =
         send_json(http, token, reqwest::Method::GET, &url, None, extra_headers).await?;
     let arr = val
@@ -533,18 +547,38 @@ pub async fn proxy_add_ssh_key(
     req: &CreateSshKeyReq,
     extra_headers: &[(&str, &str)],
 ) -> BffResult<SshKeyItem> {
-    let url = format!("{}/api/v1/auth/ssh-keys", base_url.trim_end_matches('/'));
     let body = serde_json::json!({
-        "title": req.title,
         "name": req.title,
         "public_key": req.public_key,
     });
+    proxy_add_ssh_key_body(
+        http,
+        token,
+        base_url,
+        &req.title,
+        &req.public_key,
+        &body,
+        extra_headers,
+    )
+    .await
+}
+
+pub async fn proxy_add_ssh_key_body(
+    http: &reqwest::Client,
+    token: &TokenFileLoader,
+    base_url: &str,
+    title: &str,
+    public_key: &str,
+    body: &serde_json::Value,
+    extra_headers: &[(&str, &str)],
+) -> BffResult<SshKeyItem> {
+    let url = format!("{}/api/v1/auth/ssh-keys", base_url.trim_end_matches('/'));
     let val: serde_json::Value = send_json(
         http,
         token,
         reqwest::Method::POST,
         &url,
-        Some(&body),
+        Some(body),
         extra_headers,
     )
     .await?;
@@ -557,7 +591,7 @@ pub async fn proxy_add_ssh_key(
                     .or_else(|| v.as_i64().map(|n| n.to_string()))
             })
             .unwrap_or_else(|| "new".to_owned()),
-        title: req.title.clone(),
+        title: title.to_owned(),
         fingerprint: val
             .get("fingerprint")
             .and_then(|v| v.as_str())
@@ -568,7 +602,7 @@ pub async fn proxy_add_ssh_key(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_owned(),
-        public_key: Some(req.public_key.clone()),
+        public_key: Some(public_key.to_owned()),
         created_at: val
             .get("created_at")
             .and_then(|v| v.as_str())

@@ -7,12 +7,18 @@ mod repos;
 mod rules;
 mod settings;
 
-use crate::protocol::{LogStreamEvent, RepoSummary, RunSummary};
+use crate::protocol::{FeedEvent, LogStreamEvent, RepoSummary, RunSummary, is_active_status};
 use crate::state::CastStore;
 use dioxus::prelude::*;
-use halo_core::format::{format_ago_iso, parse_iso_to_epoch};
+use halo_core::{
+    PaletteItem, PaletteKind,
+    format::{format_ago_iso, parse_iso_to_epoch},
+};
 use halo_plugin::{
-    kit::{BandTab, PageBand, SshKeysPanel, page_now_secs},
+    kit::{
+        BandTab, PageBand, ShortcutHint, SshKeysPanel, page_now_secs, set_palette_items,
+        set_plugin_shortcuts,
+    },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
 use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone, routes::encode_segment};
@@ -45,15 +51,33 @@ impl HaloWebPlugin for CastWebPlugin {
         crate::nav_tabs_for_session(session)
     }
 
+    fn create_tabs(&self) -> Vec<(String, String, String)> {
+        vec![
+            (
+                "new-repo".to_owned(),
+                "Add repository".to_owned(),
+                "repo".to_owned(),
+            ),
+            (
+                "new-builder".to_owned(),
+                "Add builder".to_owned(),
+                "cpu".to_owned(),
+            ),
+            (
+                "new-secret".to_owned(),
+                "Add secret".to_owned(),
+                "key".to_owned(),
+            ),
+        ]
+    }
+
     fn account_tabs(&self, is_admin: bool) -> Vec<(String, String)> {
+        let mut tabs = Vec::new();
         if is_admin {
-            vec![
-                ("settings".to_owned(), "Settings".to_owned()),
-                ("ssh".to_owned(), "SSH Keys".to_owned()),
-            ]
-        } else {
-            Vec::new()
+            tabs.push(("settings".to_owned(), "Settings".to_owned()));
         }
+        tabs.push(("ssh".to_owned(), "SSH Keys".to_owned()));
+        tabs
     }
 
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
@@ -111,10 +135,14 @@ pub enum RepoRoute {
 
 pub fn status_tone(status: &str) -> StatusTone {
     match status {
-        "succeeded" | "cached" | "ready" | "ok" | "published" | "active" => StatusTone::Ok,
+        "succeeded" | "cached" | "reused" | "ready" | "ok" | "published" | "active" => {
+            StatusTone::Ok
+        }
         "failed" | "error" => StatusTone::Fail,
-        "cancelled" | "skipped" => StatusTone::None,
-        "queued" | "evaluating" | "building" | "running" | "publishing" => StatusTone::Warn,
+        "cancelled" | "skipped" | "unneeded" => StatusTone::None,
+        "queued" | "evaluating" | "building" | "running" | "publishing" | "interrupted" => {
+            StatusTone::Warn
+        }
         _ => StatusTone::Warn,
     }
 }
@@ -190,6 +218,17 @@ pub fn duration_sec(start: Option<&str>, end: Option<&str>) -> Option<f64> {
     Some((f - s).max(0) as f64)
 }
 
+pub fn fmt_secs_compact(sec: i64) -> String {
+    let s = sec.max(0);
+    if s >= 3600 {
+        format!("{}h {}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m {}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
 pub fn fmt_took(start: Option<&str>, end: Option<&str>, active: bool) -> String {
     let s = match start.and_then(parse_iso_to_epoch) {
         Some(v) => v,
@@ -200,12 +239,7 @@ pub fn fmt_took(start: Option<&str>, end: Option<&str>, active: bool) -> String 
         None if active => now_secs(),
         None => return String::new(),
     };
-    let sec = (f - s).max(0);
-    if sec >= 60 {
-        format!("{}m {}s", sec / 60, sec % 60)
-    } else {
-        format!("{sec}s")
-    }
+    fmt_secs_compact((f - s).max(0))
 }
 
 pub fn plural(n: usize, word: &str, many: &str) -> String {
@@ -319,47 +353,6 @@ pub fn download_text_file(filename: &str, text: &str) {
     let _ = web_sys::Url::revoke_object_url(&url);
 }
 
-#[component]
-pub fn Sparkline(values: Vec<Option<f64>>) -> Element {
-    let clean: Vec<f64> = values
-        .into_iter()
-        .flatten()
-        .filter(|v| v.is_finite())
-        .collect();
-    if clean.len() < 2 {
-        return rsx! { span { class: "mute", "—" } };
-    }
-    let width = 110.0f64;
-    let height = 22.0f64;
-    let low = clean.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = clean.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let span = if (high - low).abs() < f64::EPSILON {
-        1.0
-    } else {
-        high - low
-    };
-    let step = width / ((clean.len() - 1) as f64);
-    let points: String = clean
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let x = (i as f64) * step;
-            let y = height - 2.0 - ((*v - low) / span) * (height - 4.0);
-            format!("{x:.1},{y:.1}")
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    rsx! {
-        svg {
-            class: "spark",
-            width: "110",
-            height: "22",
-            view_box: "0 0 110 22",
-            polyline { points: "{points}" }
-        }
-    }
-}
-
 pub struct ActiveLogStream {
     source: web_sys::EventSource,
     _on_log: Closure<dyn FnMut(web_sys::MessageEvent)>,
@@ -441,6 +434,26 @@ pub fn open_log_stream(
     }
 }
 
+struct ActiveFeedStream {
+    source: web_sys::EventSource,
+    _on_feed: Closure<dyn FnMut(web_sys::MessageEvent)>,
+}
+
+impl Drop for ActiveFeedStream {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
+#[derive(Clone, Default)]
+struct FeedStreamSlot(Rc<RefCell<Option<ActiveFeedStream>>>);
+
+impl FeedStreamSlot {
+    fn close(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
 pub fn repo_runs_for<'a>(repo: &RepoSummary, all_runs: &'a [RunSummary]) -> Vec<&'a RunSummary> {
     if !repo.enabled {
         return Vec::new();
@@ -466,6 +479,48 @@ pub fn repo_tone_for(repo: &RepoSummary, all_runs: &[RunSummary]) -> StatusTone 
         .unwrap_or(StatusTone::None)
 }
 
+fn build_palette_items(repos: &[RepoSummary], runs: &[RunSummary]) -> Vec<PaletteItem> {
+    let mut items = Vec::new();
+    for r in repos.iter().take(40) {
+        let latest = repo_runs_for(r, runs).first().copied();
+        let desc = match latest {
+            Some(l) => format!("{} · {}", l.status, r.default_branch),
+            None => format!("repository · {}", r.default_branch),
+        };
+        items.push(PaletteItem {
+            id: format!("cast-repo:{}", r.full_name),
+            label: r.full_name.clone(),
+            description: desc,
+            icon: "repo".to_owned(),
+            kind: PaletteKind::Entity,
+            target: format!("tab:repo:{}", r.full_name),
+            is_current: false,
+        });
+    }
+    for run in runs
+        .iter()
+        .filter(|r| is_active_status(&r.status) || r.status == "failed")
+        .take(15)
+    {
+        let lbl = run_label(run.number, &run.id);
+        let repo_label = if run.repo.is_empty() {
+            "build".to_owned()
+        } else {
+            run.repo.clone()
+        };
+        items.push(PaletteItem {
+            id: format!("cast-build:{}", run.id),
+            label: format!("{repo_label} {lbl}"),
+            description: format!("{} · {}", run.status, run.branch),
+            icon: "builds".to_owned(),
+            kind: PaletteKind::Entity,
+            target: format!("tab:build:{}", run.id),
+            is_current: false,
+        });
+    }
+    items
+}
+
 #[component]
 pub fn CastView(
     transport: BrowserTransport,
@@ -477,28 +532,129 @@ pub fn CastView(
     let mut store = use_signal(CastStore::default);
     let log_stream = use_hook(LogStreamSlot::default);
     let log_stream_drop = log_stream.clone();
+    let feed_stream = use_hook(FeedStreamSlot::default);
+    let feed_stream_drop = feed_stream.clone();
     use_drop(move || {
         log_stream_drop.close();
+        feed_stream_drop.close();
     });
 
     let mut loaded = use_signal(|| false);
     let mut queues_loaded = use_signal(|| false);
     let mut admin_loaded = use_signal(|| false);
+    let live_enabled = use_signal(|| true);
     let mut route = use_signal(|| RepoRoute::Home);
     let mut local_tab_override = use_signal(|| Option::<String>::None);
     let mut last_nav_seq = use_signal(|| nav_seq);
+    let mut open_add_repo = use_signal(|| false);
+    let mut open_add_builder = use_signal(|| false);
+    let mut open_add_secret = use_signal(|| false);
 
+    // Handle top-level nav / palette / header "+" create transitions.
     if last_nav_seq() != nav_seq {
         last_nav_seq.set(nav_seq);
         local_tab_override.set(None);
-        route.set(RepoRoute::Home);
+        open_add_repo.set(false);
+        open_add_builder.set(false);
+        open_add_secret.set(false);
         close_log_stream(store, &log_stream);
+
+        if active_tab == "new-repo" {
+            open_add_repo.set(true);
+            route.set(RepoRoute::Home);
+        } else if active_tab == "new-builder" {
+            open_add_builder.set(true);
+            route.set(RepoRoute::Home);
+        } else if active_tab == "new-secret" {
+            open_add_secret.set(true);
+            route.set(RepoRoute::Home);
+        } else if let Some(full_repo) = active_tab.strip_prefix("repo:") {
+            if let Some((owner, name)) = full_repo.split_once('/') {
+                let forge = store
+                    .read()
+                    .overview
+                    .data()
+                    .and_then(|ov| ov.repos.iter().find(|r| r.full_name == full_repo))
+                    .map(|r| {
+                        if r.forge.is_empty() {
+                            "pull_based".to_owned()
+                        } else {
+                            r.forge.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "pull_based".to_owned());
+                route.set(RepoRoute::Repo {
+                    forge,
+                    owner: owner.to_owned(),
+                    name: name.to_owned(),
+                    tab: RepoTab::Builds,
+                });
+            }
+        } else if let Some(run_id) = active_tab.strip_prefix("build:") {
+            let rid = run_id.to_owned();
+            let (forge, owner, name) = store
+                .read()
+                .overview
+                .data()
+                .and_then(|ov| {
+                    let run = ov.runs.iter().find(|r| r.id == rid)?;
+                    let repo = ov
+                        .repos
+                        .iter()
+                        .find(|rp| rp.full_name == run.repo || rp.id == run.repo_id)?;
+                    let f = if repo.forge.is_empty() {
+                        "pull_based".to_owned()
+                    } else {
+                        repo.forge.clone()
+                    };
+                    Some((f, repo.owner.clone(), repo.name.clone()))
+                })
+                .unwrap_or_else(|| {
+                    (
+                        "pull_based".to_owned(),
+                        "cast".to_owned(),
+                        "build".to_owned(),
+                    )
+                });
+            route.set(RepoRoute::Build {
+                forge,
+                owner,
+                name,
+                run_id: rid.clone(),
+            });
+            let c = transport.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_run(&c, rid).await;
+                store.set(st);
+            });
+        } else {
+            route.set(RepoRoute::Home);
+        }
     }
 
-    let effective_tab = local_tab_override().unwrap_or_else(|| active_tab.clone());
+    let mapped_tab = match active_tab.as_str() {
+        "new-repo" => "repos".to_owned(),
+        "new-builder" => "builders".to_owned(),
+        "new-secret" => "settings".to_owned(),
+        t if t.starts_with("repo:") || t.starts_with("build:") => "repos".to_owned(),
+        other => other.to_owned(),
+    };
+    let effective_tab = local_tab_override().unwrap_or(mapped_tab);
 
+    // Register plugin shortcuts & initial overview load.
     let t_init = transport.clone();
     use_effect(move || {
+        set_plugin_shortcuts(vec![
+            ShortcutHint {
+                keys: "Ctrl+K".to_owned(),
+                label: "Jump to repository, active/failed build, or section".to_owned(),
+            },
+            ShortcutHint {
+                keys: "Log Search".to_owned(),
+                label: "Use inline search, regex toggle, and Jump to error in Build Log".to_owned(),
+            },
+        ]);
         if !loaded() {
             loaded.set(true);
             let c = t_init.clone();
@@ -506,6 +662,66 @@ pub fn CastView(
                 let mut st = store.read().clone();
                 st.load_overview(&c).await;
                 store.set(st);
+            });
+        }
+    });
+
+    // Keep Ctrl+K dynamic palette updated with repos & recent active/failed builds.
+    use_effect(move || {
+        let ov_opt = store.read().overview.data().cloned();
+        if let Some(ov) = ov_opt {
+            set_palette_items(build_palette_items(&ov.repos, &ov.runs));
+        }
+    });
+
+    // Live `/api/v1/feed` SSE auto-refresh bridge.
+    let t_feed = transport.clone();
+    let feed_slot = feed_stream.clone();
+    use_effect(move || {
+        if !live_enabled() {
+            feed_slot.close();
+            return;
+        }
+        if feed_slot.0.borrow().is_some() {
+            return;
+        }
+        if let Ok(es) = web_sys::EventSource::new("/bff/v1/cast/feed/stream") {
+            let client = t_feed.clone();
+            let on_feed = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
+                let should_refresh = ev
+                    .data()
+                    .as_string()
+                    .and_then(|s| serde_json::from_str::<FeedEvent>(&s).ok())
+                    .is_some_and(|fe| fe.kind == "update" || fe.kind == "poll");
+                if !should_refresh {
+                    return;
+                }
+                let c = client.clone();
+                let cur_route = route();
+                spawn(async move {
+                    let mut st = store.read().clone();
+                    st.refresh(&c).await;
+                    match cur_route {
+                        RepoRoute::Build { ref run_id, .. } => {
+                            st.load_run(&c, run_id.clone()).await;
+                        }
+                        RepoRoute::Repo {
+                            ref owner,
+                            ref name,
+                            ..
+                        } => {
+                            let full = format!("{owner}/{name}");
+                            st.load_repo_runs(&c, &full, None).await;
+                        }
+                        _ => {}
+                    }
+                    store.set(st);
+                });
+            }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+            let _ = es.add_event_listener_with_callback("feed", on_feed.as_ref().unchecked_ref());
+            *feed_slot.0.borrow_mut() = Some(ActiveFeedStream {
+                source: es,
+                _on_feed: on_feed,
             });
         }
     });
@@ -534,6 +750,8 @@ pub fn CastView(
                 st.load_builders(&c).await;
                 st.load_daemon_secrets(&c).await;
                 st.load_secrets(&c, None).await;
+                st.load_pins(&c).await;
+                st.load_metrics(&c).await;
                 store.set(st);
             });
         }
@@ -556,6 +774,7 @@ pub fn CastView(
                 store,
                 transport: transport.clone(),
                 is_admin,
+                auto_open_add: open_add_builder(),
                 on_flash,
             }
         };
@@ -567,6 +786,7 @@ pub fn CastView(
                 store,
                 transport: transport.clone(),
                 is_admin,
+                auto_open_add_secret: open_add_secret(),
                 on_flash,
             }
         };
@@ -580,6 +800,7 @@ pub fn CastView(
                 is_admin,
                 route,
                 local_tab_override,
+                live_enabled,
                 log_stream: log_stream.clone(),
                 on_flash,
             }
@@ -592,6 +813,8 @@ pub fn CastView(
             transport: transport.clone(),
             is_admin,
             route,
+            live_enabled,
+            auto_open_add_repo: open_add_repo(),
             log_stream: log_stream.clone(),
             on_flash,
         }

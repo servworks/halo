@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "halo-bff"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "halo-core"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "halo-protocol",
  "serde",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2096,6 +2096,7 @@ dependencies = [
  "gloo-net",
  "halo-core",
  "halo-protocol",
+ "js-sys",
  "moka",
  "reqwest 0.13.5",
  "serde",
@@ -2107,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-bank"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2125,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-cast"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2147,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-gate"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2164,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-info"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2182,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-silo"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2206,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-veco"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2229,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-warp"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2251,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "halo-protocol"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2259,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "halo-web"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "dioxus",
  "halo-core",

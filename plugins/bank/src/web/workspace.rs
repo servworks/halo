@@ -1,15 +1,22 @@
-//! Single-cache workspace with Paths, Pins, Connect, and Settings tabs.
+//! Single-cache workspace with Paths, Pins, OCI, Artifacts, Releases, LFS, Connect, and Settings tabs.
 
+use super::assets::{
+    CacheArtifactsTab, CacheLfsTab, CacheOciTab, CacheReleasesTab, PathDetailModal,
+};
 use super::{ADMINS_ONLY, PUBLIC_URL, fmt_when, state_badge, store_path_parts};
-use crate::protocol::{CacheSummary, CreateBankTokenReq, PathRetentionState, PutPinReq, SYSTEMS};
+use crate::protocol::{
+    CacheRetentionConfig, CacheSummary, CreateBankTokenReq, PathRetentionState, PutPinReq, SYSTEMS,
+    UpdateCacheReq,
+};
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, CopyButton, Icon, PageBand},
+    kit::{Badge, BandTab, ConfirmButton, ConfirmDialog, CopyButton, Icon, PageBand, SkeletonRows},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
+use std::collections::BTreeSet;
 
 #[component]
 pub(crate) fn CacheWorkspace(
@@ -17,6 +24,7 @@ pub(crate) fn CacheWorkspace(
     mut store: Signal<BankStore>,
     cache: CacheSummary,
     mut subtab: Signal<String>,
+    mut inspect_path: Signal<Option<String>>,
     is_admin: bool,
     on_close: EventHandler<()>,
     on_flash: EventHandler<Flash>,
@@ -25,6 +33,7 @@ pub(crate) fn CacheWorkspace(
     let cname_tab = cache.name.clone();
     let t_tab = transport.clone();
 
+    let opt_count = |n: u64| (n > 0).then(|| n.to_string());
     let mut tabs = vec![
         BandTab {
             id: "paths".to_owned(),
@@ -41,6 +50,38 @@ pub(crate) fn CacheWorkspace(
             count: Some(cache.pin_count.to_string()),
             tone: StatusTone::None,
             active: active == "pins",
+        },
+        BandTab {
+            id: "oci".to_owned(),
+            label: "OCI".to_owned(),
+            icon: "box".to_owned(),
+            count: opt_count(cache.oci_count),
+            tone: StatusTone::None,
+            active: active == "oci",
+        },
+        BandTab {
+            id: "artifacts".to_owned(),
+            label: "Artifacts".to_owned(),
+            icon: "file".to_owned(),
+            count: opt_count(cache.artifact_count),
+            tone: StatusTone::None,
+            active: active == "artifacts",
+        },
+        BandTab {
+            id: "releases".to_owned(),
+            label: "Releases".to_owned(),
+            icon: "tag".to_owned(),
+            count: opt_count(cache.release_count),
+            tone: StatusTone::None,
+            active: active == "releases",
+        },
+        BandTab {
+            id: "lfs".to_owned(),
+            label: "LFS".to_owned(),
+            icon: "drive".to_owned(),
+            count: opt_count(cache.lfs_count),
+            tone: StatusTone::None,
+            active: active == "lfs",
         },
         BandTab {
             id: "connect".to_owned(),
@@ -67,7 +108,10 @@ pub(crate) fn CacheWorkspace(
             title: cache.name.clone(),
             icon: if cache.is_public { "public".to_owned() } else { "private".to_owned() },
             crumbs: vec![("caches".to_owned(), "Caches".to_owned())],
-            on_crumb: move |_| on_close.call(()),
+            on_crumb: move |_| {
+                inspect_path.set(None);
+                on_close.call(());
+            },
             summary: rsx! {
                 Badge { label: if cache.is_public { "public" } else { "private" }, tone: if cache.is_public { StatusTone::Ok } else { StatusTone::None } }
                 span { "{format_bytes(cache.total_size_bytes)} · {cache.path_count} paths · {cache.pin_count} pins · last push {fmt_when(cache.newest_push.as_deref())}" }
@@ -101,12 +145,21 @@ pub(crate) fn CacheWorkspace(
                             dst.paths = st.paths;
                         });
                     }
-                } else if t == "settings" && is_admin && !store.read().tokens.is_ready() {
+                } else if t == "settings" && is_admin {
                     let client = t_tab.clone();
+                    let cn = cname_tab.clone();
+                    let need_tok = !store.read().tokens.is_ready();
                     spawn(async move {
                         let mut st = store.read().clone();
-                        st.load_tokens(&client).await;
-                        store.write().tokens = st.tokens;
+                        st.load_cache_config(&client, cn).await;
+                        if need_tok {
+                            st.load_tokens(&client).await;
+                        }
+                        let mut dst = store.write();
+                        dst.cache_config = st.cache_config;
+                        if need_tok {
+                            dst.tokens = st.tokens;
+                        }
                     });
                 }
             },
@@ -120,6 +173,36 @@ pub(crate) fn CacheWorkspace(
                 cache: cache.clone(),
                 is_admin,
                 on_flash,
+            }
+        } else if active == "oci" {
+            CacheOciTab {
+                transport: transport.clone(),
+                store,
+                cache: cache.clone(),
+                is_admin,
+                on_flash,
+            }
+        } else if active == "artifacts" {
+            CacheArtifactsTab {
+                transport: transport.clone(),
+                store,
+                cache: cache.clone(),
+                is_admin,
+                on_flash,
+            }
+        } else if active == "releases" {
+            CacheReleasesTab {
+                transport: transport.clone(),
+                store,
+                cache: cache.clone(),
+                is_admin,
+                on_flash,
+            }
+        } else if active == "lfs" {
+            CacheLfsTab {
+                transport: transport.clone(),
+                store,
+                cache: cache.clone(),
             }
         } else if active == "settings" {
             if is_admin {
@@ -138,9 +221,18 @@ pub(crate) fn CacheWorkspace(
                 transport: transport.clone(),
                 store,
                 cache: cache.clone(),
+                inspect_path,
                 is_admin,
                 on_flash,
             }
+        }
+        PathDetailModal {
+            transport: transport.clone(),
+            store,
+            cache: cache.clone(),
+            inspect_path,
+            is_admin,
+            on_flash,
         }
     }
 }
@@ -150,11 +242,16 @@ fn CachePathsTab(
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     cache: CacheSummary,
+    mut inspect_path: Signal<Option<String>>,
     is_admin: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let current = store.read().clone();
     let mut search_input = use_signal(|| current.path_query.clone());
+    let mut selected_paths = use_signal(BTreeSet::<String>::new);
+    let mut quick_pin_target = use_signal(|| Option::<(String, String)>::None);
+    let mut quick_pin_name = use_signal(String::new);
+
     let active_state = current
         .path_state_filter
         .clone()
@@ -170,6 +267,7 @@ fn CachePathsTab(
             st.active_cache.as_deref() != Some(cn.as_str()) || matches!(st.paths, LoadState::Idle)
         };
         if need {
+            selected_paths.write().clear();
             {
                 let mut st = store.write();
                 if st.active_cache.as_deref() != Some(cn.as_str()) {
@@ -197,6 +295,7 @@ fn CachePathsTab(
             let q = search_input();
             let c = client.clone();
             let name = cn.clone();
+            selected_paths.write().clear();
             spawn(async move {
                 let mut st = store.read().clone();
                 st.path_query = q;
@@ -206,8 +305,8 @@ fn CachePathsTab(
         }
     };
 
-    let t_search_enter = trigger_search.clone();
-    let t_search_click = trigger_search;
+    let mut t_search_enter = trigger_search.clone();
+    let mut t_search_click = trigger_search;
 
     rsx! {
         div { class: "toolbar",
@@ -232,7 +331,7 @@ fn CachePathsTab(
         }
         match &current.paths {
             LoadState::Idle | LoadState::Loading => rsx! {
-                div { class: "card mute", "Loading store paths…" }
+                SkeletonRows { count: 6 }
             },
             LoadState::Error(err) => rsx! {
                 div { class: "flash fail", "{err}" }
@@ -268,6 +367,22 @@ fn CachePathsTab(
                     }
                 }
 
+                let deletable_on_page: Vec<String> = list
+                    .items
+                    .iter()
+                    .filter(|p| {
+                        !matches!(
+                            p.state,
+                            Some(PathRetentionState::Pinned | PathRetentionState::Needed)
+                        )
+                    })
+                    .map(|p| p.store_path.clone())
+                    .collect();
+                let sel_set = selected_paths();
+                let all_deletable_selected = !deletable_on_page.is_empty()
+                    && deletable_on_page.iter().all(|sp| sel_set.contains(sp));
+                let sel_count = sel_set.len();
+
                 let note = if list.total_pages > 1 {
                     format!("{} found · page {} of {}", list.total, list.page, list.total_pages)
                 } else {
@@ -292,6 +407,7 @@ fn CachePathsTab(
                                                 let name = cn.clone();
                                                 let next_state = if k == "all" { None } else { Some(k.clone()) };
                                                 let q = search_input();
+                                                selected_paths.write().clear();
                                                 spawn(async move {
                                                     let mut st = store.read().clone();
                                                     st.path_state_filter = next_state;
@@ -324,6 +440,7 @@ fn CachePathsTab(
                                                 let name = cn.clone();
                                                 let next_sys = if s.is_empty() { None } else { Some(s.clone()) };
                                                 let q = search_input();
+                                                selected_paths.write().clear();
                                                 spawn(async move {
                                                     let mut st = store.read().clone();
                                                     st.path_system_filter = next_sys;
@@ -339,10 +456,48 @@ fn CachePathsTab(
                             }
                         }
                     }
+                    if is_admin && sel_count > 0 {
+                        {
+                            let c_bulk = transport.clone();
+                            let cn_bulk = cache.name.clone();
+                            rsx! {
+                                div { class: "bulk-bar",
+                                    span { b { "{sel_count}" } " path(s) selected" }
+                                    div { class: "row-actions",
+                                        button {
+                                            r#type: "button",
+                                            class: "ghost small",
+                                            onclick: move |_| selected_paths.write().clear(),
+                                            "Clear"
+                                        }
+                                        ConfirmButton {
+                                            label: format!("Delete {sel_count} selected"),
+                                            on_confirm: move |_| {
+                                                let client = c_bulk.clone();
+                                                let cname = cn_bulk.clone();
+                                                let chosen: Vec<String> = selected_paths().into_iter().collect();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.bulk_delete_paths(&client, cname, chosen).await {
+                                                        Ok(res) => {
+                                                            selected_paths.write().clear();
+                                                            on_flash.call(Flash::success(res.message));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     section { class: "set",
                         h3 {
                             "Store paths"
-                            span { class: "note", "{note}" }
+                            span { class: "note", "{note} · click a path to inspect closure & .narinfo" }
                         }
                         div {
                             if list.items.is_empty() {
@@ -351,6 +506,28 @@ fn CachePathsTab(
                                 table {
                                     thead {
                                         tr {
+                                            if is_admin {
+                                                th { class: "checkbox-cell",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        title: "Select all deletable paths on page",
+                                                        checked: all_deletable_selected,
+                                                        disabled: deletable_on_page.is_empty(),
+                                                        onchange: move |e| {
+                                                            let mut set = selected_paths.write();
+                                                            if e.checked() {
+                                                                for sp in &deletable_on_page {
+                                                                    set.insert(sp.clone());
+                                                                }
+                                                            } else {
+                                                                for sp in &deletable_on_page {
+                                                                    set.remove(sp);
+                                                                }
+                                                            }
+                                                        },
+                                                    }
+                                                }
+                                            }
                                             th { "Store path" }
                                             th { "Retention" }
                                             th { "System" }
@@ -368,14 +545,50 @@ fn CachePathsTab(
                                                     p.state,
                                                     Some(PathRetentionState::Pinned | PathRetentionState::Needed)
                                                 );
-                                                let sp = p.store_path.clone();
+                                                let is_checked = sel_set.contains(&p.store_path);
+                                                let sp_chk = p.store_path.clone();
+                                                let sp_open = p.store_path.clone();
+                                                let sp_pin = p.store_path.clone();
+                                                let default_pin = if !p.system.is_empty() {
+                                                    format!("{}-{}", p.name, p.system)
+                                                } else {
+                                                    p.name.clone()
+                                                };
+                                                let sp_del = p.store_path.clone();
                                                 let cn = cache.name.clone();
+                                                let cn_pin = cache.name.clone();
                                                 let c = transport.clone();
                                                 rsx! {
                                                     tr {
+                                                        if is_admin {
+                                                            td { class: "checkbox-cell",
+                                                                if !locked {
+                                                                    input {
+                                                                        r#type: "checkbox",
+                                                                        checked: is_checked,
+                                                                        onchange: move |e| {
+                                                                            let mut set = selected_paths.write();
+                                                                            if e.checked() {
+                                                                                set.insert(sp_chk.clone());
+                                                                            } else {
+                                                                                set.remove(&sp_chk);
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         td {
                                                             div { class: "path-cell", title: "{p.store_path}",
-                                                                span { class: "pname", "{p.name}" }
+                                                                a {
+                                                                    href: "#",
+                                                                    class: "pname path-link",
+                                                                    onclick: move |e| {
+                                                                        e.prevent_default();
+                                                                        inspect_path.set(Some(sp_open.clone()));
+                                                                    },
+                                                                    "{p.name}"
+                                                                }
                                                                 small { "{short_hash}" }
                                                                 if !p.held_by_pins.is_empty() {
                                                                     div { class: "holders",
@@ -398,23 +611,35 @@ fn CachePathsTab(
                                                         td { class: "mute", "{fmt_when(Some(&p.created_at))}" }
                                                         if is_admin {
                                                             td { class: "num",
-                                                                if locked {
-                                                                    span { class: "mute", title: "Protected by a pin", "locked" }
-                                                                } else {
-                                                                    ConfirmButton {
-                                                                        label: "Delete".to_owned(),
-                                                                        on_confirm: move |_| {
-                                                                            let client = c.clone();
-                                                                            let cname = cn.clone();
-                                                                            let path = sp.clone();
-                                                                            spawn(async move {
-                                                                                let mut st = store.read().clone();
-                                                                                match st.delete_path(&client, cname, path).await {
-                                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                                }
-                                                                                store.set(st);
-                                                                            });
+                                                                div { class: "row-actions",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "iconbtn",
+                                                                        title: "Quick pin this path",
+                                                                        onclick: move |_| {
+                                                                            quick_pin_name.set(default_pin.clone());
+                                                                            quick_pin_target.set(Some((sp_pin.clone(), cn_pin.clone())));
+                                                                        },
+                                                                        Icon { name: "pin".to_owned(), size: 14 }
+                                                                    }
+                                                                    if locked {
+                                                                        span { class: "mute", title: "Protected by a pin", "locked" }
+                                                                    } else {
+                                                                        ConfirmButton {
+                                                                            label: "Delete".to_owned(),
+                                                                            on_confirm: move |_| {
+                                                                                let client = c.clone();
+                                                                                let cname = cn.clone();
+                                                                                let path = sp_del.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.delete_path(&client, cname, path).await {
+                                                                                        Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                    store.set(st);
+                                                                                });
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -444,6 +669,7 @@ fn CachePathsTab(
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();
+                                                selected_paths.write().clear();
                                                 let client = c_prev.clone();
                                                 let name = cn_prev.clone();
                                                 spawn(async move {
@@ -463,6 +689,7 @@ fn CachePathsTab(
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();
+                                                selected_paths.write().clear();
                                                 let client = c_next.clone();
                                                 let name = cn_next.clone();
                                                 spawn(async move {
@@ -476,6 +703,79 @@ fn CachePathsTab(
                                     } else {
                                         span {}
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((qp_sp, qp_cache)) = quick_pin_target() {
+            div {
+                class: "modal-backdrop",
+                role: "dialog",
+                aria_modal: "true",
+                onclick: move |_| quick_pin_target.set(None),
+                div {
+                    class: "modal-card",
+                    onclick: move |e| e.stop_propagation(),
+                    div { class: "modal-head",
+                        div { class: "modal-title-group",
+                            Icon { name: "pin".to_owned(), size: 16 }
+                            strong { "Quick Pin" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| quick_pin_target.set(None),
+                            "Close"
+                        }
+                    }
+                    div { class: "fields", style: "margin-top: 10px;",
+                        label { "cache" }
+                        code { "{qp_cache}" }
+                        label { "store path" }
+                        code { style: "overflow-wrap: anywhere;", "{qp_sp}" }
+                        label { "pin name" }
+                        input {
+                            value: "{quick_pin_name}",
+                            placeholder: "e.g. eva-x86_64-linux",
+                            oninput: move |e| quick_pin_name.set(e.value()),
+                        }
+                    }
+                    div { class: "actions", style: "justify-content: flex-end; margin-top: 14px;",
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| quick_pin_target.set(None),
+                            "Cancel"
+                        }
+                        {
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "small",
+                                    onclick: move |_| {
+                                        let client = c.clone();
+                                        let req = PutPinReq {
+                                            cache: qp_cache.clone(),
+                                            name: quick_pin_name().trim().to_owned(),
+                                            store_path: qp_sp.clone(),
+                                        };
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.put_pin(&client, req).await {
+                                                Ok(res) => {
+                                                    quick_pin_target.set(None);
+                                                    on_flash.call(Flash::success(res.message));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Set pin"
                                 }
                             }
                         }
@@ -594,6 +894,7 @@ fn CachePinsTab(
                                 th { "Source" }
                                 th { class: "num", "Closure" }
                                 th { "Updated" }
+                                th { "By" }
                                 if is_admin { th { "" } }
                             }
                         }
@@ -619,6 +920,7 @@ fn CachePinsTab(
                                             td { Badge { label: src_label, tone: src_tone } }
                                             td { class: "num", "{p.closure_count} paths" }
                                             td { class: "mute", "{fmt_when(Some(&p.updated_at))}" }
+                                            td { class: "mute", "{p.updated_by.as_deref().unwrap_or(\"—\")}" }
                                             if is_admin {
                                                 td { class: "num",
                                                     ConfirmButton {
@@ -654,6 +956,9 @@ fn CachePinsTab(
 #[component]
 fn CacheConnectTab(cache: CacheSummary) -> Element {
     let sub_url = format!("{PUBLIC_URL}/{}", cache.name);
+    let host = PUBLIC_URL
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
     let nixos_snippet = format!(
         "nix.settings = {{\n  extra-substituters = [ \"{sub_url}\" ];\n  extra-trusted-public-keys = [ \"{}\" ];\n}};",
         cache.public_key
@@ -669,6 +974,18 @@ fn CacheConnectTab(cache: CacheSummary) -> Element {
     let push_snippet = format!(
         "bank login home {PUBLIC_URL} <token>\nbank push home:{} ./result",
         cache.name
+    );
+    let oci_snippet = format!(
+        "docker login {host} -u token -p <token>\ndocker tag myimage:latest {host}/{}/app:latest\ndocker push {host}/{}/app:latest",
+        cache.name, cache.name
+    );
+    let lfs_snippet = format!(
+        "git config lfs.url {PUBLIC_URL}/{}/lfs/<owner>/<repo>\ngit lfs push --all origin",
+        cache.name
+    );
+    let artifacts_snippet = format!(
+        "bank artifact push home:{} tools/app.tar.zst ./app.tar.zst --immutable\nbank release push home:{} owner/repo v1.0.0 ./app.tar.zst --latest",
+        cache.name, cache.name
     );
 
     rsx! {
@@ -691,11 +1008,23 @@ fn CacheConnectTab(cache: CacheSummary) -> Element {
                 div { class: "cb", div { class: "cmd", CopyButton { text: flake_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{flake_snippet}" } } }
             }
             div { class: "cmd-card",
-                div { class: "ch", b { "Push builds" } span { class: "mute", "bank CLI" } }
+                div { class: "ch", b { "Push Nix builds" } span { class: "mute", "bank CLI" } }
                 div { class: "cb",
                     div { class: "cmd", CopyButton { text: push_snippet.clone(), title: "Copy snippet".to_owned() } pre { "{push_snippet}" } }
                     p { class: "mute", style: "margin:0", "Served over NetBird on {PUBLIC_URL}." }
                 }
+            }
+            div { class: "cmd-card",
+                div { class: "ch", b { "OCI Registry" } span { class: "mute", "docker / skopeo / oras" } }
+                div { class: "cb", div { class: "cmd", CopyButton { text: oci_snippet.clone(), title: "Copy OCI commands".to_owned() } pre { "{oci_snippet}" } } }
+            }
+            div { class: "cmd-card",
+                div { class: "ch", b { "Git LFS" } span { class: "mute", "git-lfs batch v1" } }
+                div { class: "cb", div { class: "cmd", CopyButton { text: lfs_snippet.clone(), title: "Copy LFS commands".to_owned() } pre { "{lfs_snippet}" } } }
+            }
+            div { class: "cmd-card",
+                div { class: "ch", b { "Artifacts & Releases" } span { class: "mute", "bank artifact / release" } }
+                div { class: "cb", div { class: "cmd", CopyButton { text: artifacts_snippet.clone(), title: "Copy artifact/release commands".to_owned() } pre { "{artifacts_snippet}" } } }
             }
         }
     }
@@ -712,9 +1041,62 @@ fn CacheSettingsTab(
     let mut tok_sub = use_signal(String::new);
     let mut tok_access = use_signal(|| "pull".to_owned());
     let mut tok_validity = use_signal(|| "1y".to_owned());
+    let mut tok_alg = use_signal(String::new);
     let mut confirm_name = use_signal(String::new);
+    let mut rotate_dialog_open = use_signal(|| false);
+
+    let mut cfg_loaded_for = use_signal(String::new);
+    let mut cfg_synced_for = use_signal(String::new);
+    let mut cfg_priority = use_signal(|| "41".to_owned());
+    let mut cfg_store_dir = use_signal(|| "/nix/store".to_owned());
+    let mut cfg_upstreams = use_signal(Vec::<String>::new);
+    let mut new_upstream = use_signal(String::new);
+    let mut cfg_ret_mode = use_signal(|| "global".to_owned());
+    let mut cfg_ret_days = use_signal(|| "30".to_owned());
+
+    let cname_load = cache.name.clone();
+    let t_load = transport.clone();
+    use_effect(move || {
+        if cfg_loaded_for() != cname_load {
+            cfg_loaded_for.set(cname_load.clone());
+            cfg_synced_for.set(String::new());
+            let client = t_load.clone();
+            let cn = cname_load.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_cache_config(&client, cn).await;
+                store.write().cache_config = st.cache_config;
+            });
+        }
+    });
 
     let current = store.read().clone();
+    if let LoadState::Ready(cfg) = &current.cache_config
+        && cfg_synced_for() != cache.name
+    {
+        cfg_synced_for.set(cache.name.clone());
+        cfg_priority.set(cfg.priority.to_string());
+        cfg_store_dir.set(if cfg.store_dir.is_empty() {
+            "/nix/store".to_owned()
+        } else {
+            cfg.store_dir.clone()
+        });
+        cfg_upstreams.set(cfg.upstream_cache_key_names.clone());
+        match &cfg.retention_period {
+            Some(CacheRetentionConfig::Period(0)) => {
+                cfg_ret_mode.set("never".to_owned());
+            }
+            Some(CacheRetentionConfig::Period(secs)) => {
+                cfg_ret_mode.set("custom".to_owned());
+                let days = (*secs as f64 / 86_400.0).round().max(1.0) as u32;
+                cfg_ret_days.set(days.to_string());
+            }
+            _ => {
+                cfg_ret_mode.set("global".to_owned());
+            }
+        }
+    }
+
     let scoped_tokens: Vec<_> = current
         .tokens
         .data()
@@ -733,6 +1115,166 @@ fn CacheSettingsTab(
     let other_vis = if cache.is_public { "private" } else { "public" };
 
     rsx! {
+        section { class: "set",
+            h3 { "Cache configuration" }
+            div {
+                match &current.cache_config {
+                    LoadState::Loading => rsx! { SkeletonRows { count: 3 } },
+                    LoadState::Error(err) => rsx! { div { class: "flash warn", "Config read fallback: {err}" } },
+                    _ => rsx! {
+                        div { class: "stack",
+                            div { class: "fields",
+                                label { "priority" }
+                                input {
+                                    r#type: "number",
+                                    value: "{cfg_priority}",
+                                    oninput: move |e| cfg_priority.set(e.value()),
+                                }
+                                label { "store dir" }
+                                input {
+                                    value: "{cfg_store_dir}",
+                                    placeholder: "/nix/store",
+                                    oninput: move |e| cfg_store_dir.set(e.value()),
+                                }
+                                label { "upstream cache keys" }
+                                div { class: "tag-editor",
+                                    div { class: "tag-chips",
+                                        for key in cfg_upstreams() {
+                                            {
+                                                let k_rem = key.clone();
+                                                rsx! {
+                                                    span { class: "chip tag-chip",
+                                                        "{key}"
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "chip-x",
+                                                            title: "Remove upstream key",
+                                                            onclick: move |_| {
+                                                                cfg_upstreams.write().retain(|x| x != &k_rem);
+                                                            },
+                                                            "×"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "joined", style: "margin-top: 6px;",
+                                        input {
+                                            placeholder: "Add key name (e.g. cache.nixos.org-1)",
+                                            value: "{new_upstream}",
+                                            oninput: move |e| new_upstream.set(e.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "ghost",
+                                            onclick: move |_| {
+                                                let v = new_upstream().trim().to_owned();
+                                                if !v.is_empty() && !cfg_upstreams().contains(&v) {
+                                                    cfg_upstreams.write().push(v);
+                                                    new_upstream.set(String::new());
+                                                }
+                                            },
+                                            "Add"
+                                        }
+                                    }
+                                }
+                                label { "retention period" }
+                                div { class: "ret-row",
+                                    select {
+                                        value: "{cfg_ret_mode}",
+                                        onchange: move |e| cfg_ret_mode.set(e.value()),
+                                        option { value: "global", "Global default" }
+                                        option { value: "never", "Never expire (0)" }
+                                        option { value: "custom", "Custom (days)" }
+                                    }
+                                    if cfg_ret_mode() == "custom" {
+                                        input {
+                                            r#type: "number",
+                                            min: "1",
+                                            style: "max-width: 110px;",
+                                            value: "{cfg_ret_days}",
+                                            oninput: move |e| cfg_ret_days.set(e.value()),
+                                        }
+                                        span { class: "mute", "days" }
+                                    }
+                                }
+                            }
+                            div { class: "actions",
+                                {
+                                    let c = transport.clone();
+                                    let cn = cache.name.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let Ok(prio) = cfg_priority().trim().parse::<i32>() else {
+                                                    on_flash.call(Flash::error("priority must be an integer"));
+                                                    return;
+                                                };
+                                                let retention = match cfg_ret_mode().as_str() {
+                                                    "never" => CacheRetentionConfig::Period(0),
+                                                    "custom" => {
+                                                        let days = cfg_ret_days().trim().parse::<u32>().unwrap_or(30).max(1);
+                                                        CacheRetentionConfig::Period(days.saturating_mul(86_400))
+                                                    }
+                                                    _ => CacheRetentionConfig::Global,
+                                                };
+                                                let req = UpdateCacheReq {
+                                                    priority: Some(prio),
+                                                    store_dir: Some(cfg_store_dir().trim().to_owned()),
+                                                    upstream_cache_key_names: Some(cfg_upstreams()),
+                                                    retention_period: Some(retention),
+                                                    ..UpdateCacheReq::default()
+                                                };
+                                                let client = c.clone();
+                                                let name = cn.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.configure_cache(&client, name.clone(), req).await {
+                                                        Ok(res) => {
+                                                            cfg_synced_for.set(String::new());
+                                                            on_flash.call(Flash::success(res.message));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Save configuration"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        section { class: "set",
+            h3 { "Signing keypair" }
+            div {
+                div { class: "key", style: "margin-bottom: 12px;",
+                    span { class: "mute", "Current public key" }
+                    code { "{cache.public_key}" }
+                    CopyButton { text: cache.public_key.clone(), title: "Copy public key".to_owned() }
+                }
+                p { class: "mute",
+                    "Rotating generates a brand-new Ed25519 signing keypair on the server. Existing clients must update their "
+                    code { "extra-trusted-public-keys" }
+                    " before trusting newly signed NARs."
+                }
+                button {
+                    r#type: "button",
+                    class: "danger small",
+                    onclick: move |_| rotate_dialog_open.set(true),
+                    Icon { name: "key".to_owned(), size: 14 }
+                    "Rotate signing keypair…"
+                }
+            }
+        }
+
         section { class: "set",
             h3 {
                 "Scoped tokens"
@@ -769,14 +1311,22 @@ fn CacheSettingsTab(
                                         onchange: move |e| tok_access.set(e.value()),
                                         option { value: "pull", "pull only" }
                                         option { value: "push", "pull and push" }
+                                        option { value: "delete", "pull, push, and delete" }
+                                        option { value: "admin", "full admin" }
+                                    }
+                                    label { "algorithm" }
+                                    select {
+                                        value: "{tok_alg}",
+                                        onchange: move |e| tok_alg.set(e.value()),
+                                        option { value: "", "Server default" }
+                                        option { value: "hs512", "HS512 (HMAC-SHA512)" }
+                                        option { value: "mldsa65", "ML-DSA-65 (Post-Quantum)" }
                                     }
                                     label { "validity" }
-                                    select {
+                                    input {
+                                        placeholder: "e.g. 12h, 30d, 1y, 5y",
                                         value: "{tok_validity}",
-                                        onchange: move |e| tok_validity.set(e.value()),
-                                        option { value: "30d", "30 days" }
-                                        option { value: "1y", "1 year" }
-                                        option { value: "5y", "5 years" }
+                                        oninput: move |e| tok_validity.set(e.value()),
                                     }
                                 }
                                 div { class: "actions",
@@ -789,11 +1339,13 @@ fn CacheSettingsTab(
                                                 onclick: move |_| {
                                                     let client = c.clone();
                                                     let sub = tok_sub().trim().to_owned();
+                                                    let alg_val = tok_alg();
                                                     let req = CreateBankTokenReq {
                                                         cache: cn.clone(),
                                                         sub: sub.clone(),
                                                         access: tok_access(),
-                                                        validity: tok_validity(),
+                                                        validity: tok_validity().trim().to_owned(),
+                                                        alg: (!alg_val.is_empty()).then_some(alg_val),
                                                     };
                                                     spawn(async move {
                                                         let mut st = store.read().clone();
@@ -826,6 +1378,7 @@ fn CacheSettingsTab(
                                 th { "access" }
                                 th { "validity" }
                                 th { "issued" }
+                                th { "expires" }
                                 th { "by" }
                                 th { "" }
                             }
@@ -837,12 +1390,20 @@ fn CacheSettingsTab(
                                     let c = transport.clone();
                                     let by_text = if t.created_by.is_empty() { "—" } else { t.created_by.as_str() };
                                     let val_text = if t.validity.is_empty() { "—" } else { t.validity.as_str() };
+                                    let tone = if t.access == "admin" {
+                                        StatusTone::Warn
+                                    } else if t.access.contains("push") {
+                                        StatusTone::Ok
+                                    } else {
+                                        StatusTone::None
+                                    };
                                     rsx! {
                                         tr {
                                             td { b { "{t.sub}" } }
-                                            td { Badge { label: t.access.clone(), tone: if t.access.contains("push") { StatusTone::Ok } else { StatusTone::None } } }
+                                            td { Badge { label: t.access.clone(), tone } }
                                             td { "{val_text}" }
                                             td { class: "mute", "{fmt_when(Some(&t.created_at))}" }
+                                            td { class: "mute", "{fmt_when(t.expires_at.as_deref())}" }
                                             td { class: "mute", "{by_text}" }
                                             td { class: "num",
                                                 if !t.id.is_empty() && !t.revoked {
@@ -1028,6 +1589,40 @@ fn CacheSettingsTab(
                             }
                         }
                     }
+                }
+            }
+        }
+        {
+            let c_rot = transport.clone();
+            let cn_rot = cache.name.clone();
+            rsx! {
+                ConfirmDialog {
+                    open: rotate_dialog_open(),
+                    title: format!("Rotate signing keypair for {}?", cache.name),
+                    message: "This replaces the cache's Ed25519 signing keypair with a freshly generated one. Clients must trust the new public key to pull newly signed paths.".to_owned(),
+                    confirm_phrase: Some(cache.name.clone()),
+                    confirm_label: "Rotate keypair".to_owned(),
+                    on_cancel: move |_| rotate_dialog_open.set(false),
+                    on_confirm: move |_| {
+                        rotate_dialog_open.set(false);
+                        let client = c_rot.clone();
+                        let name = cn_rot.clone();
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            let req = UpdateCacheReq {
+                                rotate_keypair: true,
+                                ..UpdateCacheReq::default()
+                            };
+                            match st.configure_cache(&client, name, req).await {
+                                Ok(res) => {
+                                    cfg_synced_for.set(String::new());
+                                    on_flash.call(Flash::success(res.message));
+                                }
+                                Err(e) => on_flash.call(Flash::error(e.message)),
+                            }
+                            store.set(st);
+                        });
+                    },
                 }
             }
         }

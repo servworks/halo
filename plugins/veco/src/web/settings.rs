@@ -1,19 +1,36 @@
 //! Repository Settings, User Settings, and Site Administration views matching `settings.ts`.
 
 use crate::protocol::{
-    AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BranchProtectionReq, CollaboratorReq,
-    CreateLabelReq, CreateMilestoneReq, CreatePatReq, GitRepoSummary, MirrorNamespaceReq,
-    OrgMemberReq, ProbeMirrorReq, RepoTab, SaveMirrorReq, TrustHostkeyReq, UpdateOrgReq,
+    AclAuditFilter, AclCheckReq, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BranchProtectionReq,
+    CollaboratorReq, CreateLabelReq, CreateMilestoneReq, CreatePatReq, CreateTeamReq,
+    CreateUserReq, GitRepoSummary, MirrorNamespaceReq, OrgMemberReq, ProbeMirrorReq,
+    RadicleDelegateReq, RepoTab, SaveMirrorReq, TeamMemberReq, TrustHostkeyReq, UpdateOrgReq,
     UpdateRepoReq, UpdateUserProfileReq,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{VecoPage, fmt_when, mirror_badge, rel_time, root_owner_of, short_did, short_rid};
 use dioxus::prelude::*;
+use halo_core::format::format_bytes;
 use halo_plugin::{
     kit::{Badge, ConfirmButton, CopyButton, Icon, SshKeysPanel},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
+use std::collections::{BTreeMap, BTreeSet};
+
+const VECO_PAT_SCOPES: &[&str] = &[
+    "repo:read",
+    "repo:write",
+    "repo:admin",
+    "issue:read",
+    "issue:write",
+    "patch:read",
+    "patch:write",
+    "release:write",
+    "wiki:write",
+    "user:read",
+    "admin",
+];
 
 // ---------------------------------------------------------------------------
 // Repository Settings (.settings-layout + 5 panels)
@@ -50,7 +67,7 @@ pub fn RepoSettingsSection(
     let mut ms_title = use_signal(String::new);
     let mut ms_due = use_signal(String::new);
 
-    let mut rad_scope = use_signal(|| "all".to_owned());
+    let mut rad_delegate_in = use_signal(String::new);
 
     let mut mir_name = use_signal(String::new);
     let mut mir_url = use_signal(String::new);
@@ -58,6 +75,7 @@ pub fn RepoSettingsSection(
 
     let mut wh_url = use_signal(String::new);
     let mut wh_events = use_signal(|| "push, patch, issue".to_owned());
+    let mut wh_secret = use_signal(String::new);
 
     let mut dk_title = use_signal(String::new);
     let mut dk_key = use_signal(String::new);
@@ -148,7 +166,7 @@ pub fn RepoSettingsSection(
                         }
                     },
                     span { "Radicle" }
-                    if repo.radicle_published {
+                    if !repo.private && repo.radicle_published {
                         span { class: "sm-count", "on" }
                     }
                 }
@@ -157,13 +175,16 @@ pub fn RepoSettingsSection(
                     class: if sub == "hooks" { "sm-item active" } else { "sm-item" },
                     onclick: {
                         let c = transport.clone();
+                        let rn_hk = repo.full_name.clone();
                         move |_| {
                             active_sub.set("hooks".to_owned());
                             let client = c.clone();
+                            let rname = rn_hk.clone();
                             spawn(async move {
                                 let mut st = store.read().clone();
                                 st.active_tab = RepoTab::Settings;
                                 st.load_active_tab(&client).await;
+                                let _ = st.load_webhook_deliveries(&client, &rname).await;
                                 store.set(st);
                             });
                         }
@@ -792,7 +813,8 @@ pub fn RepoSettingsSection(
                 } else if sub == "radicle" {
                     h2 { class: "settings-title", "Radicle" }
                     {
-                        let published = rad.as_ref().map(|r| r.published).unwrap_or(repo.radicle_published);
+                        let published = !repo.private
+                            && rad.as_ref().map(|r| r.published).unwrap_or(repo.radicle_published);
                         let rid = rad.as_ref().and_then(|r| r.rid.clone()).or_else(|| repo.radicle_rid.clone());
                         let seeds = rad.as_ref().map(|r| r.seeds.clone()).unwrap_or_default();
                         let delegates = rad
@@ -800,55 +822,176 @@ pub fn RepoSettingsSection(
                             .map(|r| r.delegates.clone())
                             .filter(|d| !d.is_empty())
                             .unwrap_or_else(|| repo.radicle_delegates.clone());
-                        let rn = repo.full_name.clone();
-                        let c = transport.clone();
+                        let issues_cobs = rad.as_ref().map(|r| r.issues_cob_count).unwrap_or(0);
+                        let patches_cobs = rad.as_ref().map(|r| r.patches_cob_count).unwrap_or(0);
+                        let last_sync = rad.as_ref().and_then(|r| r.last_sync_at.clone());
+                        let rn_pub = repo.full_name.clone();
+                        let rn_sync = repo.full_name.clone();
+                        let rn_dadd = repo.full_name.clone();
+                        let c_pub = transport.clone();
+                        let c_sync = transport.clone();
+                        let c_dadd = transport.clone();
                         rsx! {
-                            div { class: "gbox",
+                            if repo.private {
+                                div { class: "alert-banner", style: "margin-bottom:var(--s4)",
+                                    Icon { name: "lock".to_owned(), size: 15 }
+                                    span { "Private repositories cannot be published to Radicle — switching to private automatically unpublishes." }
+                                }
+                            }
+                            div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head",
                                     span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Radicle Publishing" } }
                                     Badge {
-                                        label: if published { "published".to_owned() } else { "unpublished".to_owned() },
-                                        tone: if published { StatusTone::Ok } else { StatusTone::None },
+                                        label: if repo.private {
+                                            "disabled (private)".to_owned()
+                                        } else if published {
+                                            "published".to_owned()
+                                        } else {
+                                            "unpublished".to_owned()
+                                        },
+                                        tone: if repo.private {
+                                            StatusTone::Warn
+                                        } else if published {
+                                            StatusTone::Ok
+                                        } else {
+                                            StatusTone::None
+                                        },
                                     }
                                 }
                                 div { class: "gbox-body",
                                     dl { class: "kv",
-                                        dt { "Status" } dd { if published { "Published to Radicle network" } else { "Local only" } }
+                                        dt { "Status" } dd {
+                                            if repo.private {
+                                                "Unavailable for private repositories"
+                                            } else if published {
+                                                "Published to Radicle network"
+                                            } else {
+                                                "Local only"
+                                            }
+                                        }
                                         dt { "RID" } dd { code { "{rid.as_deref().map(short_rid).unwrap_or_else(|| \"—\".into())}" } }
-                                        dt { "Visibility" } dd { if repo.private { "Private (cannot publish)" } else { "Public" } }
+                                        dt { "Visibility" } dd { if repo.private { "Private" } else { "Public" } }
                                         dt { "Seeds" } dd { "{seeds.len()}" }
-                                        if !delegates.is_empty() {
-                                            dt { "Delegates" }
-                                            dd { "{delegates.iter().map(|d| short_did(d)).collect::<Vec<_>>().join(\", \")}" }
+                                        dt { "COBs" } dd { "{issues_cobs} issue(s) · {patches_cobs} patch(es)" }
+                                        if let Some(ls) = &last_sync {
+                                            dt { "Last sync" } dd { "{rel_time(ls)}" }
                                         }
                                     }
-                                    div { class: "fields", style: "margin-top:var(--s3)",
-                                        label { "seeding scope" }
-                                        select {
-                                            value: "{rad_scope}",
-                                            onchange: move |e| rad_scope.set(e.value()),
-                                            option { value: "all", "All peers" }
-                                            option { value: "followed", "Followed peers only" }
+                                    if !repo.private {
+                                        div { class: "actions", style: "margin-top:var(--s3);display:flex;gap:8px;flex-wrap:wrap",
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let client = c_pub.clone();
+                                                    let rname = rn_pub.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.set_radicle_publish(&client, &rname, !published).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                if published { "Unpublish from Radicle" } else { "Publish to Radicle" }
+                                            }
+                                            if published {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm",
+                                                    onclick: move |_| {
+                                                        let client = c_sync.clone();
+                                                        let rname = rn_sync.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.radicle_sync(&client, &rname).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    Icon { name: "refresh".to_owned(), size: 13 }
+                                                    span { "Sync Now" }
+                                                }
+                                            }
                                         }
                                     }
-                                    div { class: "actions", style: "margin-top:var(--s3)",
-                                        button {
-                                            r#type: "button",
-                                            disabled: repo.private && !published,
-                                            onclick: move |_| {
-                                                let client = c.clone();
-                                                let rname = rn.clone();
-                                                let sc = rad_scope();
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    match st.set_radicle_config(&client, &rname, !published, Some(sc)).await {
-                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                }
+                            }
+                            if !repo.private && published {
+                                div { class: "gbox",
+                                    div { class: "gbox-head", span { "Radicle Delegates ({delegates.len()})" } }
+                                    if delegates.is_empty() {
+                                        div { class: "gbox-body empty", "No delegates listed." }
+                                    } else {
+                                        for did in delegates {
+                                            {
+                                                let did_rm = did.clone();
+                                                let rn_rm = repo.full_name.clone();
+                                                let c_rm = transport.clone();
+                                                rsx! {
+                                                    div { class: "gbox-row",
+                                                        code { title: "{did}", "{did}" }
+                                                        ConfirmButton {
+                                                            label: "Remove".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c_rm.clone();
+                                                                let rname = rn_rm.clone();
+                                                                let req = RadicleDelegateReq {
+                                                                    did: did_rm.clone(),
+                                                                    action: "remove".to_owned(),
+                                                                };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.radicle_delegate(&client, &rname, req).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            },
+                                                        }
                                                     }
-                                                    store.set(st);
-                                                });
-                                            },
-                                            if published { "Unpublish from Radicle" } else { "Publish to Radicle" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "gbox-body",
+                                        div { class: "inline-actions", style: "gap:8px",
+                                            input {
+                                                placeholder: "did:key:z6Mk...",
+                                                value: "{rad_delegate_in}",
+                                                oninput: move |e| rad_delegate_in.set(e.value()),
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm primary",
+                                                onclick: move |_| {
+                                                    let did = rad_delegate_in().trim().to_owned();
+                                                    if did.is_empty() {
+                                                        return;
+                                                    }
+                                                    let client = c_dadd.clone();
+                                                    let rname = rn_dadd.clone();
+                                                    let req = RadicleDelegateReq {
+                                                        did,
+                                                        action: "add".to_owned(),
+                                                    };
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.radicle_delegate(&client, &rname, req).await {
+                                                            Ok(r) => {
+                                                                rad_delegate_in.set(String::new());
+                                                                on_flash.call(Flash::success(r.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Add delegate"
+                                            }
                                         }
                                     }
                                 }
@@ -860,6 +1003,7 @@ pub fn RepoSettingsSection(
                     {
                         let hooks = settings_view.as_ref().map(|s| s.webhooks.clone()).unwrap_or_default();
                         let dkeys = settings_view.as_ref().map(|s| s.deploy_keys.clone()).unwrap_or_default();
+                        let deliveries = current.webhook_deliveries.data().cloned().unwrap_or_default();
                         rsx! {
                             div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head", span { "Webhooks ({hooks.len()})" } }
@@ -889,14 +1033,15 @@ pub fn RepoSettingsSection(
                                                                 let rname = rn1.clone();
                                                                 let id = hid.clone();
                                                                 spawn(async move {
-                                                                    let st = store.read().clone();
-                                                                    match st.replay_webhook(&client, &rname, &id).await {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.test_webhook(&client, &rname, &id).await {
                                                                         Ok(r) => on_flash.call(Flash::success(r.message)),
                                                                         Err(e) => on_flash.call(Flash::error(e.message)),
                                                                     }
+                                                                    store.set(st);
                                                                 });
                                                             },
-                                                            "Replay"
+                                                            "Test Ping"
                                                         }
                                                         ConfirmButton {
                                                             label: "Delete".to_owned(),
@@ -927,6 +1072,8 @@ pub fn RepoSettingsSection(
                                             input { placeholder: "https://cast.bresilla.com/hooks/veco", value: "{wh_url}", oninput: move |e| wh_url.set(e.value()) }
                                             label { "events" }
                                             input { value: "{wh_events}", oninput: move |e| wh_events.set(e.value()) }
+                                            label { "secret (optional)" }
+                                            input { r#type: "password", placeholder: "HMAC signing secret", value: "{wh_secret}", oninput: move |e| wh_secret.set(e.value()) }
                                         }
                                         div { class: "actions",
                                             {
@@ -941,9 +1088,11 @@ pub fn RepoSettingsSection(
                                                                 .map(|s| s.trim().to_owned())
                                                                 .filter(|s| !s.is_empty())
                                                                 .collect();
+                                                            let sec = wh_secret().trim().to_owned();
                                                             let req = AddWebhookReq {
                                                                 url: wh_url().trim().to_owned(),
                                                                 events,
+                                                                secret: (!sec.is_empty()).then_some(sec),
                                                             };
                                                             if req.url.is_empty() {
                                                                 return;
@@ -955,6 +1104,7 @@ pub fn RepoSettingsSection(
                                                                 match st.add_webhook(&client, &rname, req).await {
                                                                     Ok(r) => {
                                                                         wh_url.set(String::new());
+                                                                        wh_secret.set(String::new());
                                                                         on_flash.call(Flash::success(r.message));
                                                                     }
                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
@@ -963,6 +1113,84 @@ pub fn RepoSettingsSection(
                                                             });
                                                         },
                                                         "Add webhook"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            div { class: "gbox", style: "margin-bottom:var(--s4)",
+                                div { class: "gbox-head",
+                                    span { "Recent Deliveries ({deliveries.len()})" }
+                                    {
+                                        let rn_ref = repo.full_name.clone();
+                                        let c_ref = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| {
+                                                    let client = c_ref.clone();
+                                                    let rname = rn_ref.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        let _ = st.load_webhook_deliveries(&client, &rname).await;
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Refresh"
+                                            }
+                                        }
+                                    }
+                                }
+                                if deliveries.is_empty() {
+                                    div { class: "gbox-body empty", "No webhook deliveries recorded yet." }
+                                } else {
+                                    table {
+                                        thead { tr { th { "Event" } th { "Status" } th { "Time" } th { "Error" } th { "" } } }
+                                        tbody {
+                                            for del in deliveries {
+                                                {
+                                                    let did = del.id.clone();
+                                                    let rn_rp = repo.full_name.clone();
+                                                    let c_rp = transport.clone();
+                                                    let code = del.status_code.unwrap_or(0);
+                                                    let tone = if (200..300).contains(&code) {
+                                                        StatusTone::Ok
+                                                    } else if code == 0 {
+                                                        StatusTone::Warn
+                                                    } else {
+                                                        StatusTone::Fail
+                                                    };
+                                                    rsx! {
+                                                        tr {
+                                                            td { code { "{del.event}" } }
+                                                            td { Badge { label: if code > 0 { code.to_string() } else { "pending".to_owned() }, tone } }
+                                                            td { class: "mute", "{rel_time(&del.timestamp)}" }
+                                                            td { class: "mute", if del.error.is_empty() { "—" } else { "{del.error}" } }
+                                                            td {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "gbtn sm ghost",
+                                                                    onclick: move |_| {
+                                                                        let client = c_rp.clone();
+                                                                        let rname = rn_rp.clone();
+                                                                        let id = did.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.replay_webhook(&client, &rname, &id).await {
+                                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Replay"
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1242,6 +1470,9 @@ pub fn OrgSettingsPage(
     let mut mirror_ns = use_signal(|| org.mirror_namespace.clone().unwrap_or_default());
     let mut new_member = use_signal(String::new);
     let mut new_role = use_signal(|| "member".to_owned());
+    let mut team_name_in = use_signal(String::new);
+    let mut team_perm_in = use_signal(|| "write".to_owned());
+    let mut team_member_inputs = use_signal(BTreeMap::<String, String>::new);
 
     let org_repos: Vec<&GitRepoSummary> = ov
         .repos
@@ -1425,16 +1656,182 @@ pub fn OrgSettingsPage(
                     }
                     div { class: "gbox",
                         div { class: "gbox-head", span { "Teams ({org.teams.len()})" } }
+                        if signed_in {
+                            div { class: "gbox-row",
+                                div { class: "inline-actions", style: "gap:8px;flex:1;flex-wrap:wrap",
+                                    input { placeholder: "New team name…", value: "{team_name_in}", oninput: move |e| team_name_in.set(e.value()) }
+                                    select {
+                                        value: "{team_perm_in}",
+                                        onchange: move |e| team_perm_in.set(e.value()),
+                                        option { value: "read", "read" }
+                                        option { value: "write", "write" }
+                                        option { value: "admin", "admin" }
+                                    }
+                                    {
+                                        let o = org.name.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm primary",
+                                                onclick: move |_| {
+                                                    let req = CreateTeamReq {
+                                                        name: team_name_in().trim().to_owned(),
+                                                        permission: team_perm_in(),
+                                                    };
+                                                    if req.name.is_empty() {
+                                                        return;
+                                                    }
+                                                    let client = c.clone();
+                                                    let oname = o.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.create_team(&client, &oname, req).await {
+                                                            Ok(r) => {
+                                                                team_name_in.set(String::new());
+                                                                on_flash.call(Flash::success(r.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Create team"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if org.teams.is_empty() {
                             div { class: "gbox-body empty", "No teams configured." }
                         } else {
                             for t in &org.teams {
-                                div { class: "gbox-row",
-                                    div {
-                                        b { "{t.name}" }
-                                        div { class: "mute", style: "font-size:var(--site-font-tiny)", "{t.members.join(\", \")}" }
+                                {
+                                    let tname = t.name.clone();
+                                    let tname_in = t.name.clone();
+                                    let tname_add = t.name.clone();
+                                    let tname_del = t.name.clone();
+                                    let oname_add = org.name.clone();
+                                    let oname_del = org.name.clone();
+                                    let c_add = transport.clone();
+                                    let c_del = transport.clone();
+                                    let cur_m_in = team_member_inputs.read().get(&t.name).cloned().unwrap_or_default();
+                                    rsx! {
+                                        div { class: "gbox-row", style: "flex-direction:column;align-items:stretch;gap:8px",
+                                            div { class: "inline-actions", style: "justify-content:space-between;flex-wrap:wrap",
+                                                div { class: "inline-actions", style: "gap:8px",
+                                                    b { "{t.name}" }
+                                                    Badge { label: t.permission.clone(), tone: if t.permission == "admin" { StatusTone::Ok } else { StatusTone::None } }
+                                                }
+                                                if signed_in {
+                                                    ConfirmButton {
+                                                        label: "Delete team".to_owned(),
+                                                        on_confirm: move |_| {
+                                                            let client = c_del.clone();
+                                                            let oname = oname_del.clone();
+                                                            let tn = tname_del.clone();
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.delete_team(&client, &oname, &tn).await {
+                                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                            div { class: "tag-list",
+                                                if t.members.is_empty() {
+                                                    span { class: "mute", style: "font-size:var(--site-font-tiny)", "No members" }
+                                                } else {
+                                                    for tm in &t.members {
+                                                        {
+                                                            let tm_u = tm.clone();
+                                                            let oname_rm = org.name.clone();
+                                                            let tname_rm = tname.clone();
+                                                            let c_rm = transport.clone();
+                                                            rsx! {
+                                                                span { class: "pill",
+                                                                    span { "@{tm}" }
+                                                                    if signed_in {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "blob-icon-btn",
+                                                                            title: "Remove from team",
+                                                                            onclick: move |_| {
+                                                                                let client = c_rm.clone();
+                                                                                let oname = oname_rm.clone();
+                                                                                let tn = tname_rm.clone();
+                                                                                let u = tm_u.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.remove_team_member(&client, &oname, &tn, &u).await {
+                                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                    store.set(st);
+                                                                                });
+                                                                            },
+                                                                            "×"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if signed_in {
+                                                div { class: "inline-actions", style: "gap:6px",
+                                                    input {
+                                                        placeholder: "Add member to {t.name}…",
+                                                        value: "{cur_m_in}",
+                                                        oninput: move |e| {
+                                                            let mut m = team_member_inputs.read().clone();
+                                                            m.insert(tname_in.clone(), e.value());
+                                                            team_member_inputs.set(m);
+                                                        },
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "gbtn sm",
+                                                        onclick: move |_| {
+                                                            let uname = team_member_inputs
+                                                                .read()
+                                                                .get(&tname_add)
+                                                                .cloned()
+                                                                .unwrap_or_default()
+                                                                .trim()
+                                                                .to_owned();
+                                                            if uname.is_empty() {
+                                                                return;
+                                                            }
+                                                            let client = c_add.clone();
+                                                            let oname = oname_add.clone();
+                                                            let tn = tname_add.clone();
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.add_team_member(&client, &oname, &tn, TeamMemberReq { username: uname }).await {
+                                                                    Ok(r) => {
+                                                                        let mut m = team_member_inputs.read().clone();
+                                                                        m.remove(&tn);
+                                                                        team_member_inputs.set(m);
+                                                                        on_flash.call(Flash::success(r.message));
+                                                                    }
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                        "Add"
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    Badge { label: t.permission.clone(), tone: if t.permission == "admin" { StatusTone::Ok } else { StatusTone::None } }
                                 }
                             }
                         }
@@ -1552,7 +1949,14 @@ pub fn UserSettingsPage(
 ) -> Element {
     let mut sub = use_signal(|| initial_sub.peek().clone());
     let mut pat_name = use_signal(String::new);
-    let mut pat_scope = use_signal(|| "write".to_owned());
+    let mut pat_scopes = use_signal(|| {
+        let mut s = BTreeSet::new();
+        s.insert("repo:read".to_owned());
+        s.insert("repo:write".to_owned());
+        s
+    });
+    let mut pat_expiry = use_signal(|| "30".to_owned());
+    let mut trash_restore_paths = use_signal(BTreeMap::<String, String>::new);
 
     let mut gpg_id = use_signal(String::new);
     let mut gpg_email = use_signal(String::new);
@@ -1812,13 +2216,41 @@ pub fn UserSettingsPage(
                                 div { class: "fields",
                                     label { "token name" }
                                     input { placeholder: "laptop-git-https", value: "{pat_name}", oninput: move |e| pat_name.set(e.value()) }
-                                    label { "scope" }
+                                    label { "expires" }
                                     select {
-                                        value: "{pat_scope}",
-                                        onchange: move |e| pat_scope.set(e.value()),
-                                        option { value: "read", "read" }
-                                        option { value: "write", "write" }
-                                        option { value: "admin", "admin" }
+                                        value: "{pat_expiry}",
+                                        onchange: move |e| pat_expiry.set(e.value()),
+                                        option { value: "7", "7 days" }
+                                        option { value: "30", "30 days" }
+                                        option { value: "90", "90 days" }
+                                        option { value: "never", "Never" }
+                                    }
+                                }
+                                div {
+                                    div { class: "mute", style: "font-size:var(--site-font-tiny);margin-bottom:6px", "Scopes ({pat_scopes.read().len()} selected)" }
+                                    div { class: "scope-grid",
+                                        for sc in VECO_PAT_SCOPES {
+                                            {
+                                                let sc_name = (*sc).to_owned();
+                                                let checked = pat_scopes.read().contains(&sc_name);
+                                                rsx! {
+                                                    label { class: if checked { "scope-chip on" } else { "scope-chip" },
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked,
+                                                            onchange: move |_| {
+                                                                let mut s = pat_scopes.read().clone();
+                                                                if !s.remove(&sc_name) {
+                                                                    s.insert(sc_name.clone());
+                                                                }
+                                                                pat_scopes.set(s);
+                                                            },
+                                                        }
+                                                        code { "{sc}" }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 div { class: "actions",
@@ -1828,9 +2260,12 @@ pub fn UserSettingsPage(
                                             button {
                                                 r#type: "button",
                                                 onclick: move |_| {
+                                                    let scopes: Vec<String> = pat_scopes.read().iter().cloned().collect();
+                                                    let expires_in_days = pat_expiry().parse::<u32>().ok();
                                                     let req = CreatePatReq {
                                                         name: pat_name().trim().to_owned(),
-                                                        scopes: vec![pat_scope()],
+                                                        scopes,
+                                                        expires_in_days,
                                                     };
                                                     let client = c.clone();
                                                     spawn(async move {
@@ -1899,27 +2334,48 @@ pub fn UserSettingsPage(
                         if let Some(o) = &ov && !o.trash.is_empty() {
                             for tr in &o.trash {
                                 {
+                                    let id_in = tr.id.clone();
                                     let id1 = tr.id.clone();
                                     let id2 = tr.id.clone();
                                     let c1 = transport.clone();
                                     let c2 = transport.clone();
+                                    let custom_to = trash_restore_paths.read().get(&tr.id).cloned().unwrap_or_default();
                                     rsx! {
-                                        div { class: "gbox-row",
+                                        div { class: "gbox-row", style: "flex-wrap:wrap;gap:8px",
                                             div {
                                                 b { "{tr.full_name}" }
                                                 div { class: "mute", style: "font-size:var(--site-font-tiny)", "deleted {rel_time(&tr.deleted_at)}" }
                                             }
-                                            div { class: "inline-actions", style: "gap:6px",
+                                            div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                input {
+                                                    placeholder: "Restore to path (optional)",
+                                                    value: "{custom_to}",
+                                                    oninput: move |e| {
+                                                        let mut m = trash_restore_paths.read().clone();
+                                                        m.insert(id_in.clone(), e.value());
+                                                        trash_restore_paths.set(m);
+                                                    },
+                                                }
                                                 button {
                                                     r#type: "button",
                                                     class: "gbtn sm",
                                                     onclick: move |_| {
                                                         let client = c1.clone();
                                                         let id = id1.clone();
+                                                        let dst = trash_restore_paths
+                                                            .read()
+                                                            .get(&id)
+                                                            .map(|s| s.trim().to_owned())
+                                                            .filter(|s| !s.is_empty());
                                                         spawn(async move {
                                                             let mut st = store.read().clone();
-                                                            match st.restore_trash(&client, &id).await {
-                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            match st.restore_trash_to(&client, &id, dst).await {
+                                                                Ok(r) => {
+                                                                    let mut m = trash_restore_paths.read().clone();
+                                                                    m.remove(&id);
+                                                                    trash_restore_paths.set(m);
+                                                                    on_flash.call(Flash::success(r.message));
+                                                                }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
                                                             store.set(st);
@@ -2033,6 +2489,22 @@ pub fn SiteAdminPage(
     let mut kh_type = use_signal(|| "ssh-ed25519".to_owned());
     let mut kh_fp = use_signal(String::new);
 
+    let mut acl_toml = use_signal(String::new);
+    let mut chk_principal = use_signal(String::new);
+    let mut chk_action = use_signal(|| "repo:read".to_owned());
+    let mut chk_path = use_signal(String::new);
+    let mut chk_ref = use_signal(String::new);
+
+    let mut audit_principal = use_signal(String::new);
+    let mut audit_path = use_signal(String::new);
+    let mut audit_action = use_signal(String::new);
+    let mut audit_denied_only = use_signal(|| false);
+
+    let mut new_user_name = use_signal(String::new);
+    let mut new_user_display = use_signal(String::new);
+    let mut new_user_email = use_signal(String::new);
+    let mut new_user_admin = use_signal(|| false);
+
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
         return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading site status…" } } };
@@ -2043,8 +2515,11 @@ pub fn SiteAdminPage(
     }
 
     let total_mirrors: usize = ov.repos.iter().map(|r| r.mirrors.len()).sum();
-    let published_rad: Vec<&GitRepoSummary> =
-        ov.repos.iter().filter(|r| r.radicle_published).collect();
+    let published_rad: Vec<&GitRepoSummary> = ov
+        .repos
+        .iter()
+        .filter(|r| !r.private && r.radicle_published)
+        .collect();
 
     rsx! {
         div { class: "settings-layout",
@@ -2074,6 +2549,25 @@ pub fn SiteAdminPage(
                                 }
                             },
                             span { "Doctor & Audit" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: if sub() == "acl" { "sm-item active" } else { "sm-item" },
+                            onclick: {
+                                let c = transport.clone();
+                                move |_| {
+                                    sub.set("acl".to_owned());
+                                    let client = c.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        if let Ok(pol) = st.load_acl_policy(&client).await {
+                                            acl_toml.set(pol.toml);
+                                        }
+                                        store.set(st);
+                                    });
+                                }
+                            },
+                            span { "ACL Policy" }
                         }
                     }
                 }
@@ -2116,7 +2610,166 @@ pub fn SiteAdminPage(
             }
 
             div { class: "settings-content",
-                if sub() == "doctor" {
+                if sub() == "acl" {
+                    h2 { class: "settings-title", "ACL Policy & Access Tester" }
+                    div { class: "gbox", style: "margin-bottom:var(--s4)",
+                        div { class: "gbox-head",
+                            span { "Policy TOML" }
+                            {
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| {
+                                            let client = c.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.load_acl_policy(&client).await {
+                                                    Ok(pol) => {
+                                                        acl_toml.set(pol.toml);
+                                                        on_flash.call(Flash::success("ACL policy reloaded"));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Reload"
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "gbox-body",
+                            div { class: "stack",
+                                textarea {
+                                    class: "mono acl-editor",
+                                    rows: 16,
+                                    placeholder: "# veco ACL policy TOML…",
+                                    value: "{acl_toml}",
+                                    oninput: move |e| acl_toml.set(e.value()),
+                                }
+                                div { class: "actions",
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    let body = acl_toml();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.save_acl_policy(&client, body).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Save Policy"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "Test Access (acl:check / acl:explain)" } }
+                        div { class: "gbox-body",
+                            div { class: "stack",
+                                div { class: "fields",
+                                    label { "principal" }
+                                    input { placeholder: "user:alice or anonymous", value: "{chk_principal}", oninput: move |e| chk_principal.set(e.value()) }
+                                    label { "action" }
+                                    input { placeholder: "repo:read, repo:write, repo:admin", value: "{chk_action}", oninput: move |e| chk_action.set(e.value()) }
+                                    label { "path" }
+                                    input { placeholder: "owner/repo", value: "{chk_path}", oninput: move |e| chk_path.set(e.value()) }
+                                    label { "ref (optional)" }
+                                    input { placeholder: "refs/heads/main", value: "{chk_ref}", oninput: move |e| chk_ref.set(e.value()) }
+                                }
+                                div { class: "actions",
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let rf = chk_ref().trim().to_owned();
+                                                    let req = AclCheckReq {
+                                                        principal: chk_principal().trim().to_owned(),
+                                                        action: chk_action().trim().to_owned(),
+                                                        path: chk_path().trim().to_owned(),
+                                                        ref_name: (!rf.is_empty()).then_some(rf),
+                                                    };
+                                                    let client = c.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        if let Err(e) = st.check_acl(&client, req).await {
+                                                            on_flash.call(Flash::error(e.message));
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Evaluate Access"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(dec) = &current.acl_decision {
+                            div { class: "gbox-body acl-decision", style: "border-top:1px solid var(--line)",
+                                div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap;margin-bottom:8px",
+                                    Badge {
+                                        label: if dec.allowed { "ALLOW".to_owned() } else { "DENY".to_owned() },
+                                        tone: if dec.allowed { StatusTone::Ok } else { StatusTone::Fail },
+                                    }
+                                    if !dec.effective_path.is_empty() {
+                                        code { "{dec.effective_path}" }
+                                    }
+                                    if !dec.reason.is_empty() {
+                                        span { class: "mute", "{dec.reason}" }
+                                    }
+                                }
+                                if !dec.requirements.is_empty() {
+                                    div { class: "tag-list", style: "margin-bottom:8px",
+                                        span { class: "mute", style: "font-size:var(--site-font-tiny)", "Requirements:" }
+                                        for req_item in &dec.requirements {
+                                            Badge { label: req_item.clone(), tone: StatusTone::Warn }
+                                        }
+                                    }
+                                }
+                                if !dec.trace.is_empty() {
+                                    table {
+                                        thead { tr { th { "Step" } th { "Source" } th { "Outcome" } th { "Detail" } } }
+                                        tbody {
+                                            for (idx, step) in dec.trace.iter().enumerate() {
+                                                {
+                                                    let st_tone = match step.outcome.to_ascii_lowercase().as_str() {
+                                                        "allow" | "allowed" | "match" => StatusTone::Ok,
+                                                        "deny" | "denied" => StatusTone::Fail,
+                                                        _ => StatusTone::None,
+                                                    };
+                                                    rsx! {
+                                                        tr { class: "acl-trace-row",
+                                                            td { class: "mute", "{idx + 1}" }
+                                                            td { code { "{step.source}" } }
+                                                            td { Badge { label: step.outcome.clone(), tone: st_tone } }
+                                                            td { "{step.detail}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if sub() == "doctor" {
                     h2 { class: "settings-title", "Doctor & ACL Audit" }
                     div { class: "gbox", style: "margin-bottom:var(--s4)",
                         div { class: "gbox-head",
@@ -2146,11 +2799,95 @@ pub fn SiteAdminPage(
                         match &current.doctor {
                             LoadState::Ready(doc) => rsx! {
                                 div { class: "gbox-body",
-                                    Badge {
-                                        label: if doc.ok { "healthy".to_owned() } else { "issues detected".to_owned() },
-                                        tone: if doc.ok { StatusTone::Ok } else { StatusTone::Warn },
+                                    div { class: "inline-actions", style: "margin-bottom:10px",
+                                        Badge {
+                                            label: if doc.ok { "healthy".to_owned() } else { "issues detected".to_owned() },
+                                            tone: if doc.ok { StatusTone::Ok } else { StatusTone::Warn },
+                                        }
+                                        span { class: "mute", "{doc.checks.len()} check(s)" }
                                     }
-                                    pre { style: "margin-top:10px;overflow:auto", "{serde_json::to_string_pretty(doc).unwrap_or_default()}" }
+                                    if !doc.stats.is_empty() {
+                                        div { class: "kpis", style: "margin-bottom:12px",
+                                            for (k, v) in &doc.stats {
+                                                {
+                                                    let disp = if let Some(n) = v.as_u64() {
+                                                        if k.contains("bytes") || k.contains("size") {
+                                                            format_bytes(n)
+                                                        } else {
+                                                            n.to_string()
+                                                        }
+                                                    } else if let Some(s) = v.as_str() {
+                                                        s.to_owned()
+                                                    } else {
+                                                        v.to_string()
+                                                    };
+                                                    rsx! {
+                                                        div { class: "kpi",
+                                                            span { class: "label", "{k.replace('_', \" \")}" }
+                                                            span { class: "val", "{disp}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !doc.checks.is_empty() {
+                                    table {
+                                        thead { tr { th { "Check" } th { "Status" } th { "Detail" } } }
+                                        tbody {
+                                            for (idx, chk) in doc.checks.iter().enumerate() {
+                                                {
+                                                    let name = chk
+                                                        .get("name")
+                                                        .or_else(|| chk.get("check"))
+                                                        .or_else(|| chk.get("id"))
+                                                        .and_then(|v| v.as_str())
+                                                        .map(ToOwned::to_owned)
+                                                        .unwrap_or_else(|| format!("check-{}", idx + 1));
+                                                    let ok_flag = chk
+                                                        .get("ok")
+                                                        .and_then(|v| v.as_bool())
+                                                        .or_else(|| {
+                                                            chk.get("status").and_then(|v| v.as_str()).map(|s| {
+                                                                matches!(s.to_ascii_lowercase().as_str(), "ok" | "pass" | "passed" | "healthy")
+                                                            })
+                                                        })
+                                                        .unwrap_or(true);
+                                                    let status_lbl = chk
+                                                        .get("status")
+                                                        .and_then(|v| v.as_str())
+                                                        .map(ToOwned::to_owned)
+                                                        .unwrap_or_else(|| if ok_flag { "ok".to_owned() } else { "fail".to_owned() });
+                                                    let detail = chk
+                                                        .get("detail")
+                                                        .or_else(|| chk.get("message"))
+                                                        .or_else(|| chk.get("error"))
+                                                        .and_then(|v| v.as_str())
+                                                        .map(ToOwned::to_owned)
+                                                        .unwrap_or_else(|| {
+                                                            if chk.is_string() {
+                                                                chk.as_str().unwrap_or_default().to_owned()
+                                                            } else {
+                                                                String::new()
+                                                            }
+                                                        });
+                                                    rsx! {
+                                                        tr {
+                                                            td { b { "{name}" } }
+                                                            td {
+                                                                Badge {
+                                                                    label: status_lbl,
+                                                                    tone: if ok_flag { StatusTone::Ok } else { StatusTone::Fail },
+                                                                }
+                                                            }
+                                                            td { class: "mute", "{detail}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             _ => rsx! { div { class: "gbox-body empty", "Loading doctor report…" } },
@@ -2159,12 +2896,57 @@ pub fn SiteAdminPage(
 
                     div { class: "gbox",
                         div { class: "gbox-head", span { "ACL Audit Log" } }
+                        div { class: "gbox-body", style: "border-bottom:1px solid var(--line)",
+                            div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                input { placeholder: "Principal…", value: "{audit_principal}", oninput: move |e| audit_principal.set(e.value()) }
+                                input { placeholder: "Path…", value: "{audit_path}", oninput: move |e| audit_path.set(e.value()) }
+                                input { placeholder: "Action…", value: "{audit_action}", oninput: move |e| audit_action.set(e.value()) }
+                                label { class: "inline-actions", style: "gap:5px;font-size:var(--site-font-tiny)",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: audit_denied_only(),
+                                        onchange: move |_| audit_denied_only.set(!audit_denied_only()),
+                                    }
+                                    span { "Denied only" }
+                                }
+                                {
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm primary",
+                                            onclick: move |_| {
+                                                let p = audit_principal().trim().to_owned();
+                                                let pa = audit_path().trim().to_owned();
+                                                let ac = audit_action().trim().to_owned();
+                                                let filter = AclAuditFilter {
+                                                    principal: (!p.is_empty()).then_some(p),
+                                                    path: (!pa.is_empty()).then_some(pa),
+                                                    action: (!ac.is_empty()).then_some(ac),
+                                                    denied_only: audit_denied_only(),
+                                                    limit: Some(50),
+                                                };
+                                                let client = c.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    if let Err(e) = st.load_acl_audit_filtered(&client, filter).await {
+                                                        on_flash.call(Flash::error(e.message));
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            "Filter"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         match &current.acl_audit {
                             LoadState::Ready(entries) if !entries.is_empty() => rsx! {
                                 table {
-                                    thead { tr { th { "Time" } th { "Actor" } th { "Action" } th { "Resource" } th { "Result" } } }
+                                    thead { tr { th { "Time" } th { "Principal" } th { "Action" } th { "Path" } th { "Result" } } }
                                     tbody {
-                                        for e in entries.iter().take(40) {
+                                        for e in entries.iter().take(50) {
                                             tr {
                                                 td { class: "mute", "{rel_time(&e.at)}" }
                                                 td { "{e.actor}" }
@@ -2186,16 +2968,99 @@ pub fn SiteAdminPage(
                     }
                 } else if sub() == "users" {
                     h2 { class: "settings-title", "Users ({ov.users.len()})" }
+                    div { class: "gbox", style: "margin-bottom:var(--s4)",
+                        div { class: "gbox-head", span { "Create User" } }
+                        div { class: "gbox-body",
+                            div { class: "stack",
+                                div { class: "fields",
+                                    label { "username" }
+                                    input { placeholder: "alice", value: "{new_user_name}", oninput: move |e| new_user_name.set(e.value()) }
+                                    label { "display name" }
+                                    input { placeholder: "Alice Smith", value: "{new_user_display}", oninput: move |e| new_user_display.set(e.value()) }
+                                    label { "email" }
+                                    input { placeholder: "alice@example.com", value: "{new_user_email}", oninput: move |e| new_user_email.set(e.value()) }
+                                }
+                                label { class: "choice",
+                                    input { r#type: "checkbox", checked: new_user_admin(), onchange: move |_| new_user_admin.set(!new_user_admin()) }
+                                    b { "Site administrator" }
+                                    span { "grant full site administration privileges" }
+                                }
+                                div { class: "actions",
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                onclick: move |_| {
+                                                    let uname = new_user_name().trim().to_owned();
+                                                    if uname.is_empty() {
+                                                        return;
+                                                    }
+                                                    let dn = new_user_display().trim().to_owned();
+                                                    let em = new_user_email().trim().to_owned();
+                                                    let req = CreateUserReq {
+                                                        username: uname,
+                                                        display_name: dn,
+                                                        email: em,
+                                                        is_admin: new_user_admin(),
+                                                    };
+                                                    let client = c.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.create_user(&client, req).await {
+                                                            Ok(r) => {
+                                                                new_user_name.set(String::new());
+                                                                new_user_display.set(String::new());
+                                                                new_user_email.set(String::new());
+                                                                new_user_admin.set(false);
+                                                                on_flash.call(Flash::success(r.message));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Create user"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     div { class: "gbox",
                         table {
-                            thead { tr { th { "Username" } th { "Name" } th { "Radicle DID" } th { "Role" } } }
+                            thead { tr { th { "Username" } th { "Name" } th { "Radicle DID" } th { "Role" } th { "" } } }
                             tbody {
                                 for u in &ov.users {
-                                    tr {
-                                        td { b { "{u.username}" } }
-                                        td { "{u.full_name}" }
-                                        td { code { "{u.radicle_did.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
-                                        td { Badge { label: if u.is_admin { "admin".to_owned() } else { "user".to_owned() }, tone: if u.is_admin { StatusTone::Ok } else { StatusTone::None } } }
+                                    {
+                                        let uname_del = u.username.clone();
+                                        let c_del = transport.clone();
+                                        rsx! {
+                                            tr {
+                                                td { b { "{u.username}" } }
+                                                td { "{u.full_name}" }
+                                                td { code { "{u.radicle_did.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
+                                                td { Badge { label: if u.is_admin { "admin".to_owned() } else { "user".to_owned() }, tone: if u.is_admin { StatusTone::Ok } else { StatusTone::None } } }
+                                                td {
+                                                    ConfirmButton {
+                                                        label: "Delete".to_owned(),
+                                                        on_confirm: move |_| {
+                                                            let client = c_del.clone();
+                                                            let un = uname_del.clone();
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.delete_user(&client, &un).await {
+                                                                    Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2228,7 +3093,7 @@ pub fn SiteAdminPage(
                                     tr {
                                         td { b { "{r.full_name}" } }
                                         td { Badge { label: if r.private { "private".to_owned() } else { "public".to_owned() }, tone: if r.private { StatusTone::Warn } else { StatusTone::None } } }
-                                        td { if r.radicle_published { "yes" } else { "—" } }
+                                        td { if !r.private && r.radicle_published { "yes" } else { "—" } }
                                         td { "{r.mirrors.len()}" }
                                     }
                                 }

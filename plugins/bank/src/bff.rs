@@ -1,16 +1,30 @@
 //! BFF plugin & pooled HTTP client with Host header, SQLite pins migration, closures, tokens, and GC for `bank`.
 
-use crate::protocol::{
-    ArtifactEntry, BankOverview, CacheStorageOverview, CacheSummary, CreateBankTokenReq,
-    CreateCacheReq, CreatedBankToken, IssuedToken, LfsOverview, OciRepoSummary, PathListResult,
-    PathRetentionState, PinEntry, PinTokenStatus, PruneReq, PutPinReq, SYSTEMS, StorePathItem,
-    UpdateCacheReq, VALIDITIES,
+use crate::bff_ext::{
+    discover_release_repos_sqlite, encode_path_segments, filter_public_caches_in_analytics,
+    is_valid_hex64, is_valid_nix_hash, parse_artifact_value, parse_prometheus_metrics,
+    populate_cache_asset_counts, read_artifacts_sqlite, read_cache_config_sqlite,
+    read_lfs_cache_listing, read_oci_cache_listing, read_oci_repos_overview,
+    read_release_refs_sqlite, read_release_repo_sqlite, read_storage_analytics,
+    read_store_path_detail, resolve_oci_digest_sqlite, search_paths_across_caches,
+    validate_oci_ref, validate_oci_repo_slug, validate_rel_path,
 };
+use crate::protocol::{
+    ArtifactEntry, BankMetricsSnapshot, BankOverview, BankSshKeyItem, BulkDeletePathsReq,
+    BulkDeletePinsReq, CacheConfigInfo, CacheRetentionConfig, CacheStorageOverview, CacheSummary,
+    CreateBankSshKeyReq, CreateBankTokenReq, CreateCacheReq, CreatedBankToken, GlobalPathHit,
+    IssuedToken, LfsCacheListing, LfsOverview, OciCacheListing, OciManifestInspect,
+    OciReferrerItem, PathListResult, PathRetentionState, PinEntry, PinTokenStatus,
+    PrunePreviewResult, PruneReq, PruneSamplePath, PutPinReq, PutReleaseRefReq, ReleaseAsset,
+    ReleaseChannelRef, ReleaseRepoView, RevokeJtiReq, SYSTEMS, StorageAnalytics, StorePathDetail,
+    StorePathItem, UpdateCacheReq,
+};
+use crate::state::validate_validity;
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{Path as AxumPath, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    body::{Body, Bytes},
+    extract::{Multipart, Path as AxumPath, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
@@ -20,9 +34,9 @@ use halo_core::format::{
 };
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
-    check_readyz, env_cred_or_path, env_path, env_str, fetch_readyz, proxy_add_ssh_key,
-    proxy_delete_ssh_key, proxy_list_ssh_keys, send_json_with_token, send_text_with_token,
-    unix_now,
+    check_readyz, env_cred_or_path, env_path, env_str, fetch_readyz, proxy_add_ssh_key_body,
+    proxy_delete_ssh_key, proxy_list_ssh_keys_with_query, send_json_with_token,
+    send_text_with_token, unix_now,
 };
 use halo_protocol::{
     ActionResult, CreateSshKeyReq, Identity, PluginManifest, SshKeyItem, UiError,
@@ -195,28 +209,90 @@ impl HaloBffPlugin for BankPlugin {
             .route("/-/pins", get(bank_export_cachix_pins))
             .route("/-/pins/{name}", put(bank_put_cachix_pin))
             .route("/bff/v1/bank/overview", get(bank_overview))
+            .route("/bff/v1/bank/search", get(bank_search_paths))
             .route("/bff/v1/bank/caches", post(bank_create_cache))
             .route(
                 "/bff/v1/bank/caches/{cache}",
                 patch(bank_update_cache).delete(bank_delete_cache),
             )
             .route(
+                "/bff/v1/bank/caches/{cache}/config",
+                get(bank_get_cache_config),
+            )
+            .route(
                 "/bff/v1/bank/caches/{cache}/paths",
                 get(bank_paths).delete(bank_delete_path),
             )
+            .route(
+                "/bff/v1/bank/caches/{cache}/paths/bulk-delete",
+                post(bank_bulk_delete_paths),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/path-detail",
+                get(bank_path_detail),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/narinfo/{hash}",
+                get(bank_download_narinfo),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/nar/{hash}",
+                get(bank_download_nar),
+            )
+            .route("/bff/v1/bank/caches/{cache}/oci", get(bank_list_oci))
+            .route(
+                "/bff/v1/bank/caches/{cache}/oci/manifest",
+                get(bank_inspect_oci_manifest).delete(bank_delete_oci_manifest),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/artifacts",
+                get(bank_list_cache_artifacts).delete(bank_delete_cache_artifact),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/artifacts/upload",
+                post(bank_upload_cache_artifact),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/files/{*path}",
+                get(bank_download_file),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/releases",
+                get(bank_list_releases),
+            )
+            .route(
+                "/bff/v1/bank/caches/{cache}/releases/ref",
+                put(bank_put_release_ref),
+            )
+            .route("/bff/v1/bank/caches/{cache}/lfs", get(bank_list_lfs))
+            .route(
+                "/bff/v1/bank/caches/{cache}/lfs/download",
+                get(bank_download_lfs),
+            )
             .route("/bff/v1/bank/pins", put(bank_put_pin))
+            .route("/bff/v1/bank/pins/bulk-delete", post(bank_bulk_delete_pins))
             .route("/bff/v1/bank/pins/{name}", delete(bank_delete_global_pin))
             .route("/bff/v1/bank/pins/{cache}/{name}", delete(bank_delete_pin))
             .route(
                 "/bff/v1/bank/tokens",
                 get(bank_list_tokens).post(bank_create_token),
             )
+            .route(
+                "/bff/v1/bank/tokens/revoke-jti",
+                post(bank_revoke_external_jti),
+            )
             .route("/bff/v1/bank/tokens/{id}", delete(bank_revoke_token))
             .route("/bff/v1/bank/pin-token", get(bank_get_pin_token))
             .route("/bff/v1/bank/pin-token/reveal", post(bank_reveal_pin_token))
             .route("/bff/v1/bank/clean", post(bank_clean))
+            .route("/bff/v1/bank/clean/preview", post(bank_clean_preview))
             .route("/bff/v1/bank/gc", post(bank_trigger_gc))
             .route("/bff/v1/bank/gc-all", post(bank_gc_all))
+            .route(
+                "/bff/v1/bank/ssh-keys",
+                get(bank_list_ssh_keys).post(bank_add_ssh_key),
+            )
+            .route("/bff/v1/bank/ssh-keys/{id}", delete(bank_delete_ssh_key))
             .with_state(state))
     }
 
@@ -228,10 +304,24 @@ impl HaloBffPlugin for BankPlugin {
         })
     }
 
-    fn list_ssh_keys(&self, _id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
+    fn list_ssh_keys(&self, id: Identity) -> Option<BoxFuture<'_, BffResult<Vec<SshKeyItem>>>> {
         Some(Box::pin(async move {
             let hdrs = self.extra_headers();
-            proxy_list_ssh_keys(&self.http, &self.token, &self.config.url, &hdrs).await
+            let query = if id.is_admin_for("bank") {
+                Some("subject=all".to_owned())
+            } else {
+                id.user
+                    .as_deref()
+                    .map(|u| format!("subject={}", encode_segment(u)))
+            };
+            proxy_list_ssh_keys_with_query(
+                &self.http,
+                &self.token,
+                &self.config.url,
+                query.as_deref(),
+                &hdrs,
+            )
+            .await
         }))
     }
 
@@ -242,7 +332,20 @@ impl HaloBffPlugin for BankPlugin {
     ) -> Option<BoxFuture<'_, BffResult<SshKeyItem>>> {
         Some(Box::pin(async move {
             let hdrs = self.extra_headers();
-            proxy_add_ssh_key(&self.http, &self.token, &self.config.url, &req, &hdrs).await
+            let body = serde_json::json!({
+                "name": req.title,
+                "public_key": req.public_key,
+            });
+            proxy_add_ssh_key_body(
+                &self.http,
+                &self.token,
+                &self.config.url,
+                &req.title,
+                &req.public_key,
+                &body,
+                &hdrs,
+            )
+            .await
         }))
     }
 
@@ -263,6 +366,27 @@ impl HaloBffPlugin for BankPlugin {
     }
 }
 
+async fn require_cache_read(
+    state: &BankRouteState,
+    headers: &HeaderMap,
+    cache: &str,
+) -> BffResult<bool> {
+    if !validate_cache_name(cache) {
+        return Err(BffError::bad_request("invalid cache name"));
+    }
+    let is_admin = state.host.identity(headers).is_admin_for("bank");
+    let ov = state.backend.overview().await?;
+    let is_public = ov
+        .caches
+        .iter()
+        .find(|c| c.name == cache)
+        .is_some_and(|c| c.is_public);
+    if !is_admin && !is_public {
+        let _ = state.host.require_admin(headers, "bank")?;
+    }
+    Ok(is_public)
+}
+
 async fn bank_overview(
     State(state): State<Arc<BankRouteState>>,
     headers: HeaderMap,
@@ -271,7 +395,7 @@ async fn bank_overview(
     let mut ov = state.backend.overview().await?;
     if !is_admin {
         ov.caches.retain(|c| c.is_public);
-        let public_names: BTreeSet<String> = ov.caches.iter().map(|c| c.name.clone()).collect();
+        let public_names: HashSet<String> = ov.caches.iter().map(|c| c.name.clone()).collect();
         for p in &mut ov.pins {
             if p.caches.is_empty() && !p.cache.is_empty() {
                 p.caches.push(p.cache.clone());
@@ -282,8 +406,26 @@ async fn bank_overview(
         ov.pins.retain(|p| !p.caches.is_empty());
         ov.artifacts
             .retain(|a| public_names.contains(a.cache.as_str()));
+        ov.oci_repos
+            .retain(|r| public_names.contains(r.cache.as_str()));
+        filter_public_caches_in_analytics(&mut ov.analytics, &public_names);
+        ov.metrics = None;
     }
     Ok(Json(ov))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn bank_search_paths(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> BffResult<Json<Vec<GlobalPathHit>>> {
+    let is_admin = state.host.identity(&headers).is_admin_for("bank");
+    Ok(Json(state.backend.search_paths(&q.q, is_admin)))
 }
 
 #[derive(Deserialize)]
@@ -308,18 +450,7 @@ async fn bank_paths(
     AxumPath(cache): AxumPath<String>,
     Query(q): Query<BankPathsQuery>,
 ) -> BffResult<Json<PathListResult>> {
-    let is_admin = state.host.identity(&headers).is_admin_for("bank");
-    if !is_admin {
-        let ov = state.backend.overview().await?;
-        let is_public = ov
-            .caches
-            .iter()
-            .find(|c| c.name == cache)
-            .is_some_and(|c| c.is_public);
-        if !is_public {
-            let _ = state.host.require_admin(&headers, "bank")?;
-        }
-    }
+    let _ = require_cache_read(&state, &headers, &cache).await?;
     Ok(Json(
         state
             .backend
@@ -339,6 +470,58 @@ struct DeletePathQuery {
     path: String,
 }
 
+async fn bank_path_detail(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<DeletePathQuery>,
+) -> BffResult<Json<StorePathDetail>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(state.backend.get_path_detail(&cache, &q.path).await?))
+}
+
+async fn bank_download_narinfo(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath((cache, hash)): AxumPath<(String, String)>,
+) -> BffResult<Response> {
+    let is_public = require_cache_read(&state, &headers, &cache).await?;
+    let clean = hash.strip_suffix(".narinfo").unwrap_or(&hash);
+    if !is_valid_nix_hash(clean) {
+        return Err(BffError::bad_request("invalid store path hash"));
+    }
+    let url = format!(
+        "{}/{}/{clean}.narinfo",
+        state.backend.base_url,
+        encode_segment(&cache)
+    );
+    state
+        .backend
+        .proxy_stream_get(&url, is_public, Some(&format!("{clean}.narinfo")))
+        .await
+}
+
+async fn bank_download_nar(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath((cache, hash)): AxumPath<(String, String)>,
+) -> BffResult<Response> {
+    let is_public = require_cache_read(&state, &headers, &cache).await?;
+    let clean = hash.strip_suffix(".nar").unwrap_or(&hash);
+    if !is_valid_nix_hash(clean) {
+        return Err(BffError::bad_request("invalid store path hash"));
+    }
+    let url = format!(
+        "{}/{}/nar/{clean}.nar",
+        state.backend.base_url,
+        encode_segment(&cache)
+    );
+    state
+        .backend
+        .proxy_stream_get(&url, is_public, Some(&format!("{clean}.nar")))
+        .await
+}
+
 async fn bank_delete_path(
     State(state): State<Arc<BankRouteState>>,
     headers: HeaderMap,
@@ -347,6 +530,18 @@ async fn bank_delete_path(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "bank")?;
     Ok(Json(state.backend.delete_path(&cache, &q.path).await?))
+}
+
+async fn bank_bulk_delete_paths(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Json(req): Json<BulkDeletePathsReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(
+        state.backend.bulk_delete_paths(&cache, &req.paths).await?,
+    ))
 }
 
 async fn bank_create_cache(
@@ -358,6 +553,15 @@ async fn bank_create_cache(
     Ok(Json(state.backend.create_cache(&req).await?))
 }
 
+async fn bank_get_cache_config(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+) -> BffResult<Json<CacheConfigInfo>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(state.backend.get_cache_config(&cache).await?))
+}
+
 async fn bank_update_cache(
     State(state): State<Arc<BankRouteState>>,
     headers: HeaderMap,
@@ -365,9 +569,7 @@ async fn bank_update_cache(
     Json(req): Json<UpdateCacheReq>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "bank")?;
-    Ok(Json(
-        state.backend.update_cache(&cache, req.is_public).await?,
-    ))
+    Ok(Json(state.backend.configure_cache(&cache, &req).await?))
 }
 
 async fn bank_delete_cache(
@@ -377,6 +579,320 @@ async fn bank_delete_cache(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "bank")?;
     Ok(Json(state.backend.delete_cache(&cache).await?))
+}
+
+async fn bank_bulk_delete_pins(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<BulkDeletePinsReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.bulk_delete_pins(&req.names).await?))
+}
+
+async fn bank_list_oci(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+) -> BffResult<Json<OciCacheListing>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(state.backend.list_oci(&cache)))
+}
+
+#[derive(Deserialize)]
+struct OciManifestQuery {
+    repo: String,
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+async fn bank_inspect_oci_manifest(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<OciManifestQuery>,
+) -> BffResult<Json<OciManifestInspect>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(
+        state
+            .backend
+            .inspect_oci_manifest(&cache, &q.repo, &q.reference)
+            .await?,
+    ))
+}
+
+async fn bank_delete_oci_manifest(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<OciManifestQuery>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(
+        state
+            .backend
+            .delete_oci_manifest(&cache, &q.repo, &q.reference)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct CacheArtifactsQuery {
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+async fn bank_list_cache_artifacts(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<CacheArtifactsQuery>,
+) -> BffResult<Json<Vec<ArtifactEntry>>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(
+        state
+            .backend
+            .list_cache_artifacts(
+                &cache,
+                q.prefix.as_deref(),
+                q.kind.as_deref(),
+                q.repo.as_deref(),
+                q.platform.as_deref(),
+                q.limit.unwrap_or(200).min(1000),
+                q.offset.unwrap_or(0),
+            )
+            .await?,
+    ))
+}
+
+async fn bank_delete_cache_artifact(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<DeletePathQuery>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.delete_artifact(&cache, &q.path).await?))
+}
+
+async fn bank_upload_cache_artifact(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    mut multipart: Multipart,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    let mut remote_path = String::new();
+    let mut file_name = String::new();
+    let mut content_type: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut platform: Option<String> = None;
+    let mut ttl: Option<String> = None;
+    let mut immutable = false;
+    let mut data: Option<Bytes> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| BffError::bad_request(format!("multipart error: {e}")))?
+    {
+        match field.name() {
+            Some("path") => remote_path = field.text().await.unwrap_or_default().trim().to_owned(),
+            Some("kind") => {
+                let v = field.text().await.unwrap_or_default().trim().to_owned();
+                if !v.is_empty() {
+                    kind = Some(v);
+                }
+            }
+            Some("platform") => {
+                let v = field.text().await.unwrap_or_default().trim().to_owned();
+                if !v.is_empty() {
+                    platform = Some(v);
+                }
+            }
+            Some("ttl") => {
+                let v = field.text().await.unwrap_or_default().trim().to_owned();
+                if !v.is_empty() {
+                    ttl = Some(v);
+                }
+            }
+            Some("immutable") => {
+                let v = field.text().await.unwrap_or_default();
+                immutable = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+            }
+            Some("file") => {
+                if let Some(fname) = field.file_name() {
+                    file_name = fname.to_owned();
+                }
+                content_type = field.content_type().map(str::to_owned);
+                data = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|e| BffError::bad_request(format!("upload read failed: {e}")))?,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let body = data.ok_or_else(|| BffError::bad_request("missing file field"))?;
+    let target = if !remote_path.is_empty() {
+        remote_path
+    } else {
+        file_name
+    };
+    Ok(Json(
+        state
+            .backend
+            .upload_artifact(
+                &cache,
+                &target,
+                content_type.as_deref(),
+                kind.as_deref(),
+                platform.as_deref(),
+                ttl.as_deref(),
+                immutable,
+                body,
+            )
+            .await?,
+    ))
+}
+
+async fn bank_download_file(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath((cache, raw_path)): AxumPath<(String, String)>,
+) -> BffResult<Response> {
+    let is_public = require_cache_read(&state, &headers, &cache).await?;
+    let path = raw_path.trim_start_matches('/');
+    if !validate_rel_path(path) {
+        return Err(BffError::bad_request("invalid artifact path"));
+    }
+    let url = format!(
+        "{}/{}/files/{}",
+        state.backend.base_url,
+        encode_segment(&cache),
+        encode_path_segments(path)
+    );
+    let fname = path.rsplit('/').next();
+    state.backend.proxy_stream_get(&url, is_public, fname).await
+}
+
+async fn bank_list_releases(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+) -> BffResult<Json<Vec<ReleaseRepoView>>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(state.backend.list_cache_releases(&cache).await?))
+}
+
+async fn bank_put_release_ref(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Json(req): Json<PutReleaseRefReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.put_release_ref(&cache, &req).await?))
+}
+
+async fn bank_list_lfs(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+) -> BffResult<Json<LfsCacheListing>> {
+    let _ = require_cache_read(&state, &headers, &cache).await?;
+    Ok(Json(state.backend.list_cache_lfs(&cache)))
+}
+
+#[derive(Deserialize)]
+struct LfsDownloadQuery {
+    repo: String,
+    oid: String,
+}
+
+async fn bank_download_lfs(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(cache): AxumPath<String>,
+    Query(q): Query<LfsDownloadQuery>,
+) -> BffResult<Response> {
+    let is_public = require_cache_read(&state, &headers, &cache).await?;
+    if !validate_rel_path(&q.repo) || !q.repo.contains('/') || !is_valid_hex64(&q.oid) {
+        return Err(BffError::bad_request("invalid LFS repo or oid"));
+    }
+    let url = format!(
+        "{}/{}/lfs/{}/objects/{}",
+        state.backend.base_url,
+        encode_segment(&cache),
+        encode_path_segments(&q.repo),
+        q.oid
+    );
+    state
+        .backend
+        .proxy_stream_get(&url, is_public, Some(&q.oid))
+        .await
+}
+
+async fn bank_revoke_external_jti(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RevokeJtiReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.revoke_external_jti(&req).await?))
+}
+
+async fn bank_clean_preview(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<CleanQuery>,
+) -> BffResult<Json<PrunePreviewResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.preview_prune(q.cache.as_deref()).await?))
+}
+
+async fn bank_list_ssh_keys(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<Vec<BankSshKeyItem>>> {
+    let id = state.host.require_signed_in(&headers)?;
+    Ok(Json(state.backend.list_bank_ssh_keys(&id).await?))
+}
+
+async fn bank_add_ssh_key(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateBankSshKeyReq>,
+) -> BffResult<Json<BankSshKeyItem>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    Ok(Json(state.backend.add_bank_ssh_key(&req).await?))
+}
+
+async fn bank_delete_ssh_key(
+    State(state): State<Arc<BankRouteState>>,
+    headers: HeaderMap,
+    AxumPath(key_id): AxumPath<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "bank")?;
+    state.backend.delete_ssh_key(&key_id).await?;
+    Ok(Json(ActionResult {
+        ok: true,
+        message: "SSH key removed".to_owned(),
+        redirect: None,
+    }))
 }
 
 async fn bank_put_pin(
@@ -939,6 +1455,7 @@ impl BankBackend {
         let pins = if let Some(db_path) = &self.server_db
             && db_path.is_file()
         {
+            populate_cache_asset_counts(db_path, &mut caches);
             enrich_caches_and_pins_from_sqlite(db_path, &mut caches, &raw_pins)
                 .unwrap_or_else(|_| fallback_pins_from_raw(&raw_pins))
         } else {
@@ -976,59 +1493,34 @@ impl BankBackend {
                     .or_else(|| val.as_array())
             {
                 for a in arr {
-                    artifacts.push(ArtifactEntry {
-                        cache: c.name.clone(),
-                        path: a
-                            .get("path")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_owned(),
-                        size_bytes: a
-                            .get("size_bytes")
-                            .or_else(|| a.get("size"))
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                        sha256: a
-                            .get("sha256")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_owned(),
-                        updated_at: a
-                            .get("updated_at")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_owned(),
-                    });
+                    artifacts.push(parse_artifact_value(&c.name, a));
                 }
+            } else if let Some(db_path) = &self.server_db
+                && db_path.is_file()
+            {
+                artifacts.extend(read_artifacts_sqlite(
+                    db_path, &c.name, None, None, None, None, 100, 0,
+                ));
             }
         }
 
-        let oci_repos = match send_json_with_token::<serde_json::Value>(
-            &self.http,
-            &self.token,
-            Method::GET,
-            &format!("{}/v2/_catalog", self.base_url),
-            None,
-            &hdrs,
-        )
-        .await
+        let oci_repos = if let Some(db_path) = &self.server_db
+            && db_path.is_file()
         {
-            Ok(val) => val
-                .get("repositories")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .map(|name| OciRepoSummary {
-                            name: name.to_owned(),
-                            tags: Vec::new(),
-                            manifest_count: 0,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
+            read_oci_repos_overview(db_path)
+        } else {
+            Vec::new()
         };
+
+        let analytics = if let Some(db_path) = &self.server_db
+            && db_path.is_file()
+        {
+            read_storage_analytics(db_path)
+        } else {
+            StorageAnalytics::default()
+        };
+
+        let metrics = self.fetch_metrics().await;
 
         let ov = BankOverview {
             caches,
@@ -1038,9 +1530,241 @@ impl BankBackend {
             oci_repos,
             lfs,
             readyz,
+            analytics,
+            metrics,
         };
         self.cache.put_json(KEY, &ov).await;
         Ok(ov)
+    }
+
+    pub async fn fetch_metrics(&self) -> Option<BankMetricsSnapshot> {
+        let url = format!("{}/metrics", self.base_url);
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(2));
+        if let Some(tok) = self.token.get() {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(ref h) = self.host_header {
+            req = req.header("host", h.as_str());
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = resp.text().await.ok()?;
+        Some(parse_prometheus_metrics(&text))
+    }
+
+    pub fn search_paths(&self, query: &str, include_private: bool) -> Vec<GlobalPathHit> {
+        let Some(db_path) = &self.server_db else {
+            return Vec::new();
+        };
+        if !db_path.is_file() {
+            return Vec::new();
+        }
+        search_paths_across_caches(db_path, query, include_private, 50)
+    }
+
+    pub async fn get_path_detail(
+        &self,
+        cache: &str,
+        store_path: &str,
+    ) -> BffResult<StorePathDetail> {
+        if !validate_cache_name(cache) || !validate_store_path(store_path) {
+            return Err(BffError::bad_request("invalid cache or store path"));
+        }
+        let Some(db_path) = &self.server_db else {
+            return Err(BffError::internal("bank database is not configured"));
+        };
+        if !db_path.is_file() {
+            return Err(BffError::internal("bank database is not available"));
+        }
+        let raw_pins = self.load_raw_pins(&[cache.to_owned()]).await;
+        let held_by_pins = read_bank_paths_with_pins(db_path, cache, &raw_pins)
+            .ok()
+            .and_then(|items| items.into_iter().find(|i| i.store_path == store_path))
+            .map(|i| i.held_by_pins)
+            .unwrap_or_default();
+        let mut detail = read_store_path_detail(db_path, cache, store_path, held_by_pins)
+            .map_err(|e| BffError::internal(format!("bank sqlite read failed: {e}")))?
+            .ok_or_else(|| BffError::not_found("store path not found"))?;
+        if is_valid_nix_hash(&detail.hash) {
+            let hdrs = self.extra_headers();
+            let url = format!(
+                "{}/{}/{}.narinfo",
+                self.base_url,
+                encode_segment(cache),
+                detail.hash
+            );
+            if let Ok(raw) =
+                send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await
+            {
+                detail.raw_narinfo = Some(raw);
+            }
+        }
+        Ok(detail)
+    }
+
+    pub async fn bulk_delete_paths(
+        &self,
+        cache: &str,
+        paths: &[String],
+    ) -> BffResult<ActionResult> {
+        if !validate_cache_name(cache) {
+            return Err(BffError::bad_request("invalid cache name"));
+        }
+        if paths.is_empty() {
+            return Err(BffError::bad_request("no paths selected"));
+        }
+        let Some(db_path) = &self.server_db else {
+            return Err(BffError::internal("bank database is not configured"));
+        };
+        if !db_path.is_file() {
+            return Err(BffError::internal("bank database is not available"));
+        }
+        let raw_pins = self.load_raw_pins(&[cache.to_owned()]).await;
+        let items = read_bank_paths_with_pins(db_path, cache, &raw_pins)
+            .map_err(|e| BffError::internal(format!("bank sqlite read failed: {e}")))?;
+        let state_by_path: HashMap<String, Option<PathRetentionState>> =
+            items.into_iter().map(|i| (i.store_path, i.state)).collect();
+
+        let mut deletable = Vec::new();
+        let mut skipped = 0usize;
+        for sp in paths {
+            if !validate_store_path(sp) {
+                continue;
+            }
+            match state_by_path.get(sp).copied().flatten() {
+                Some(PathRetentionState::Pinned | PathRetentionState::Needed) => skipped += 1,
+                Some(_) => deletable.push(sp.as_str()),
+                None => {}
+            }
+        }
+
+        let mut deleted = 0usize;
+        if !deletable.is_empty() {
+            let conn = open_readwrite_sqlite(db_path)
+                .map_err(|e| BffError::internal(format!("bank sqlite open failed: {e}")))?;
+            for sp in deletable {
+                let n = conn
+                    .execute(
+                        "DELETE FROM object
+                         WHERE store_path = ?1
+                           AND cache_id = (SELECT id FROM cache WHERE name = ?2 AND deleted_at IS NULL)",
+                        params![sp, cache],
+                    )
+                    .map_err(|e| BffError::internal(format!("bulk delete failed: {e}")))?;
+                deleted += n;
+            }
+            self.cache.invalidate("bank:overview").await;
+        }
+        let msg = if skipped > 0 {
+            format!("deleted {deleted} path(s); skipped {skipped} pinned/needed")
+        } else {
+            format!("deleted {deleted} path(s)")
+        };
+        Ok(ActionResult {
+            ok: true,
+            message: msg,
+            redirect: None,
+        })
+    }
+
+    pub async fn bulk_delete_pins(&self, names: &[String]) -> BffResult<ActionResult> {
+        if names.is_empty() {
+            return Err(BffError::bad_request("no pins selected"));
+        }
+        let mut removed = 0usize;
+        for name in names {
+            if validate_pin_name(name) && self.delete_pin(None, name).await.is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(ActionResult {
+            ok: true,
+            message: format!("unpinned {removed} pin(s)"),
+            redirect: None,
+        })
+    }
+
+    pub async fn proxy_stream_get(
+        &self,
+        url: &str,
+        is_public: bool,
+        filename: Option<&str>,
+    ) -> BffResult<Response> {
+        let mut resp_opt = None;
+        for attempt in 0..2 {
+            let mut req = self.http.get(url);
+            if let Some(tok) = self.token.get() {
+                req = req.bearer_auth(tok);
+            }
+            if let Some(ref h) = self.host_header {
+                req = req.header("host", h.as_str());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("upstream download failed: {e}")))?;
+            if resp.status() == StatusCode::UNAUTHORIZED
+                && attempt == 0
+                && self.token.path().is_some()
+            {
+                self.token.reload();
+                continue;
+            }
+            resp_opt = Some(resp);
+            break;
+        }
+        let resp =
+            resp_opt.ok_or_else(|| BffError::unauthorized("upstream rejected credentials"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(BffError::from_upstream_response(status, &text));
+        }
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let content_len = resp
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let body = Body::from_stream(resp.bytes_stream());
+        let mut out = Response::new(body);
+        *out.status_mut() = StatusCode::OK;
+        let hdrs = out.headers_mut();
+        if let Ok(hv) = HeaderValue::from_str(&content_type) {
+            hdrs.insert(header::CONTENT_TYPE, hv);
+        }
+        if let Some(cl) = content_len
+            && let Ok(hv) = HeaderValue::from_str(&cl)
+        {
+            hdrs.insert(header::CONTENT_LENGTH, hv);
+        }
+        if let Some(fname) = filename {
+            let safe: String = fname
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
+                .collect();
+            if !safe.is_empty()
+                && let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe}\""))
+            {
+                hdrs.insert(header::CONTENT_DISPOSITION, hv);
+            }
+        }
+        hdrs.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(if is_public {
+                "public, max-age=60"
+            } else {
+                "no-store"
+            }),
+        );
+        Ok(out)
     }
 
     pub async fn list_paths(
@@ -1237,7 +1961,7 @@ impl BankBackend {
         })
     }
 
-    pub async fn update_cache(&self, cache: &str, is_public: bool) -> BffResult<ActionResult> {
+    pub async fn get_cache_config(&self, cache: &str) -> BffResult<CacheConfigInfo> {
         if !validate_cache_name(cache) {
             return Err(BffError::bad_request(
                 "cache names are a-z, 0-9 and -, up to 50",
@@ -1249,7 +1973,141 @@ impl BankBackend {
             self.base_url,
             encode_segment(cache)
         );
-        let body = serde_json::json!({ "is_public": is_public });
+        match send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await
+        {
+            Ok(val) => {
+                let retention_period = val.get("retention_period").and_then(|v| {
+                    if v.as_str() == Some("Global") {
+                        Some(CacheRetentionConfig::Global)
+                    } else {
+                        v.get("Period").and_then(|p| p.as_u64()).map(|secs| {
+                            CacheRetentionConfig::Period(secs.min(u32::MAX as u64) as u32)
+                        })
+                    }
+                });
+                Ok(CacheConfigInfo {
+                    substituter_endpoint: val
+                        .get("substituter_endpoint")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    api_endpoint: val
+                        .get("api_endpoint")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    public_key: val
+                        .get("public_key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    is_public: val
+                        .get("is_public")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    store_dir: val
+                        .get("store_dir")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("/nix/store")
+                        .to_owned(),
+                    priority: val.get("priority").and_then(|v| v.as_i64()).unwrap_or(41) as i32,
+                    upstream_cache_key_names: val
+                        .get("upstream_cache_key_names")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    retention_period,
+                })
+            }
+            Err(err) => {
+                if let Some(db_path) = &self.server_db
+                    && db_path.is_file()
+                    && let Some(cfg) = read_cache_config_sqlite(db_path, cache)
+                {
+                    return Ok(cfg);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn update_cache(&self, cache: &str, is_public: bool) -> BffResult<ActionResult> {
+        self.configure_cache(
+            cache,
+            &UpdateCacheReq {
+                is_public: Some(is_public),
+                ..UpdateCacheReq::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn configure_cache(
+        &self,
+        cache: &str,
+        req: &UpdateCacheReq,
+    ) -> BffResult<ActionResult> {
+        if !validate_cache_name(cache) {
+            return Err(BffError::bad_request(
+                "cache names are a-z, 0-9 and -, up to 50",
+            ));
+        }
+        let mut payload = serde_json::Map::new();
+        if let Some(is_public) = req.is_public {
+            payload.insert("is_public".to_owned(), serde_json::json!(is_public));
+        }
+        if let Some(priority) = req.priority {
+            payload.insert("priority".to_owned(), serde_json::json!(priority));
+        }
+        if let Some(ref store_dir) = req.store_dir {
+            let trimmed = store_dir.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('/') {
+                return Err(BffError::bad_request("store_dir must be an absolute path"));
+            }
+            payload.insert("store_dir".to_owned(), serde_json::json!(trimmed));
+        }
+        if let Some(ref keys) = req.upstream_cache_key_names {
+            let cleaned: Vec<String> = keys
+                .iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            payload.insert(
+                "upstream_cache_key_names".to_owned(),
+                serde_json::json!(cleaned),
+            );
+        }
+        if let Some(ref ret) = req.retention_period {
+            let val = match ret {
+                CacheRetentionConfig::Global => serde_json::json!("Global"),
+                CacheRetentionConfig::Period(secs) => serde_json::json!({ "Period": secs }),
+            };
+            payload.insert("retention_period".to_owned(), val);
+        }
+        if req.rotate_keypair {
+            payload.insert("keypair".to_owned(), serde_json::json!("Generate"));
+        }
+        if payload.is_empty() {
+            return Err(BffError::bad_request("no configuration changes specified"));
+        }
+
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/_api/v1/cache-config/{}",
+            self.base_url,
+            encode_segment(cache)
+        );
+        let body = serde_json::Value::Object(payload);
         let _ = send_text_with_token(
             &self.http,
             &self.token,
@@ -1260,11 +2118,548 @@ impl BankBackend {
         )
         .await?;
         self.cache.invalidate("bank:overview").await;
+        let msg = if req.rotate_keypair {
+            "signing keypair rotated".to_owned()
+        } else if req.is_public.is_some()
+            && req.priority.is_none()
+            && req.store_dir.is_none()
+            && req.upstream_cache_key_names.is_none()
+            && req.retention_period.is_none()
+        {
+            "visibility updated".to_owned()
+        } else {
+            "cache configuration updated".to_owned()
+        };
         Ok(ActionResult {
             ok: true,
-            message: "visibility updated".to_owned(),
+            message: msg,
             redirect: None,
         })
+    }
+
+    pub fn list_oci(&self, cache: &str) -> OciCacheListing {
+        let Some(db_path) = &self.server_db else {
+            return OciCacheListing::default();
+        };
+        if !db_path.is_file() {
+            return OciCacheListing::default();
+        }
+        read_oci_cache_listing(db_path, cache)
+    }
+
+    pub async fn inspect_oci_manifest(
+        &self,
+        cache: &str,
+        repo: &str,
+        reference: &str,
+    ) -> BffResult<OciManifestInspect> {
+        if !validate_cache_name(cache)
+            || !validate_oci_repo_slug(repo)
+            || !validate_oci_ref(reference)
+        {
+            return Err(BffError::bad_request(
+                "invalid OCI cache, repo, or reference",
+            ));
+        }
+        let url = format!(
+            "{}/v2/{}/{}/manifests/{}",
+            self.base_url,
+            encode_segment(cache),
+            encode_path_segments(repo),
+            encode_segment(reference)
+        );
+        let accept = "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/json";
+        let mut resp_opt = None;
+        for attempt in 0..2 {
+            let mut req = self.http.get(&url).header(header::ACCEPT, accept);
+            if let Some(tok) = self.token.get() {
+                req = req.bearer_auth(tok);
+            }
+            if let Some(ref h) = self.host_header {
+                req = req.header("host", h.as_str());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("OCI manifest fetch failed: {e}")))?;
+            if resp.status() == StatusCode::UNAUTHORIZED
+                && attempt == 0
+                && self.token.path().is_some()
+            {
+                self.token.reload();
+                continue;
+            }
+            resp_opt = Some(resp);
+            break;
+        }
+        let resp =
+            resp_opt.ok_or_else(|| BffError::unauthorized("upstream rejected credentials"))?;
+        let status = resp.status();
+        let hdr_digest = resp
+            .headers()
+            .get("docker-content-digest")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let media_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/vnd.oci.image.manifest.v1+json")
+            .to_owned();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(BffError::from_upstream_response(status, &text));
+        }
+        let manifest_json: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }));
+        let digest = hdr_digest
+            .or_else(|| {
+                self.server_db
+                    .as_deref()
+                    .filter(|p| p.is_file())
+                    .and_then(|db| resolve_oci_digest_sqlite(db, cache, repo, reference))
+            })
+            .unwrap_or_else(|| reference.to_owned());
+
+        let mut referrers = Vec::new();
+        if digest.starts_with("sha256:") {
+            let ref_url = format!(
+                "{}/v2/{}/{}/referrers/{}",
+                self.base_url,
+                encode_segment(cache),
+                encode_path_segments(repo),
+                encode_segment(&digest)
+            );
+            let hdrs = self.extra_headers();
+            if let Ok(val) = send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &ref_url,
+                None,
+                &hdrs,
+            )
+            .await
+                && let Some(arr) = val.get("manifests").and_then(|v| v.as_array())
+            {
+                for item in arr {
+                    let annotations = item
+                        .get("annotations")
+                        .and_then(|v| v.as_object())
+                        .map(|obj| {
+                            obj.iter()
+                                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    referrers.push(OciReferrerItem {
+                        digest: item
+                            .get("digest")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        media_type: item
+                            .get("mediaType")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        artifact_type: item
+                            .get("artifactType")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                        size_bytes: item.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                        annotations,
+                    });
+                }
+            }
+        }
+
+        Ok(OciManifestInspect {
+            repo: repo.to_owned(),
+            reference: reference.to_owned(),
+            digest,
+            media_type,
+            manifest_json,
+            referrers,
+        })
+    }
+
+    pub async fn delete_oci_manifest(
+        &self,
+        cache: &str,
+        repo: &str,
+        reference: &str,
+    ) -> BffResult<ActionResult> {
+        if !validate_cache_name(cache)
+            || !validate_oci_repo_slug(repo)
+            || !validate_oci_ref(reference)
+        {
+            return Err(BffError::bad_request(
+                "invalid OCI cache, repo, or reference",
+            ));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/v2/{}/{}/manifests/{}",
+            self.base_url,
+            encode_segment(cache),
+            encode_path_segments(repo),
+            encode_segment(reference)
+        );
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        self.cache.invalidate("bank:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("deleted OCI {repo}:{reference}"),
+            redirect: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_cache_artifacts(
+        &self,
+        cache: &str,
+        prefix: Option<&str>,
+        kind: Option<&str>,
+        repo: Option<&str>,
+        platform: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> BffResult<Vec<ArtifactEntry>> {
+        if !validate_cache_name(cache) {
+            return Err(BffError::bad_request("invalid cache name"));
+        }
+        let mut params = vec![format!("limit={limit}"), format!("offset={offset}")];
+        if let Some(p) = prefix.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("prefix={}", encode_segment(p)));
+        }
+        if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("kind={}", encode_segment(k)));
+        }
+        if let Some(r) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("repo={}", encode_segment(r)));
+        }
+        if let Some(pl) = platform.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("platform={}", encode_segment(pl)));
+        }
+        let url = format!(
+            "{}/{}/artifacts?{}",
+            self.base_url,
+            encode_segment(cache),
+            params.join("&")
+        );
+        let hdrs = self.extra_headers();
+        match send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await
+        {
+            Ok(val) => {
+                let arr = val
+                    .get("artifacts")
+                    .and_then(|v| v.as_array())
+                    .or_else(|| val.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(arr.iter().map(|a| parse_artifact_value(cache, a)).collect())
+            }
+            Err(err) => {
+                if let Some(db_path) = &self.server_db
+                    && db_path.is_file()
+                {
+                    return Ok(read_artifacts_sqlite(
+                        db_path, cache, prefix, kind, repo, platform, limit, offset,
+                    ));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_artifact(
+        &self,
+        cache: &str,
+        path: &str,
+        content_type: Option<&str>,
+        kind: Option<&str>,
+        platform: Option<&str>,
+        ttl: Option<&str>,
+        immutable: bool,
+        body: Bytes,
+    ) -> BffResult<ActionResult> {
+        let clean = path.trim().trim_start_matches('/');
+        if !validate_cache_name(cache) || !validate_rel_path(clean) {
+            return Err(BffError::bad_request("invalid cache or artifact path"));
+        }
+        let url = format!(
+            "{}/{}/files/{}",
+            self.base_url,
+            encode_segment(cache),
+            encode_path_segments(clean)
+        );
+        let ct = content_type
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("application/octet-stream");
+        for attempt in 0..2 {
+            let mut req = self
+                .http
+                .put(&url)
+                .header(header::CONTENT_TYPE, ct)
+                .body(body.clone());
+            if let Some(tok) = self.token.get() {
+                req = req.bearer_auth(tok);
+            }
+            if let Some(ref h) = self.host_header {
+                req = req.header("host", h.as_str());
+            }
+            if let Some(k) = kind.filter(|s| !s.trim().is_empty()) {
+                req = req.header("x-bank-kind", k.trim());
+            }
+            if let Some(pl) = platform.filter(|s| !s.trim().is_empty()) {
+                req = req.header("x-bank-platform", pl.trim());
+            }
+            if let Some(t) = ttl.filter(|s| !s.trim().is_empty()) {
+                req = req.header("x-bank-ttl", t.trim());
+            }
+            if immutable {
+                req = req.header("x-bank-immutable", "true");
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("artifact upload failed: {e}")))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status == StatusCode::UNAUTHORIZED && attempt == 0 && self.token.path().is_some() {
+                self.token.reload();
+                continue;
+            }
+            if !status.is_success() {
+                return Err(BffError::from_upstream_response(status, &text));
+            }
+            self.cache.invalidate("bank:overview").await;
+            return Ok(ActionResult {
+                ok: true,
+                message: format!("uploaded {clean}"),
+                redirect: None,
+            });
+        }
+        Err(BffError::unauthorized("upstream rejected credentials"))
+    }
+
+    pub async fn delete_artifact(&self, cache: &str, path: &str) -> BffResult<ActionResult> {
+        let clean = path.trim().trim_start_matches('/');
+        if !validate_cache_name(cache) || !validate_rel_path(clean) {
+            return Err(BffError::bad_request("invalid cache or artifact path"));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/{}/files/{}",
+            self.base_url,
+            encode_segment(cache),
+            encode_path_segments(clean)
+        );
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        self.cache.invalidate("bank:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("deleted {clean}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn list_cache_releases(&self, cache: &str) -> BffResult<Vec<ReleaseRepoView>> {
+        if !validate_cache_name(cache) {
+            return Err(BffError::bad_request("invalid cache name"));
+        }
+        let repos = if let Some(db_path) = &self.server_db
+            && db_path.is_file()
+        {
+            discover_release_repos_sqlite(db_path, cache)
+        } else {
+            Vec::new()
+        };
+        let hdrs = self.extra_headers();
+        let mut views = Vec::new();
+        for repo in repos {
+            let url = format!(
+                "{}/{}/releases/{}",
+                self.base_url,
+                encode_segment(cache),
+                encode_path_segments(&repo)
+            );
+            let sqlite_refs = self
+                .server_db
+                .as_deref()
+                .filter(|p| p.is_file())
+                .map(|db| read_release_refs_sqlite(db, cache, &repo))
+                .unwrap_or_default();
+            let ref_meta: HashMap<String, ReleaseChannelRef> = sqlite_refs
+                .iter()
+                .map(|r| (r.channel.clone(), r.clone()))
+                .collect();
+
+            if let Ok(val) = send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &url,
+                None,
+                &hdrs,
+            )
+            .await
+            {
+                let mut refs = Vec::new();
+                if let Some(obj) = val.get("refs").and_then(|v| v.as_object()) {
+                    for (ch, tgt) in obj {
+                        let target = tgt.as_str().unwrap_or("").to_owned();
+                        let meta = ref_meta.get(ch);
+                        refs.push(ReleaseChannelRef {
+                            channel: ch.clone(),
+                            target,
+                            updated_by: meta.and_then(|m| m.updated_by.clone()),
+                            updated_at: meta.map(|m| m.updated_at.clone()).unwrap_or_default(),
+                        });
+                    }
+                }
+                let mut releases: BTreeMap<String, Vec<ReleaseAsset>> = BTreeMap::new();
+                if let Some(rel_obj) = val.get("releases").and_then(|v| v.as_object()) {
+                    for (tag, arr_val) in rel_obj {
+                        let mut assets = Vec::new();
+                        if let Some(arr) = arr_val.as_array() {
+                            for a in arr {
+                                let name = a
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_owned();
+                                assets.push(ReleaseAsset {
+                                    tag: tag.clone(),
+                                    path: format!("releases/{repo}/{tag}/{name}"),
+                                    name,
+                                    url: a
+                                        .get("url")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                    sha256: a
+                                        .get("sha256")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                    blake3: a
+                                        .get("blake3")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                    size_bytes: a
+                                        .get("size")
+                                        .or_else(|| a.get("size_bytes"))
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0),
+                                    content_type: a
+                                        .get("content_type")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                    platform: a
+                                        .get("platform")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_owned),
+                                    signature: a
+                                        .get("signature")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_owned),
+                                    immutable: a
+                                        .get("immutable")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(true),
+                                    created_at: a
+                                        .get("created_at")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                        releases.insert(tag.clone(), assets);
+                    }
+                }
+                views.push(ReleaseRepoView {
+                    repo,
+                    refs,
+                    releases,
+                });
+            } else if let Some(db_path) = &self.server_db
+                && db_path.is_file()
+            {
+                views.push(read_release_repo_sqlite(db_path, cache, &repo));
+            }
+        }
+        Ok(views)
+    }
+
+    pub async fn put_release_ref(
+        &self,
+        cache: &str,
+        req: &PutReleaseRefReq,
+    ) -> BffResult<ActionResult> {
+        let repo = req.repo.trim();
+        let channel = req.channel.trim();
+        let target = req.target.trim();
+        if !validate_cache_name(cache)
+            || !validate_rel_path(repo)
+            || !repo.contains('/')
+            || !validate_rel_path(channel)
+            || channel.contains('/')
+            || !validate_rel_path(target)
+            || target.contains('/')
+        {
+            return Err(BffError::bad_request(
+                "invalid cache, repo, channel, or target tag",
+            ));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/{}/releases/{}/-/refs/{}",
+            self.base_url,
+            encode_segment(cache),
+            encode_path_segments(repo),
+            encode_segment(channel)
+        );
+        let body = serde_json::json!({ "target": target });
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PUT,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("updated {repo} {channel} -> {target}"),
+            redirect: None,
+        })
+    }
+
+    pub fn list_cache_lfs(&self, cache: &str) -> LfsCacheListing {
+        let Some(db_path) = &self.server_db else {
+            return LfsCacheListing::default();
+        };
+        if !db_path.is_file() {
+            return LfsCacheListing::default();
+        }
+        read_lfs_cache_listing(db_path, cache)
     }
 
     pub async fn delete_cache(&self, cache: &str) -> BffResult<ActionResult> {
@@ -1614,15 +3009,34 @@ impl BankBackend {
                 "cache names are a-z, 0-9 and -, up to 50",
             ));
         }
-        if !validate_token_subject(&req.sub) || !VALIDITIES.contains(&req.validity.as_str()) {
+        if !validate_token_subject(&req.sub) {
             return Err(BffError::bad_request("token names are a-z, 0-9, _ and -"));
         }
-        let is_admin_tok = req.access.eq_ignore_ascii_case("admin");
-        let is_push = is_admin_tok
-            || req.access.eq_ignore_ascii_case("push")
-            || req.access.eq_ignore_ascii_case("pull and push");
-        let access_label = if is_push { "pull and push" } else { "pull" };
-        let label = format!("{}:{}:{}:{}", req.cache, access_label, req.validity, actor);
+        if !validate_validity(&req.validity) {
+            return Err(BffError::bad_request(
+                "validity must be a duration such as 12h, 30d, 1y",
+            ));
+        }
+        let low_access = req.access.trim().to_ascii_lowercase();
+        let is_admin_tok = low_access == "admin";
+        let is_delete = is_admin_tok || low_access == "delete" || low_access.contains("delete");
+        let is_push = is_delete || low_access == "push" || low_access == "pull and push";
+        let access_label = if is_admin_tok {
+            "admin"
+        } else if is_delete {
+            "pull, push, delete"
+        } else if is_push {
+            "pull and push"
+        } else {
+            "pull"
+        };
+        let label = format!(
+            "{}:{}:{}:{}",
+            req.cache,
+            access_label,
+            req.validity.trim(),
+            actor
+        );
 
         let mut args = vec![
             "token",
@@ -1632,7 +3046,7 @@ impl BankBackend {
             "--name",
             label.as_str(),
             "--validity",
-            req.validity.as_str(),
+            req.validity.trim(),
             "--read",
             req.cache.as_str(),
             "--json",
@@ -1641,8 +3055,22 @@ impl BankBackend {
             args.push("--write");
             args.push(req.cache.as_str());
         }
+        if is_delete {
+            args.push("--delete");
+            args.push(req.cache.as_str());
+        }
         if is_admin_tok {
             args.push("--admin");
+        }
+        let alg_clean = req.alg.as_deref().map(str::trim).unwrap_or("");
+        if !alg_clean.is_empty() {
+            let normalized = match alg_clean.to_ascii_lowercase().as_str() {
+                "hs512" => "hs512",
+                "mldsa65" | "ml-dsa-65" => "mldsa65",
+                _ => return Err(BffError::bad_request("unsupported signing algorithm")),
+            };
+            args.push("--alg");
+            args.push(normalized);
         }
         let stdout = self.run_bank_admin(&args).await?;
         let val: serde_json::Value = serde_json::from_str(&stdout)
@@ -1658,7 +3086,7 @@ impl BankBackend {
             );
             let _ = conn.execute(
                 "INSERT INTO tokens (cache, sub, access, validity, created, by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![req.cache, req.sub, access_label, req.validity, utc_now_rfc3339(), actor],
+                params![req.cache, req.sub, access_label, req.validity.trim(), utc_now_rfc3339(), actor],
             );
         }
 
@@ -1688,6 +3116,118 @@ impl BankBackend {
             ok: true,
             message: format!("token {id} revoked"),
             redirect: None,
+        })
+    }
+
+    pub async fn revoke_external_jti(&self, req: &RevokeJtiReq) -> BffResult<ActionResult> {
+        let jti = req.jti.trim();
+        if jti.is_empty() || jti.len() > 256 || jti.chars().any(char::is_control) {
+            return Err(BffError::bad_request("invalid JTI"));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/internal/revocations", self.base_url);
+        let mut payload = serde_json::json!({
+            "jti": jti,
+            "revoked": true,
+        });
+        if let Some(sub) = req
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload["subject"] = serde_json::json!(sub);
+        }
+        if let Some(exp) = req.expires_at {
+            payload["expires_at"] = serde_json::json!(exp);
+        }
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&payload),
+            &hdrs,
+        )
+        .await?;
+        self.cache.invalidate("bank:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("revoked external JTI {jti}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn preview_prune(&self, cache_name: Option<&str>) -> BffResult<PrunePreviewResult> {
+        if let Some(c) = cache_name
+            && !validate_cache_name(c)
+        {
+            return Err(BffError::bad_request("invalid cache name"));
+        }
+        let Some(db_path) = &self.server_db else {
+            return Ok(PrunePreviewResult {
+                cache: cache_name.map(str::to_owned),
+                ..PrunePreviewResult::default()
+            });
+        };
+        if !db_path.is_file() {
+            return Ok(PrunePreviewResult {
+                cache: cache_name.map(str::to_owned),
+                ..PrunePreviewResult::default()
+            });
+        }
+        let targets: Vec<String> = match cache_name {
+            Some(c) => vec![c.to_owned()],
+            None => vec!["bresilla".to_owned(), "packages".to_owned()],
+        };
+        let raw_pins = self.load_raw_pins(&targets).await;
+        if raw_pins.is_empty() {
+            return Ok(PrunePreviewResult {
+                cache: cache_name.map(str::to_owned),
+                ..PrunePreviewResult::default()
+            });
+        }
+
+        let cutoff_secs = unix_now() - 86_400;
+        let mut count = 0usize;
+        let mut reclaimable_bytes = 0u64;
+        let mut samples: Vec<PruneSamplePath> = Vec::new();
+
+        for target in targets {
+            if !is_pruned_cache(&target) {
+                continue;
+            }
+            let conn = open_readonly_sqlite(db_path)
+                .map_err(|e| BffError::internal(format!("bank sqlite open failed: {e}")))?;
+            let objects = read_cache_objects_by_name(&conn, &target)
+                .map_err(|e| BffError::internal(format!("bank sqlite read failed: {e}")))?;
+            let (pinned_by, needed_by) = resolve_closure(&objects, &raw_pins);
+            if pinned_by.is_empty() {
+                continue;
+            }
+            for o in objects {
+                if !pinned_by.contains_key(&o.store_path)
+                    && !needed_by.contains_key(&o.store_path)
+                    && parse_iso_to_epoch(&o.created_at).unwrap_or(0) < cutoff_secs
+                {
+                    count += 1;
+                    reclaimable_bytes = reclaimable_bytes.saturating_add(o.nar_size);
+                    samples.push(PruneSamplePath {
+                        cache: target.clone(),
+                        store_path: o.store_path,
+                        nar_size_bytes: o.nar_size,
+                        created_at: o.created_at,
+                    });
+                }
+            }
+        }
+        samples.sort_by_key(|a| std::cmp::Reverse(a.nar_size_bytes));
+        samples.truncate(25);
+        Ok(PrunePreviewResult {
+            cache: cache_name.map(str::to_owned),
+            count,
+            reclaimable_bytes,
+            sample_paths: samples,
         })
     }
 
@@ -1822,17 +3362,150 @@ impl BankBackend {
 
     pub async fn list_ssh_keys(&self) -> BffResult<Vec<SshKeyItem>> {
         let hdrs = self.extra_headers();
-        proxy_list_ssh_keys(&self.http, &self.token, &self.base_url, &hdrs).await
+        proxy_list_ssh_keys_with_query(
+            &self.http,
+            &self.token,
+            &self.base_url,
+            Some("subject=all"),
+            &hdrs,
+        )
+        .await
     }
 
     pub async fn add_ssh_key(&self, req: &CreateSshKeyReq) -> BffResult<SshKeyItem> {
         let hdrs = self.extra_headers();
-        proxy_add_ssh_key(&self.http, &self.token, &self.base_url, req, &hdrs).await
+        let body = serde_json::json!({
+            "name": req.title,
+            "public_key": req.public_key,
+        });
+        proxy_add_ssh_key_body(
+            &self.http,
+            &self.token,
+            &self.base_url,
+            &req.title,
+            &req.public_key,
+            &body,
+            &hdrs,
+        )
+        .await
     }
 
     pub async fn delete_ssh_key(&self, id: &str) -> BffResult<()> {
         let hdrs = self.extra_headers();
         proxy_delete_ssh_key(&self.http, &self.token, &self.base_url, id, &hdrs).await
+    }
+
+    pub async fn list_bank_ssh_keys(&self, id: &Identity) -> BffResult<Vec<BankSshKeyItem>> {
+        let hdrs = self.extra_headers();
+        let query = if id.is_admin_for("bank") {
+            "subject=all".to_owned()
+        } else if let Some(user) = id.user.as_deref() {
+            format!("subject={}", encode_segment(user))
+        } else {
+            String::new()
+        };
+        let url = if query.is_empty() {
+            format!("{}/api/v1/auth/ssh-keys", self.base_url)
+        } else {
+            format!("{}/api/v1/auth/ssh-keys?{query}", self.base_url)
+        };
+        let val: serde_json::Value =
+            send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await?;
+        let arr = val
+            .get("ssh_keys")
+            .or_else(|| val.get("keys"))
+            .and_then(|v| v.as_array())
+            .or_else(|| val.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr
+            .into_iter()
+            .map(|item| BankSshKeyItem {
+                id: item
+                    .get("id")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                name: item
+                    .get("name")
+                    .or_else(|| item.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("key")
+                    .to_owned(),
+                fingerprint: item
+                    .get("fingerprint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+                subject: item
+                    .get("subject")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+                admin: item.get("admin").and_then(|v| v.as_bool()).unwrap_or(false),
+                created_at: item
+                    .get("created_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+            .collect())
+    }
+
+    pub async fn add_bank_ssh_key(&self, req: &CreateBankSshKeyReq) -> BffResult<BankSshKeyItem> {
+        let name = req.name.trim();
+        let pubkey = req.public_key.trim();
+        if name.is_empty() || pubkey.is_empty() {
+            return Err(BffError::bad_request("name and public key are required"));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/auth/ssh-keys", self.base_url);
+        let mut body = serde_json::json!({
+            "name": name,
+            "public_key": pubkey,
+        });
+        if let Some(admin) = req.admin {
+            body["admin"] = serde_json::json!(admin);
+        }
+        let val: serde_json::Value = send_json_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(BankSshKeyItem {
+            id: val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("new")
+                .to_owned(),
+            name: val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(name)
+                .to_owned(),
+            fingerprint: val
+                .get("fingerprint")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+            subject: val
+                .get("subject")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+            admin: val
+                .get("admin")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(req.admin.unwrap_or(false)),
+            created_at: val
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+        })
     }
 }
 
@@ -1995,7 +3668,11 @@ fn free_disk_bytes_for(path: &Path) -> u64 {
 
 fn normalize_access_label(raw: &str) -> String {
     let low = raw.trim().to_ascii_lowercase();
-    if low == "push" || low == "pull and push" || low == "admin" {
+    if low == "admin" {
+        "admin".to_owned()
+    } else if low == "delete" || low.contains("delete") {
+        "pull, push, delete".to_owned()
+    } else if low == "push" || low == "pull and push" {
         "pull and push".to_owned()
     } else if low.is_empty() {
         "pull".to_owned()
@@ -2402,6 +4079,7 @@ pub fn read_bank_caches_and_storage(
                 unpinned_count: 0,
                 newest_push: row.get::<_, Option<String>>(4).ok().flatten(),
                 pruned,
+                ..CacheSummary::default()
             })
         })
     {
@@ -3048,6 +4726,260 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.total, 3);
         assert!(remaining.items.iter().all(|i| i.store_path != old_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oci_sqlite_discovery_artifacts_parsing_path_detail_analytics_and_metrics() {
+        let dir = std::env::temp_dir().join(format!("halo-bank-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("server.db");
+        let pins_path = dir.join("pins.json");
+
+        let patch_captured: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let rev_captured: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let ssh_query: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let pc = patch_captured.clone();
+        let rc = rev_captured.clone();
+        let sq = ssh_query.clone();
+
+        let app = Router::new()
+            .route(
+                "/bresilla/artifacts",
+                get(|| async {
+                    Json(serde_json::json!([
+                        {
+                            "path": "ci/build.tar.zst",
+                            "kind": "ci",
+                            "sha256": "aaaa",
+                            "blake3": "bbbb",
+                            "size": 2048,
+                            "content_type": "application/zstd",
+                            "repo": "bresilla/halo",
+                            "ref": "main",
+                            "platform": "x86_64-linux",
+                            "metadata": {"run": 42},
+                            "signature": "bresilla:sig123",
+                            "immutable": true,
+                            "expires_at": "2027-01-01T00:00:00Z",
+                            "created_by": "ci-bot",
+                            "created_at": "2026-12-10T10:00:00Z",
+                            "url": "https://bank.bresilla.com/bresilla/files/ci/build.tar.zst"
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/metrics",
+                get(|| async {
+                    "bank_uptime_seconds 3600.4\nbank_http_requests_total{status_class=\"2xx\"} 120\nbank_http_requests_total{status_class=\"4xx\"} 7\nbank_http_requests_total{status_class=\"5xx\"} 1\nbank_caches_total 2\nbank_blobs_total 5\nbank_artifacts_total 3\nbank_revoked_tokens_total 4\n"
+                }),
+            )
+            .route(
+                "/bresilla/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.narinfo",
+                get(|| async { "StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-app-1.0\nNarSize: 10000\n" }),
+            )
+            .route(
+                "/_api/v1/cache-config/{name}",
+                patch(move |Json(body): Json<serde_json::Value>| {
+                    let cap = pc.clone();
+                    async move {
+                        *cap.lock().unwrap() = Some(body);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/internal/revocations",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = rc.clone();
+                    async move {
+                        *cap.lock().unwrap() = Some(body);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/auth/ssh-keys",
+                get(move |req: axum::extract::Request| {
+                    let cap = sq.clone();
+                    async move {
+                        *cap.lock().unwrap() = req.uri().query().map(str::to_owned);
+                        Json(serde_json::json!({
+                            "ssh_keys": [
+                                {
+                                    "id": "k1",
+                                    "name": "laptop",
+                                    "fingerprint": "SHA256:abc",
+                                    "subject": "bresilla",
+                                    "admin": true,
+                                    "created_at": "2026-12-10T00:00:00Z"
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let root_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-app-1.0";
+        let dep_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-lib-2.0";
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cache (id INTEGER PRIMARY KEY, name TEXT NOT NULL, keypair TEXT, is_public INTEGER NOT NULL, deleted_at TEXT, priority INTEGER, store_dir TEXT, upstream_cache_key_names TEXT, retention_period INTEGER);
+             CREATE TABLE nar (id INTEGER PRIMARY KEY, nar_hash TEXT, nar_size INTEGER NOT NULL, compression TEXT, num_chunks INTEGER);
+             CREATE TABLE chunk (id INTEGER PRIMARY KEY, state TEXT, chunk_size INTEGER, file_size INTEGER);
+             CREATE TABLE chunkref (id INTEGER PRIMARY KEY, nar_id INTEGER NOT NULL, seq INTEGER NOT NULL, chunk_id INTEGER);
+             CREATE TABLE object (id INTEGER PRIMARY KEY, cache_id INTEGER NOT NULL, nar_id INTEGER, store_path TEXT NOT NULL, \"references\" TEXT, system TEXT, deriver TEXT, sigs TEXT, ca TEXT, created_by TEXT, created_at TEXT, last_accessed_at TEXT);
+             CREATE TABLE blob (id INTEGER PRIMARY KEY, state TEXT, sha256 TEXT, blake3 TEXT, size INTEGER);
+             CREATE TABLE oci_manifest (id INTEGER PRIMARY KEY, cache_id INTEGER, repository TEXT, digest TEXT, media_type TEXT, blob_id INTEGER, referenced_blob_ids_json TEXT, subject_digest TEXT, created_by TEXT, created_at TEXT);
+             CREATE TABLE oci_tag (id INTEGER PRIMARY KEY, cache_id INTEGER, repository TEXT, tag TEXT, manifest_id INTEGER, updated_by TEXT, updated_at TEXT);
+             CREATE TABLE oci_manifest_blob (manifest_id INTEGER, blob_id INTEGER);
+             CREATE TABLE lfs_object (id INTEGER PRIMARY KEY, cache_id INTEGER, repo TEXT, oid TEXT, blob_id INTEGER, size INTEGER, created_by TEXT, created_at TEXT);
+
+             INSERT INTO cache VALUES (1, 'bresilla', '', 1, NULL, 40, '/nix/store', '[\"cache.nixos.org-1\"]', 86400);
+             INSERT INTO nar VALUES (1, 'sha256:1111', 10000, 'zstd', 1), (2, 'sha256:2222', 4000, 'zstd', 1);
+             INSERT INTO chunk VALUES (1, 'V', 10000, 2500), (2, 'V', 4000, 1500);
+             INSERT INTO chunkref VALUES (1, 1, 0, 1), (2, 2, 0, 2);
+             INSERT INTO blob VALUES (1, 'V', 'm1', 'b1', 512), (2, 'V', 'l1', 'b2', 4096);
+             INSERT INTO oci_manifest VALUES (1, 1, 'bresilla/halo', 'sha256:deadbeef', 'application/vnd.oci.image.manifest.v1+json', 1, '[2]', NULL, 'ci', '2026-12-12T00:00:00Z');
+             INSERT INTO oci_tag VALUES (1, 1, 'bresilla/halo', 'latest', 1, 'ci', '2026-12-12T00:00:00Z');
+             INSERT INTO oci_manifest_blob VALUES (1, 2);
+             INSERT INTO lfs_object VALUES (1, 1, 'bresilla/assets', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 2, 4096, 'bresilla', '2026-12-12T00:00:00Z');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO object VALUES (1, 1, 1, ?1, ?2, 'x86_64-linux', '/nix/store/xxx.drv', '[\"bresilla:sig\"]', NULL, 'ci', '2026-12-12T00:00:00Z', '2026-12-13T00:00:00Z')",
+            params![root_path, serde_json::to_string(&vec![dep_path]).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO object VALUES (2, 1, 2, ?1, '[]', 'x86_64-linux', NULL, '[]', NULL, 'ci', '2025-01-01T00:00:00Z', NULL)",
+            params![dep_path],
+        )
+        .unwrap();
+        drop(conn);
+
+        std::fs::write(
+            &pins_path,
+            serde_json::json!({
+                "app-pin": { "storePath": root_path, "source": "api", "updated": "2026-12-12T00:00:00Z" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let backend = BankBackend::new(
+            reqwest::Client::new(),
+            format!("http://{addr}"),
+            None,
+            TokenFileLoader::new(None),
+            Some(db_path),
+            "bank".to_owned(),
+            None,
+            None,
+            Some(pins_path),
+            None,
+            TokenFileLoader::new(None),
+            BffCache::new(Duration::from_secs(5), 16),
+        );
+
+        let ov = backend.overview().await.unwrap();
+        assert_eq!(ov.oci_repos.len(), 1);
+        assert_eq!(ov.oci_repos[0].cache, "bresilla");
+        assert_eq!(ov.oci_repos[0].name, "bresilla/halo");
+        assert_eq!(ov.oci_repos[0].tags, vec!["latest".to_owned()]);
+        assert_eq!(ov.oci_repos[0].total_bytes, 4608);
+
+        assert_eq!(ov.artifacts.len(), 1);
+        assert_eq!(ov.artifacts[0].created_at, "2026-12-10T10:00:00Z");
+        assert_eq!(ov.artifacts[0].blake3, "bbbb");
+        assert_eq!(ov.artifacts[0].kind, "ci");
+        assert!(ov.artifacts[0].immutable);
+        assert_eq!(ov.artifacts[0].git_ref.as_deref(), Some("main"));
+
+        assert_eq!(ov.analytics.uncompressed_nar_bytes, 14000);
+        assert_eq!(ov.analytics.compressed_chunk_bytes, 4000);
+        assert_eq!(ov.analytics.top_paths.len(), 2);
+        assert_eq!(ov.analytics.top_paths[0].store_path, root_path);
+
+        let m = ov.metrics.unwrap();
+        assert_eq!(m.uptime_secs, 3600);
+        assert_eq!(m.http_2xx, 120);
+        assert_eq!(m.http_4xx, 7);
+        assert_eq!(m.revoked_tokens_total, 4);
+
+        let detail = backend.get_path_detail("bresilla", dep_path).await.unwrap();
+        assert_eq!(detail.compressed_size, 1500);
+        assert_eq!(detail.referrers, vec![root_path.to_owned()]);
+        assert_eq!(detail.held_by_pins, vec!["app-pin".to_owned()]);
+
+        let root_detail = backend
+            .get_path_detail("bresilla", root_path)
+            .await
+            .unwrap();
+        assert!(root_detail.raw_narinfo.unwrap().contains("NarSize: 10000"));
+        assert_eq!(root_detail.compressed_size, 2500);
+
+        let oci_list = backend.list_oci("bresilla");
+        assert_eq!(oci_list.repos.len(), 1);
+        assert_eq!(oci_list.repos[0].manifests[0].layer_count, 1);
+
+        let lfs_list = backend.list_cache_lfs("bresilla");
+        assert_eq!(lfs_list.objects.len(), 1);
+        assert_eq!(lfs_list.total_bytes, 4096);
+
+        backend
+            .configure_cache(
+                "bresilla",
+                &UpdateCacheReq {
+                    priority: Some(30),
+                    retention_period: Some(CacheRetentionConfig::Period(604_800)),
+                    rotate_keypair: true,
+                    ..UpdateCacheReq::default()
+                },
+            )
+            .await
+            .unwrap();
+        let patched = patch_captured.lock().unwrap().clone().unwrap();
+        assert_eq!(patched["priority"], 30);
+        assert_eq!(
+            patched["retention_period"],
+            serde_json::json!({"Period": 604800})
+        );
+        assert_eq!(patched["keypair"], "Generate");
+
+        backend
+            .revoke_external_jti(&RevokeJtiReq {
+                jti: "ext-jti-9".to_owned(),
+                subject: Some("alice".to_owned()),
+                expires_at: None,
+            })
+            .await
+            .unwrap();
+        let rev = rev_captured.lock().unwrap().clone().unwrap();
+        assert_eq!(rev["jti"], "ext-jti-9");
+        assert_eq!(rev["revoked"], true);
+
+        let mut admin_id = Identity {
+            user: Some("bresilla".to_owned()),
+            ..Identity::default()
+        };
+        admin_id.roles.insert("admin".to_owned());
+        let keys = backend.list_bank_ssh_keys(&admin_id).await.unwrap();
+        assert_eq!(ssh_query.lock().unwrap().as_deref(), Some("subject=all"));
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].subject, "bresilla");
+        assert!(keys[0].admin);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

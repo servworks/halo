@@ -3,7 +3,7 @@
 use super::{IssuedBanner, split_csv};
 use crate::protocol::{
     AddRoleReq, CreateApiKeyReq, CreateOrgReq, InviteUserReq, MintedWarpToken, WarpSnapshot,
-    fmt_when,
+    fmt_when, short_id,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
@@ -69,14 +69,17 @@ pub fn OpsView(
     let mut key_scopes = use_signal(|| "network:read,token:create".to_owned());
     let mut key_ttl = use_signal(|| "90".to_owned());
 
-    // Audit Logs search
+    // Audit Logs search, drawer, and PQ token tombstone revocation
     let mut log_query = use_signal(String::new);
+    let mut expanded_audit = use_signal(|| Option::<u64>::None);
+    let mut revoke_jti = use_signal(String::new);
 
     let active_keys = snap
         .api_keys
         .iter()
         .filter(|k| k.revoked_at.is_none())
         .count();
+    let active_pq_tokens = snap.auth_tokens.iter().filter(|t| !t.revoked).count();
     let cur_tab = tab();
     let audit_verify = store.read().audit_verify.clone();
     let last_audit_ok = audit_verify
@@ -112,6 +115,14 @@ pub fn OpsView(
             count: Some(active_keys.to_string()),
             tone: StatusTone::None,
             active: cur_tab == "keys",
+        },
+        BandTab {
+            id: "tokens".to_owned(),
+            label: "PQ Tokens".to_owned(),
+            icon: "private".to_owned(),
+            count: Some(active_pq_tokens.to_string()),
+            tone: StatusTone::None,
+            active: cur_tab == "tokens",
         },
         BandTab {
             id: "logs".to_owned(),
@@ -156,6 +167,60 @@ pub fn OpsView(
         }
 
         if cur_tab == "system" {
+            if snap.ops.live_health.is_some() || snap.ops.live_metrics.is_some() {
+                {
+                    let lh = snap.ops.live_health.clone().unwrap_or_default();
+                    let lm = snap.ops.live_metrics.clone().unwrap_or_default();
+                    let ws_count = if lm.scraped && lm.ws_connected > 0 {
+                        lm.ws_connected
+                    } else {
+                        lh.ws_connections
+                    };
+                    let healthy = lh.ready || lh.status == "ok" || lh.status == "healthy";
+                    rsx! {
+                        div { class: "kpis",
+                            div { class: "kpi",
+                                span { class: "label", "Live Control Health" }
+                                span { class: "val",
+                                    Badge {
+                                        label: if healthy { "healthy" } else { "degraded" },
+                                        tone: if healthy { StatusTone::Ok } else { StatusTone::Warn }
+                                    }
+                                    if !lh.version.is_empty() {
+                                        span { class: "sub", "{lh.version}" }
+                                    }
+                                }
+                                span { class: "sub",
+                                    "DB: " {if lh.db_ok { "ok" } else { "check" }}
+                                    " · LISTEN: " {if lh.listen_connected { "connected" } else { "polling" }}
+                                }
+                            }
+                            div { class: "kpi",
+                                span { class: "label", "WebSocket Hub" }
+                                span { class: "val", "{ws_count}" }
+                                span { class: "sub", "active agent/edge WS · {lm.devices_online} online" }
+                            }
+                            div { class: "kpi",
+                                span { class: "label", "HTTP Requests" }
+                                span { class: "val", "{lm.http_requests_total}" }
+                                span { class: "sub", if lm.scraped { "live Prometheus scrape" } else { "metrics endpoint idle" } }
+                            }
+                            div { class: "kpi",
+                                span { class: "label", "Auth Failures" }
+                                span { class: "val",
+                                    "{lm.auth_failures_total} "
+                                    Badge {
+                                        label: if lm.auth_failures_total == 0 { "clean" } else { "watch" },
+                                        tone: if lm.auth_failures_total == 0 { StatusTone::Ok } else { StatusTone::Warn }
+                                    }
+                                }
+                                span { class: "sub", "warp_auth_failures_total" }
+                            }
+                        }
+                    }
+                }
+            }
+
             div { class: "cols",
                 div {
                     section { class: "set",
@@ -292,6 +357,10 @@ pub fn OpsView(
                                 a { class: "btn ghost small", href: "/bff/v1/warp/export/ssh-config", download: "warp-ssh-config",
                                     Icon { name: "download".to_owned(), size: 14 }
                                     "SSH Config"
+                                }
+                                a { class: "btn ghost small", href: "/bff/v1/warp/export/audit.ndjson", download: "warp-audit.ndjson",
+                                    Icon { name: "download".to_owned(), size: 14 }
+                                    "Audit NDJSON"
                                 }
                             }
                         }
@@ -761,6 +830,99 @@ pub fn OpsView(
             }
         }
 
+        if cur_tab == "tokens" {
+            div { class: "toolbar",
+                form {
+                    class: "joined",
+                    onsubmit: {
+                        let c = transport.clone();
+                        move |ev: FormEvent| {
+                            ev.prevent_default();
+                            let jti = revoke_jti().trim().to_owned();
+                            if jti.is_empty() {
+                                return;
+                            }
+                            let client = c.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                match st.revoke_auth_token(&client, &jti).await {
+                                    Ok(r) => {
+                                        revoke_jti.set(String::new());
+                                        on_flash.call(Flash::success(r.message));
+                                    }
+                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                }
+                                store.set(st);
+                            });
+                        }
+                    },
+                    input {
+                        placeholder: "Revoke PQ JWT by JTI tombstone…",
+                        value: "{revoke_jti}",
+                        oninput: move |e| revoke_jti.set(e.value()),
+                    }
+                    button { r#type: "submit", class: "danger small", "Revoke JTI" }
+                }
+            }
+
+            section { class: "set",
+                h3 { "Post-Quantum Auth Tokens ({snap.auth_tokens.len()})" }
+                div {
+                    if snap.auth_tokens.is_empty() {
+                        div { class: "empty", "No PQ JWT auth tokens recorded." }
+                    } else {
+                        table {
+                            thead { tr { th { "jti" } th { "name" } th { "subject" } th { "created" } th { "expires" } th { "state" } th { "" } } }
+                            tbody {
+                                for tok in &snap.auth_tokens {
+                                    {
+                                        let jti = tok.id.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            tr {
+                                                td { code { "{short_id(&tok.id, 18)}" } }
+                                                td { b { if tok.name.is_empty() { "—" } else { "{tok.name}" } } }
+                                                td { code { "{tok.subject}" } }
+                                                td { class: "mute", "{fmt_when(Some(&tok.created_at))}" }
+                                                td { class: "mute", "{fmt_when(tok.expires_at.as_deref())}" }
+                                                td {
+                                                    Badge {
+                                                        label: if tok.revoked { "revoked" } else { "active" },
+                                                        tone: if tok.revoked { StatusTone::Fail } else { StatusTone::Ok }
+                                                    }
+                                                }
+                                                td { class: "num",
+                                                    if !tok.revoked {
+                                                        ConfirmButton {
+                                                            label: "Revoke".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c.clone();
+                                                                let id = jti.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.revoke_auth_token(&client, &id).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            }
+                                                        }
+                                                    } else {
+                                                        span { class: "mute", "revoked" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if cur_tab == "logs" {
             {
                 let q = log_query().trim().to_ascii_lowercase();
@@ -822,6 +984,13 @@ pub fn OpsView(
                             }
                             button { r#type: "submit", class: "ghost small", "Verify HMAC chain" }
                         }
+                        a {
+                            class: "btn ghost small",
+                            href: "/bff/v1/warp/export/audit.ndjson",
+                            download: "warp-audit.ndjson",
+                            Icon { name: "download".to_owned(), size: 14 }
+                            "Export NDJSON"
+                        }
                     }
 
                     if let Some(av) = &audit_verify {
@@ -851,6 +1020,7 @@ pub fn OpsView(
                                             th { "resource" }
                                             th { "outcome" }
                                             th { "detail" }
+                                            th { "" }
                                         }
                                     }
                                     tbody {
@@ -861,15 +1031,96 @@ pub fn OpsView(
                                                     "denied" => StatusTone::Warn,
                                                     _ => StatusTone::Fail,
                                                 };
+                                                let seq = l.sequence;
+                                                let is_open = expanded_audit() == Some(seq);
+                                                let before_pretty = l.diff_before.as_deref().map(|raw| {
+                                                    serde_json::from_str::<serde_json::Value>(raw)
+                                                        .and_then(|v| serde_json::to_string_pretty(&v))
+                                                        .unwrap_or_else(|_| raw.to_owned())
+                                                });
+                                                let after_pretty = l.diff_after.as_deref().map(|raw| {
+                                                    serde_json::from_str::<serde_json::Value>(raw)
+                                                        .and_then(|v| serde_json::to_string_pretty(&v))
+                                                        .unwrap_or_else(|_| raw.to_owned())
+                                                });
+                                                let prev_hash_lbl = if l.prev_entry_hash.is_empty() {
+                                                    "genesis".to_owned()
+                                                } else {
+                                                    short_id(&l.prev_entry_hash, 16)
+                                                };
+                                                let entry_hash_lbl = if l.entry_hash.is_empty() {
+                                                    "—".to_owned()
+                                                } else {
+                                                    short_id(&l.entry_hash, 16)
+                                                };
                                                 rsx! {
                                                     tr {
                                                         td { class: "num", "{l.sequence}" }
                                                         td { class: "mute nowrap", "{fmt_when(Some(&l.time))}" }
-                                                        td { code { "{l.actor}" } }
+                                                        td {
+                                                            code { "{l.actor}" }
+                                                            if let Some(ip) = &l.actor_ip {
+                                                                span { class: "sub", code { "{ip}" } }
+                                                            }
+                                                        }
                                                         td { code { "{l.action}" } }
                                                         td { "{l.resource}" }
                                                         td { Badge { label: l.outcome.clone(), tone } }
                                                         td { class: "mute", if l.detail.is_empty() { "—" } else { "{l.detail}" } }
+                                                        td { class: "num",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "ghost small",
+                                                                onclick: move |_| {
+                                                                    if is_open {
+                                                                        expanded_audit.set(None);
+                                                                    } else {
+                                                                        expanded_audit.set(Some(seq));
+                                                                    }
+                                                                },
+                                                                if is_open { "Hide" } else { "Diff" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if is_open {
+                                                        tr { class: "drawer-row",
+                                                            td { colspan: "8",
+                                                                div { class: "inline-actions",
+                                                                    if l.severity_id > 0 {
+                                                                        Badge { label: format!("OCSF severity:{}", l.severity_id), tone: if l.severity_id >= 4 { StatusTone::Fail } else { StatusTone::None } }
+                                                                    }
+                                                                    if l.status_id > 0 {
+                                                                        Badge { label: format!("status:{}", l.status_id), tone: StatusTone::None }
+                                                                    }
+                                                                    if let Some(ip) = &l.actor_ip {
+                                                                        Badge { label: format!("ip:{ip}"), tone: StatusTone::None }
+                                                                    }
+                                                                    if !l.target_type.is_empty() {
+                                                                        Badge { label: format!("target:{}", l.target_type), tone: StatusTone::None }
+                                                                    }
+                                                                }
+                                                                if !l.prev_entry_hash.is_empty() || !l.entry_hash.is_empty() {
+                                                                    div { class: "hash-chain",
+                                                                        span { "Hash chain:" }
+                                                                        code { "{prev_hash_lbl}" }
+                                                                        span { "→" }
+                                                                        code { "{entry_hash_lbl}" }
+                                                                    }
+                                                                }
+                                                                if before_pretty.is_some() || after_pretty.is_some() {
+                                                                    div { class: "diff-grid",
+                                                                        div { class: "diff-pane",
+                                                                            b { "diff_before" }
+                                                                            pre { "{before_pretty.as_deref().unwrap_or(\"null\")}" }
+                                                                        }
+                                                                        div { class: "diff-pane",
+                                                                            b { "diff_after" }
+                                                                            pre { "{after_pretty.as_deref().unwrap_or(\"null\")}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

@@ -6,6 +6,16 @@ use std::collections::BTreeMap;
 
 pub const DEFAULT_SYSTEMS: &[&str] = &["x86_64-linux", "aarch64-linux", "riscv64-linux"];
 
+pub const DISCOVERY_ROOTS: &[&str] = &[
+    "packages",
+    "checks",
+    "hydraJobs",
+    "nixosConfigurations",
+    "darwinConfigurations",
+    "formatter",
+    "devShells",
+];
+
 pub const DAEMON_SECRET_FIELDS: &[(&str, &str)] = &[
     ("bank-token", "bank token that may push to every cache"),
     ("pin-token", "pin token of bank.bresilla.com"),
@@ -20,8 +30,11 @@ pub fn normalize_status(raw: &str) -> String {
         "publishing" | "uploading" => "publishing",
         "succeeded" => "succeeded",
         "cached" => "cached",
+        "reused" => "reused",
         "failed" => "failed",
         "cancelled" | "canceled" => "cancelled",
+        "interrupted" => "interrupted",
+        "unneeded" => "unneeded",
         _ => "skipped",
     }
     .to_owned()
@@ -41,6 +54,26 @@ pub fn is_valid_identifier(raw: &str) -> bool {
         && b[0].is_ascii_alphanumeric()
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+pub fn is_valid_secret_name(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_uppercase()
+        && b.iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+pub fn parse_secret_refs(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c == '\n' || c.is_whitespace()) {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 pub fn is_valid_builder_name(raw: &str) -> bool {
@@ -255,9 +288,23 @@ pub struct ArtifactItem {
     #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub nix_linked: bool,
+    #[serde(default)]
     pub content_type: Option<String>,
     #[serde(default)]
     pub download_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReusedFrom {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub log_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +321,8 @@ pub struct JobDetail {
     pub status: String,
     #[serde(default)]
     pub cached: bool,
+    #[serde(default)]
+    pub reused_from: Option<ReusedFrom>,
     #[serde(default)]
     pub builder: Option<String>,
     #[serde(default)]
@@ -379,9 +428,83 @@ pub struct BuildersState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostkeyCandidateResult {
+    #[serde(default)]
+    pub builder: String,
+    #[serde(default)]
+    pub candidate: String,
+    #[serde(default)]
+    pub saved: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuilderProfile {
+    #[serde(default)]
+    pub package_system: Option<String>,
+    #[serde(default)]
+    pub nix_version: Option<String>,
+    #[serde(default)]
+    pub cores: Option<u32>,
+    #[serde(default)]
+    pub max_jobs: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuilderInventory {
+    #[serde(default)]
+    pub processors_total: Option<u32>,
+    #[serde(default)]
+    pub processors_online: Option<u32>,
+    #[serde(default)]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub store_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub store_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub store_used_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuilderCacheStats {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub limit_bytes: u64,
+    #[serde(default)]
+    pub entries: u64,
+    #[serde(default)]
+    pub evicted_entries: u64,
+    #[serde(default)]
+    pub evicted_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuilderInspectResult {
     #[serde(default)]
     pub package_system: Option<String>,
+    #[serde(default)]
+    pub profile: BuilderProfile,
+    #[serde(default)]
+    pub inventory: BuilderInventory,
+    #[serde(default)]
+    pub caches: Vec<BuilderCacheStats>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuilderPolicy {
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub slots: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +524,10 @@ pub struct SecretStatus {
     pub name: String,
     #[serde(default)]
     pub scope: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default = "default_true")]
@@ -455,6 +582,8 @@ pub struct RepoRulesConfig {
     pub attribute: String,
     #[serde(default)]
     pub lock_file: String,
+    #[serde(default)]
+    pub discovery: Vec<String>,
     #[serde(default)]
     pub cache: RepoRulesCache,
 }
@@ -546,12 +675,148 @@ pub struct PutSecretReq {
     pub name: String,
     pub value: String,
     #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
     pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetSystemReq {
     pub builder_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchRunReq {
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub r#ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerRefReq {
+    pub kind: String,
+    pub r#ref: String,
+    #[serde(default)]
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManifestJobEntry {
+    #[serde(default)]
+    pub attr: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    #[serde(default)]
+    pub alias_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunManifest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub lock_sha256: Option<String>,
+    #[serde(default)]
+    pub disallowed_caches: Vec<String>,
+    #[serde(default)]
+    pub empty_reason: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<ManifestJobEntry>,
+    #[serde(default)]
+    pub raw: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobAttempt {
+    pub id: String,
+    #[serde(default)]
+    pub ordinal: u32,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub builder: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptObservation {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinClaim {
+    pub key: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub cache: Option<String>,
+    #[serde(default)]
+    pub pin_name: Option<String>,
+    #[serde(default)]
+    pub store_path: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferPinReq {
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CastMetrics {
+    pub available: bool,
+    #[serde(default)]
+    pub runs_total: u64,
+    #[serde(default)]
+    pub runs_by_status: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub jobs_total: u64,
+    #[serde(default)]
+    pub jobs_by_status: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub publish_queue_pending: u64,
+    #[serde(default)]
+    pub s3_storage_configured: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedEvent {
+    #[serde(default)]
+    pub seq: Option<String>,
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,12 +2,14 @@
 
 use super::{IssuedBanner, edge_tone};
 use crate::protocol::{
-    AddDomainReq, CreateEdgeReq, CreateRelayReq, MintedWarpToken, WarpSnapshot, fmt_when,
+    AddDomainReq, CreateEdgeReq, CreateRelayReq, MintedWarpToken, WarpSnapshot,
+    build_edge_forward_auth_cmd, fmt_when, format_month_ym, short_id,
 };
 use crate::state::WarpStore;
 use dioxus::prelude::*;
+use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, BandTab, ConfirmButton, Icon, PageBand},
+    kit::{Badge, BandTab, ConfirmButton, CopyButton, Icon, PageBand, SparkPoint, Sparkline},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -61,6 +63,14 @@ pub fn EdgesView(
     let mut rel_name = use_signal(String::new);
     let mut rel_url = use_signal(String::new);
     let mut rel_reg = use_signal(|| "eu-central".to_owned());
+
+    let mut fa_url = use_signal(|| "http://127.0.0.1:9091/api/authz/forward-auth".to_owned());
+    let mut fa_headers = use_signal(|| "Remote-User,Remote-Groups,Remote-Email".to_owned());
+    let mut fa_redirect = use_signal(|| "https://auth.bresilla.com".to_owned());
+    let mut fa_secret = use_signal(String::new);
+    let mut jwks_url = use_signal(String::new);
+    let mut jwks_issuer = use_signal(String::new);
+    let mut jwks_aud = use_signal(String::new);
 
     let cur_tab = tab();
     let tabs = vec![
@@ -178,7 +188,7 @@ pub fn EdgesView(
                         div { class: "empty", "No public edges registered." }
                     } else {
                         table {
-                            thead { tr { th { "edge" } th { "domain" } th { "status" } th { "capacity" } th { "heartbeat" } th { "" } } }
+                            thead { tr { th { "edge" } th { "domain" } th { "status" } th { "cert expiry" } th { "tunnels" } th { "heartbeat" } th { "" } } }
                             tbody {
                                 for ed in &snap.edges {
                                     {
@@ -186,6 +196,18 @@ pub fn EdgesView(
                                         let eid_del = ed.id.clone();
                                         let c1 = transport.clone();
                                         let c2 = transport.clone();
+                                        let hb_pts: Vec<SparkPoint> = snap
+                                            .edge_heartbeats
+                                            .iter()
+                                            .filter(|h| h.edge_id == ed.id)
+                                            .rev()
+                                            .take(24)
+                                            .map(|h| SparkPoint {
+                                                label: fmt_when(Some(&h.recorded_at)),
+                                                value: h.active_tunnels as f64,
+                                                display: format!("{} tunnels", h.active_tunnels),
+                                            })
+                                            .collect();
                                         rsx! {
                                             tr {
                                                 td {
@@ -194,7 +216,21 @@ pub fn EdgesView(
                                                 }
                                                 td { code { "*.{ed.domain}" } }
                                                 td { Badge { label: ed.status.clone(), tone: edge_tone(&ed.status) } }
-                                                td { "{ed.active_tunnels} / {ed.capacity_limit}" }
+                                                td {
+                                                    if let Some(cv) = &ed.cert_valid_until {
+                                                        Badge { label: fmt_when(Some(cv)), tone: StatusTone::Ok }
+                                                    } else {
+                                                        span { class: "mute", "—" }
+                                                    }
+                                                }
+                                                td {
+                                                    div { class: "inline-actions",
+                                                        span { "{ed.active_tunnels} / {ed.capacity_limit}" }
+                                                        if hb_pts.len() >= 2 {
+                                                            Sparkline { points: hb_pts, width: 72, height: 22 }
+                                                        }
+                                                    }
+                                                }
                                                 td { class: "mute", "{fmt_when(ed.last_heartbeat_at.as_deref())}" }
                                                 td { class: "num",
                                                     details { class: "menu",
@@ -239,6 +275,56 @@ pub fn EdgesView(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            {
+                let ctrl = if snap.ops.control_url.is_empty() {
+                    "https://warp.bresilla.com"
+                } else {
+                    snap.ops.control_url.as_str()
+                };
+                let dom = if snap.ops.edge_domain.is_empty() {
+                    "bresilla.app"
+                } else {
+                    snap.ops.edge_domain.as_str()
+                };
+                let edge_cmd = build_edge_forward_auth_cmd(
+                    ctrl,
+                    dom,
+                    &fa_url(),
+                    &fa_headers(),
+                    &fa_redirect(),
+                    &fa_secret(),
+                    &jwks_url(),
+                    &jwks_issuer(),
+                    &jwks_aud(),
+                );
+                rsx! {
+                    section { class: "set",
+                        h3 { "Forward-Auth & JWKS Edge Config Generator" }
+                        div {
+                            div { class: "fields", style: "margin-bottom: var(--s3);",
+                                label { "forward-auth URL" }
+                                input { placeholder: "http://127.0.0.1:9091/api/authz/forward-auth", value: "{fa_url}", oninput: move |e| fa_url.set(e.value()) }
+                                label { "copy headers" }
+                                input { placeholder: "Remote-User,Remote-Groups", value: "{fa_headers}", oninput: move |e| fa_headers.set(e.value()) }
+                                label { "login redirect" }
+                                input { placeholder: "https://auth.bresilla.com", value: "{fa_redirect}", oninput: move |e| fa_redirect.set(e.value()) }
+                                label { "secret file" }
+                                input { placeholder: "/run/secrets/warp-forward-auth", value: "{fa_secret}", oninput: move |e| fa_secret.set(e.value()) }
+                                label { "JWKS URL" }
+                                input { placeholder: "https://auth.bresilla.com/jwks.json", value: "{jwks_url}", oninput: move |e| jwks_url.set(e.value()) }
+                                label { "JWKS issuer" }
+                                input { placeholder: "https://auth.bresilla.com", value: "{jwks_issuer}", oninput: move |e| jwks_issuer.set(e.value()) }
+                                label { "JWKS audience" }
+                                input { placeholder: "warp-edge", value: "{jwks_aud}", oninput: move |e| jwks_aud.set(e.value()) }
+                            }
+                            div { class: "cmd",
+                                CopyButton { text: edge_cmd.clone(), title: "Copy warp edge run command".to_owned() }
+                                pre { "{edge_cmd}" }
                             }
                         }
                     }
@@ -427,6 +513,46 @@ pub fn EdgesView(
                     }
                 }
             }
+
+            section { class: "set",
+                h3 { "Internal Leaf Certificates ({snap.internal_certificates.len()})" }
+                div {
+                    if snap.internal_certificates.is_empty() {
+                        div { class: "empty", "No internal leaf certificates issued yet." }
+                    } else {
+                        table {
+                            thead { tr { th { "hostname" } th { "device" } th { "fingerprint" } th { "validity" } th { "status" } } }
+                            tbody {
+                                for cert in &snap.internal_certificates {
+                                    {
+                                        let dev_name = snap
+                                            .devices
+                                            .iter()
+                                            .find(|d| d.endpoint_id == cert.endpoint_id)
+                                            .map(|d| d.name.clone())
+                                            .unwrap_or_else(|| short_id(&cert.endpoint_id, 12));
+                                        let revoked = cert.revoked_at.is_some();
+                                        rsx! {
+                                            tr {
+                                                td { code { "{cert.hostname}" } }
+                                                td { "{dev_name}" }
+                                                td { code { "{short_id(&cert.fingerprint_sha256, 18)}" } }
+                                                td { class: "mute", "{fmt_when(Some(&cert.not_before))} → {fmt_when(Some(&cert.not_after))}" }
+                                                td {
+                                                    Badge {
+                                                        label: if revoked { "revoked" } else { "active" },
+                                                        tone: if revoked { StatusTone::Fail } else { StatusTone::Ok }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if cur_tab == "relays" {
@@ -494,7 +620,7 @@ pub fn EdgesView(
                         div { class: "empty", "No connectivity relays registered." }
                     } else {
                         table {
-                            thead { tr { th { "relay" } th { "url" } th { "status" } th { "mode" } th { "" } } }
+                            thead { tr { th { "relay" } th { "url" } th { "status" } th { "sessions" } th { "mode" } th { "" } } }
                             tbody {
                                 for r in &snap.relays {
                                     {
@@ -503,6 +629,18 @@ pub fn EdgesView(
                                         let c1 = transport.clone();
                                         let c2 = transport.clone();
                                         let st_status = if r.status == "suspended" { "disabled" } else { r.status.as_str() };
+                                        let rhb_pts: Vec<SparkPoint> = snap
+                                            .relay_heartbeats
+                                            .iter()
+                                            .filter(|h| h.relay_id == r.id)
+                                            .rev()
+                                            .take(24)
+                                            .map(|h| SparkPoint {
+                                                label: fmt_when(Some(&h.recorded_at)),
+                                                value: h.active_connections as f64,
+                                                display: format!("{} conn · {}", h.active_connections, format_bytes(h.bytes_forwarded)),
+                                            })
+                                            .collect();
                                         rsx! {
                                             tr {
                                                 td {
@@ -511,6 +649,13 @@ pub fn EdgesView(
                                                 }
                                                 td { code { "{r.url}" } }
                                                 td { Badge { label: r.status.clone(), tone: edge_tone(st_status) } }
+                                                td {
+                                                    if rhb_pts.len() >= 2 {
+                                                        Sparkline { points: rhb_pts, width: 76, height: 22 }
+                                                    } else {
+                                                        span { class: "mute", "—" }
+                                                    }
+                                                }
                                                 td {
                                                     span { class: "tag-list",
                                                         Badge { label: if r.qad_enabled { "QAD" } else { "no-QAD" }, tone: if r.qad_enabled { StatusTone::Ok } else { StatusTone::None } }
@@ -556,6 +701,39 @@ pub fn EdgesView(
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "set",
+                h3 { "Monthly Relay & Tunnel Usage ({snap.org_usage.len()})" }
+                div {
+                    if snap.org_usage.is_empty() {
+                        div { class: "empty", "No monthly usage records yet." }
+                    } else {
+                        table {
+                            thead { tr { th { "organization" } th { "month" } th { class: "num", "relay bytes" } th { class: "num", "public tunnel bytes" } th { "updated" } } }
+                            tbody {
+                                for u in &snap.org_usage {
+                                    {
+                                        let org_lbl = snap
+                                            .organizations
+                                            .iter()
+                                            .find(|o| o.id == u.organization_id)
+                                            .map(|o| o.name.clone())
+                                            .unwrap_or_else(|| short_id(&u.organization_id, 12));
+                                        rsx! {
+                                            tr {
+                                                td { b { "{org_lbl}" } }
+                                                td { code { "{format_month_ym(u.month)}" } }
+                                                td { class: "num", code { "{format_bytes(u.relay_bytes)}" } }
+                                                td { class: "num", code { "{format_bytes(u.public_tunnel_bytes)}" } }
+                                                td { class: "mute", "{fmt_when(Some(&u.updated_at))}" }
                                             }
                                         }
                                     }

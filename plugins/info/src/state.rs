@@ -1,13 +1,15 @@
 //! Renderer-agnostic state store for the `info` status & dump-target dashboard.
 
-use crate::protocol::{DumpAction, DumpChangeRequest, StatusProblem, StatusSnapshot, ViewLayout};
+use crate::protocol::{
+    DumpAction, DumpChangeRequest, ServiceProbe, StatusProblem, StatusSnapshot, ViewLayout,
+};
 use halo_core::{
     HaloTransport, HaloTransportExt,
     format::{
         validate_host, validate_keep, validate_repository, validate_target_name, validate_user,
     },
 };
-use halo_protocol::{ActionResult, Flash, UiError};
+use halo_protocol::{ActionResult, Flash, StatusTone, UiError};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoadState<T> {
@@ -30,11 +32,15 @@ impl<T> LoadState<T> {
 #[derive(Debug, Clone, Default)]
 pub struct InfoStore {
     pub snapshot: LoadState<StatusSnapshot>,
+    pub probes: Vec<ServiceProbe>,
     pub layout: ViewLayout,
     pub selected_section: String,
     pub selected_tab: String,
+    pub problem_severity_filter: Option<StatusTone>,
     pub problem_host_filter: Option<String>,
     pub problem_topic_filter: Option<String>,
+    pub last_refresh_error: Option<String>,
+    pub last_refreshed_at: Option<i64>,
     pub last_flash: Option<Flash>,
 }
 
@@ -42,11 +48,15 @@ impl InfoStore {
     pub fn new() -> Self {
         Self {
             snapshot: LoadState::Idle,
+            probes: Vec::new(),
             layout: ViewLayout::Machine,
             selected_section: "hive".to_owned(),
             selected_tab: "overview".to_owned(),
+            problem_severity_filter: None,
             problem_host_filter: None,
             problem_topic_filter: None,
+            last_refresh_error: None,
+            last_refreshed_at: None,
             last_flash: None,
         }
     }
@@ -73,9 +83,12 @@ impl InfoStore {
         snap.problems
             .iter()
             .filter(|p| {
-                self.problem_host_filter
-                    .as_deref()
-                    .is_none_or(|h| p.host == h)
+                self.problem_severity_filter
+                    .is_none_or(|sev| p.state == sev)
+                    && self
+                        .problem_host_filter
+                        .as_deref()
+                        .is_none_or(|h| p.host == h)
                     && self
                         .problem_topic_filter
                         .as_deref()
@@ -122,13 +135,30 @@ impl InfoStore {
         if self.snapshot.data().is_none() {
             self.snapshot = LoadState::Loading;
         }
-        match transport.get_json("/bff/v1/info/snapshot").await {
-            Ok(snap) => self.snapshot = LoadState::Ready(snap),
+        match transport
+            .get_json::<StatusSnapshot>("/bff/v1/info/snapshot")
+            .await
+        {
+            Ok(snap) => {
+                self.last_refreshed_at = Some(snap.now);
+                self.last_refresh_error = None;
+                self.snapshot = LoadState::Ready(snap);
+            }
             Err(err) => {
+                self.last_refresh_error = Some(err.message.clone());
                 if self.snapshot.data().is_none() {
                     self.snapshot = LoadState::Error(err);
                 }
             }
+        }
+    }
+
+    pub async fn refresh_probes<T: HaloTransport + ?Sized>(&mut self, transport: &T) {
+        if let Ok(list) = transport
+            .get_json::<Vec<ServiceProbe>>("/bff/v1/info/probes")
+            .await
+        {
+            self.probes = list;
         }
     }
 
