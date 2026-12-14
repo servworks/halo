@@ -231,10 +231,28 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(bad_sub.status(), StatusCode::FORBIDDEN);
     *idp.userinfo_sub.lock().unwrap() = "sub-alice".into();
 
+    let alias_start = app
+        .clone()
+        .oneshot(
+            Request::get("/oauth2/start?rd=/buckets")
+                .header(header::HOST, "git.bresilla.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(alias_start.status(), StatusCode::FOUND);
+    assert_eq!(
+        alias_start.headers().get(header::LOCATION).unwrap(),
+        "http://127.0.0.1:8090/oauth2/start?rd=%2Fbuckets"
+    );
+    assert!(alias_start.headers().get(header::SET_COOKIE).is_none());
+
     let ok_cb = app
         .clone()
         .oneshot(
             Request::get(format!("/oauth2/callback?code=abc&state={state_param}"))
+                .header(header::COOKIE, "other_cookie=1")
                 .header(header::COOKIE, &tx_cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -255,6 +273,19 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
         .next()
         .unwrap()
         .to_owned();
+
+    let repeat_cb = app
+        .clone()
+        .oneshot(
+            Request::get("/oauth2/callback?code=stale&state=stale")
+                .header(header::COOKIE, &sess_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat_cb.status(), StatusCode::FOUND);
+    assert_eq!(repeat_cb.headers().get(header::LOCATION).unwrap(), "/");
 
     let fwd = app
         .clone()

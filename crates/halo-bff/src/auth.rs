@@ -177,7 +177,7 @@ impl OidcManager {
 
     /// Validates the AES-256-GCM session cookie in-process (~50us, no loopback hop).
     pub fn read_session(&self, headers: &HeaderMap) -> Option<Identity> {
-        let cookies = parse_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
+        let cookies = parse_cookies_from_headers(headers);
         let raw = cookies.get(&self.session_cookie)?;
         let payload: SessionPayload = self.unseal(raw)?;
         if payload.user.is_empty() || payload.exp <= unix_now() {
@@ -214,7 +214,31 @@ impl OidcManager {
         (StatusCode::ACCEPTED, resp_headers).into_response()
     }
 
-    pub async fn start_login(&self, rd_param: Option<&str>) -> BffResult<Response> {
+    pub async fn start_login(
+        &self,
+        headers: &HeaderMap,
+        rd_param: Option<&str>,
+    ) -> BffResult<Response> {
+        let rd = safe_local_redirect(rd_param, "/");
+        if let Some(req_host) = request_host(headers)
+            && let Ok(mut cb_url) = Url::parse(&self.cfg.redirect_url)
+            && let Some(cb_host) = cb_url.host_str()
+        {
+            let cb_authority = normalize_authority(
+                &match cb_url.port() {
+                    Some(p) => format!("{cb_host}:{p}"),
+                    None => cb_host.to_owned(),
+                },
+                self.secure,
+            );
+            let req_norm = normalize_authority(&req_host, self.secure);
+            if req_norm != cb_authority {
+                cb_url.set_path(&format!("{}/start", self.cfg.prefix.trim_end_matches('/')));
+                cb_url.set_query(None);
+                cb_url.query_pairs_mut().append_pair("rd", &rd);
+                return Ok(redirect_with_cookies(cb_url.as_str(), &[]));
+            }
+        }
         let doc = self.discovery().await?;
         let state = random_hex(24);
         let nonce = random_hex(24);
@@ -222,13 +246,12 @@ impl OidcManager {
         rand::fill(&mut verifier_raw);
         let verifier = URL_SAFE_NO_PAD.encode(verifier_raw);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let rd = safe_local_redirect(rd_param, "/");
         let tx = TxPayload {
             state: state.clone(),
             verifier,
             nonce: nonce.clone(),
             rd,
-            exp: unix_now() + 600,
+            exp: unix_now() + 900,
         };
         let sealed = self.seal(&tx).map_err(BffError::from)?;
         let mut auth_url = Url::parse(&doc.authorization_endpoint)
@@ -246,7 +269,7 @@ impl OidcManager {
 
         Ok(redirect_with_cookies(
             auth_url.as_str(),
-            &[self.cookie_header(&self.tx_cookie, &sealed, 600)],
+            &[self.cookie_header(&self.tx_cookie, &sealed, 900)],
         ))
     }
 
@@ -260,12 +283,46 @@ impl OidcManager {
         }
         let code = query.code.as_deref().unwrap_or("");
         let state = query.state.as_deref().unwrap_or("");
-        let cookies = parse_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
-        let tx = cookies
-            .get(&self.tx_cookie)
-            .and_then(|raw| self.unseal::<TxPayload>(raw))
-            .ok_or_else(|| BffError::bad_request("invalid or expired OIDC login state"))?;
+        let cookies = parse_cookies_from_headers(headers);
+        let tx = match cookies.get(&self.tx_cookie) {
+            Some(raw) => match self.unseal::<TxPayload>(raw) {
+                Some(payload) => payload,
+                None => {
+                    if self.read_session(headers).is_some() {
+                        return Ok(redirect_with_cookies("/", &[]));
+                    }
+                    tracing::warn!(
+                        cookie = %self.tx_cookie,
+                        reason = "unseal_failed",
+                        "OIDC callback rejected"
+                    );
+                    return Err(BffError::bad_request("invalid or expired OIDC login state"));
+                }
+            },
+            None => {
+                if self.read_session(headers).is_some() {
+                    return Ok(redirect_with_cookies("/", &[]));
+                }
+                tracing::warn!(
+                    cookie = %self.tx_cookie,
+                    cookie_count = cookies.len(),
+                    reason = "missing_tx_cookie",
+                    "OIDC callback rejected"
+                );
+                return Err(BffError::bad_request("invalid or expired OIDC login state"));
+            }
+        };
         if code.is_empty() || state.is_empty() || tx.exp <= unix_now() {
+            if self.read_session(headers).is_some() {
+                return Ok(redirect_with_cookies("/", &[]));
+            }
+            tracing::warn!(
+                cookie = %self.tx_cookie,
+                expired = tx.exp <= unix_now(),
+                missing_code = code.is_empty(),
+                missing_state = state.is_empty(),
+                "OIDC callback rejected"
+            );
             return Err(BffError::bad_request("invalid or expired OIDC login state"));
         }
         if !ct_eq_str(&tx.state, state) {
@@ -482,7 +539,7 @@ impl CsrfManager {
             return (String::new(), None);
         };
         let name = self.cookie_name();
-        let cookies = parse_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
+        let cookies = parse_cookies_from_headers(headers);
         if let Some(existing) = cookies.get(&name)
             && is_hex_64(existing)
         {
@@ -508,7 +565,7 @@ impl CsrfManager {
         else {
             return false;
         };
-        let cookies = parse_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
+        let cookies = parse_cookies_from_headers(headers);
         let name = self.cookie_name();
         let Some(nonce) = cookies.get(&name).filter(|n| is_hex_64(n)) else {
             return false;
@@ -606,6 +663,42 @@ pub fn check_same_origin(headers: &HeaderMap, cfg: &HaloConfig) -> bool {
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("same-origin"))
+}
+
+pub fn parse_cookies_from_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for val in headers.get_all(header::COOKIE) {
+        if let Ok(raw) = val.to_str() {
+            for part in raw.split(';') {
+                if let Some((k, v)) = part.split_once('=') {
+                    let key = k.trim();
+                    if !key.is_empty() && !out.contains_key(key) {
+                        out.insert(key.to_owned(), v.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn normalize_authority(raw: &str, secure: bool) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if secure {
+        lower.strip_suffix(":443").unwrap_or(&lower).to_owned()
+    } else {
+        lower.strip_suffix(":80").unwrap_or(&lower).to_owned()
+    }
+}
+
+fn request_host(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn parse_cookies(header: Option<&str>) -> BTreeMap<String, String> {
@@ -804,13 +897,14 @@ pub async fn oidc_auth_handler(
 
 pub async fn oidc_start_handler(
     State(state): State<Arc<crate::AppState>>,
+    headers: HeaderMap,
     Query(q): Query<OidcStartQuery>,
 ) -> BffResult<Response> {
     let mgr = state
         .oidc
         .as_ref()
         .ok_or_else(|| BffError::bad_request("OIDC is not configured"))?;
-    mgr.start_login(q.rd.as_deref()).await
+    mgr.start_login(&headers, q.rd.as_deref()).await
 }
 
 pub async fn oidc_callback_handler(
