@@ -65,11 +65,16 @@ header .site-account > div .acct-sep {
 header .nav-create > summary svg { width: 16px; height: 16px; }
 
 /* Uniform icon sizing and flex alignment across all controls and surfaces. */
-main svg:not(.spark) {
+main svg:not(.spark):not(.dag-svg):not(.treemap-svg):not(.heatmap-svg):not(.punchcard-svg):not(.rad-topo-svg) {
   width: 16px;
   height: 16px;
   flex: none;
   vertical-align: -2px;
+}
+.md-mermaid svg {
+  width: auto !important;
+  height: auto !important;
+  max-width: 100%;
 }
 main button:not(.pick-button):not(.iconbtn):not(.profile-copy-row):not(.sm-item):not(.branch-item):not(.addfile-item):not(.repo-book-row):not(.tree-file):not(.repo-stat):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.split-btn-act):not(.ns-icon-btn):not(.sidebar-copy) {
   display: inline-flex;
@@ -627,13 +632,18 @@ form.inline .pick .pick-button svg,
 /* Repository stats bar, code toolbar, compact file tree card, and README container */
 .repo-stats-bar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
   background: var(--raised);
   overflow: hidden;
-  height: 34px;
+  min-height: 34px;
   box-sizing: border-box;
+}
+@media (max-width: 680px) {
+  .repo-stats-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .repo-stat {
   display: inline-flex;
@@ -1555,7 +1565,7 @@ main button.addfile-item:hover,
 .repo-book-label { color: var(--mute); font-weight: 600; }
 .repo-book-divider hr { margin: 0.4rem 0.5rem; border: 0; border-top: 1px solid var(--line); }
 .repo-book-empty { padding: 0.5rem; color: var(--mute); font-size: var(--site-font-small); }
-.repo-book-page { min-width: 0; padding-top: 4px; max-width: 78ch; }
+.repo-book-page { min-width: 0; width: 100%; padding-top: 0; max-width: none; }
 .repo-book-article { padding: 0; }
 .gbox .repo-book-article { padding: var(--s5) var(--s6); }
 .repo-book-foot,
@@ -1938,19 +1948,22 @@ main button.addfile-item:hover,
   border-top: 1px solid var(--line);
   font-size: var(--site-font-small);
 }
-.pulse-author-chart { display: flex; align-items: flex-end; gap: 10px; }
-.pulse-author-bar { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pulse-author-chart { display: flex; align-items: flex-end; gap: 12px; height: 72px; }
 .pulse-author-col {
-  width: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 100%;
+  min-width: 48px;
+  font-size: 11px;
+}
+.pulse-author-bar {
+  width: 24px;
+  min-height: 6px;
   border-radius: 3px 3px 0 0;
   background: var(--ok);
-  color: #0b1a0f;
-  font-size: 11px;
-  font-weight: 600;
-  display: flex;
-  justify-content: center;
-  padding-top: 3px;
-  box-sizing: border-box;
 }
 .pulse-pub-badge {
   display: inline-flex;
@@ -3666,21 +3679,13 @@ main button.ns-icon-btn:hover {
   font-size: var(--site-font-small);
 }
 
-/* Pillar 1: 3-column Book & Documentation Reader + Rich Markdown */
-.repo-book-v2.has-toc {
-  grid-template-columns: minmax(13.5rem, 17rem) minmax(0, 1fr) minmax(11rem, 14.5rem);
-}
-@media (max-width: 1120px) {
-  .repo-book-v2.has-toc {
-    grid-template-columns: minmax(13rem, 16.5rem) minmax(0, 1fr);
-  }
-  .repo-book-toc {
-    display: none;
-  }
+/* Pillar 1: 2-column Wide Book & Documentation Reader + Rich Markdown */
+.repo-book-v2 {
+  grid-template-columns: minmax(15rem, 18.5rem) minmax(0, 1fr);
+  gap: clamp(1rem, 2vw, 1.75rem);
 }
 @media (max-width: 820px) {
-  .repo-book-v2,
-  .repo-book-v2.has-toc {
+  .repo-book-v2 {
     grid-template-columns: minmax(0, 1fr);
   }
   .repo-book-sidebar {
@@ -3688,21 +3693,22 @@ main button.ns-icon-btn:hover {
     max-height: none;
   }
 }
-.repo-book-toc {
-  position: sticky;
-  top: 1rem;
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-  padding: 0.75rem 0.85rem;
-  border-left: 1px solid var(--line);
+.repo-book-toc-side {
+  margin-top: 0.75rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
   font-size: var(--site-font-tiny);
+  flex: 0 1 auto;
+  max-height: 34dvh;
+  overflow-y: auto;
 }
 .repo-book-toc-head {
   font-weight: 650;
   color: var(--fg);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.45rem;
+  padding: 0 0.45rem;
   font-size: 11px;
 }
 .repo-book-toc-list {
@@ -3711,16 +3717,17 @@ main button.ns-icon-btn:hover {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 .repo-book-toc-list a {
   display: block;
   color: var(--mute);
   text-decoration: none;
   line-height: 1.35;
-  padding: 2px 0;
+  padding: 3px 0.45rem;
+  border-radius: var(--git-radius-sm);
 }
-.repo-book-toc-list a:hover { color: var(--accent-ink); }
+.repo-book-toc-list a:hover { background: var(--git-hover); color: var(--accent-ink); }
 .repo-book-toc-item.lvl-3 { padding-left: 0.7rem; }
 .repo-book-toc-item.lvl-4 { padding-left: 1.3rem; }
 .repo-book-row-wrap {
@@ -3773,26 +3780,28 @@ main button.ns-icon-btn:hover {
 .repo-book-hit:hover { border-color: var(--accent); }
 .repo-book-hit strong { font-size: 12px; color: var(--accent-ink); }
 .repo-book-hit span { color: var(--mute); overflow-wrap: anywhere; }
+.repo-book-head {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
 .repo-book-crumbs {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  font-size: var(--site-font-tiny);
-  color: var(--mute);
-  margin-bottom: 0.5rem;
+  gap: 6px 10px;
+  font-size: var(--site-font-small);
+  color: var(--fg);
+  margin: 0;
 }
 .repo-book-crumbs a { color: var(--mute); text-decoration: none; }
 .repo-book-crumbs a:hover { color: var(--accent-ink); text-decoration: underline; }
 .repo-book-meta {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 0.85rem;
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--line);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
   font-size: var(--site-font-tiny);
   color: var(--mute);
 }
@@ -3996,17 +4005,24 @@ main button.ns-icon-btn:hover {
 }
 
 /* Pillar 3: Interactive Commit DAG, Revsets, Treemap, Heatmap, Pulse, Blob Outline & Blame Heatmap */
-.revset-bar {
+.graph-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--line);
+}
+.revset-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  max-width: 460px;
+  min-width: 240px;
 }
 .revset-input {
   flex: 1;
-  min-width: 220px;
+  min-width: 180px;
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--line);
@@ -4018,64 +4034,107 @@ main button.ns-icon-btn:hover {
 }
 .revset-chips {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
-.revset-chip {
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--fg);
-  font-size: 11px;
-  cursor: pointer;
-}
-.revset-chip.on, .revset-chip:hover {
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.dag-wrap {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+.dag-list {
+  display: flex;
+  flex-direction: column;
   overflow-x: auto;
 }
-.dag-svg { display: block; flex: none; }
-.dag-rows { display: flex; flex-direction: column; min-width: 480px; }
+.dag-svg {
+  display: block;
+  flex: none;
+}
 .dag-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 12px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 14px 0 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
   font-size: var(--site-font-small);
-  cursor: pointer;
+  box-sizing: border-box;
 }
 .dag-row:hover { background: var(--git-hover); }
-.dag-row.selected { background: var(--git-active); }
+.dag-row.on { background: var(--git-active); }
+.dag-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dag-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .dag-msg {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--fg);
+  text-decoration: none;
+  font-weight: 500;
 }
-.dag-ref-pill {
-  padding: 1px 6px;
+.dag-msg:hover { color: var(--accent-ink); text-decoration: underline; }
+.dag-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--site-font-tiny);
+  color: var(--mute);
+}
+.dag-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+.sha-pill {
+  padding: 2px 6px;
+  border-radius: var(--git-radius-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--site-code-font);
+  font-size: 11px;
+  color: var(--fg);
+}
+.dag-ref {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
-  color: var(--accent-ink);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  line-height: 1.45;
+  white-space: nowrap;
 }
-.dag-ref-pill.is-tag {
+.dag-ref.branch {
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.dag-ref.head {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+}
+.dag-ref.tag {
   background: color-mix(in srgb, var(--warn, #f59e0b) 14%, var(--panel));
   color: var(--warn, #f59e0b);
-  border-color: color-mix(in srgb, var(--warn, #f59e0b) 35%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 35%, var(--line));
 }
 
 .treemap-svg {
@@ -4096,7 +4155,7 @@ main button.ns-icon-btn:hover {
 
 .heatmap-card { margin-bottom: var(--s4); }
 .heatmap-wrap { overflow-x: auto; padding: 8px 0 4px; }
-.heatmap-svg { display: block; }
+.heatmap-svg { display: block; width: auto; height: auto; }
 .hm-cell.lvl-0 { fill: color-mix(in srgb, var(--line) 45%, var(--panel)); }
 .hm-cell.lvl-1 { fill: color-mix(in srgb, var(--ok, #22c55e) 32%, var(--panel)); }
 .hm-cell.lvl-2 { fill: color-mix(in srgb, var(--ok, #22c55e) 55%, var(--panel)); }
@@ -4123,11 +4182,44 @@ main button.ns-icon-btn:hover {
 .heatmap-swatch.lvl-3 { background: color-mix(in srgb, var(--ok, #22c55e) 78%, var(--panel)); }
 .heatmap-swatch.lvl-4 { background: var(--ok, #22c55e); }
 
-.pulse-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+.pulse-grid {
+  display: flex;
+  flex-direction: column;
   gap: var(--s4);
   margin-bottom: var(--s4);
+}
+.pulse-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--s4);
+}
+.pulse-authors {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pulse-author-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pulse-author-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--site-font-small);
+}
+.pulse-contrib-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.pulse-contrib-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
 }
 .punchcard-svg, .sparkline-svg { display: block; width: 100%; height: auto; }
 
@@ -4260,53 +4352,5 @@ main button.ns-icon-btn:hover {
 }
 .csv-preview-table th { background: var(--raised); font-weight: 600; }
 
-/* Pillar 4: Servworks Ecosystem Sidebar Cards & Radicle Topology SVG */
-.eco-card {
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius);
-  background: var(--raised);
-  margin-bottom: var(--s3);
-}
-.eco-card h3 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 8px;
-  font-size: var(--site-font-small);
-}
-.eco-cmd-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
-  background: var(--panel);
-  font-size: 11px;
-  margin-bottom: 8px;
-}
-.eco-cmd-row code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.eco-inputs, .eco-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.eco-input-row, .eco-run-row, .eco-pin-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  text-decoration: none;
-  color: var(--fg);
-  padding: 4px 6px;
-  border-radius: var(--git-radius-sm);
-}
-.eco-run-row:hover { background: var(--git-hover); }
+/* Pillar 4: Radicle P2P Topology SVG */
 .rad-topo-svg { display: block; width: 100%; height: auto; max-height: 320px; }

@@ -10,7 +10,7 @@ use crate::web::{rel_time, render_jj_badges, short_rid};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, CopyButton, Icon, SparkPoint, Sparkline},
+    kit::{Badge, Icon, SparkPoint, Sparkline, copy_to_clipboard},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -161,7 +161,7 @@ pub fn CommitGraphView(
     let commits = current.graph.data().cloned().unwrap_or_default();
     let has_jj = commits.iter().any(|c| c.change_id.is_some());
     let (layouts, max_lanes) = layout_commit_dag(&commits);
-    let row_h: f64 = 38.0;
+    let row_h: f64 = 48.0;
     let lane_w: f64 = 16.0;
     let svg_w: f64 = (max_lanes as f64 * lane_w + 18.0).max(40.0);
 
@@ -833,8 +833,8 @@ pub fn RepoPulsePanel(pulse: RepoPulse) -> Element {
                                                     strong { "{a.name}" }
                                                     span { class: "mute", "{a.commits} commits" }
                                                 }
-                                                div { class: "pulse-author-bar",
-                                                    div { class: "pulse-author-fill", style: "width:{pct:.1}%" }
+                                                div { class: "pulse-contrib-bar",
+                                                    div { class: "pulse-contrib-fill", style: "width:{pct:.1}%" }
                                                 }
                                             }
                                         }
@@ -913,7 +913,10 @@ pub fn EcosystemSidebarCards(
     ecosystem: LoadState<RepoEcosystemView>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let _ = on_flash;
+    let mut open_flake = use_signal(|| false);
+    let mut open_cast = use_signal(|| false);
+    let mut open_bank = use_signal(|| false);
+
     let Some(eco) = ecosystem.data() else {
         return rsx! {};
     };
@@ -922,29 +925,46 @@ pub fn EcosystemSidebarCards(
 
     rsx! {
         if let Some(fl) = &eco.flake {
-            div { class: "side-section eco-card",
-                h3 {
-                    Icon { name: "package".to_owned(), size: 14 }
-                    " Nix Flake"
-                }
-                if !fl.description.is_empty() {
-                    p { class: "side-desc", "{fl.description}" }
-                }
-                div { class: "eco-cmd-row",
-                    code { "{nix_run_cmd}" }
-                    CopyButton {
-                        text: nix_run_cmd,
-                        title: "Copy nix run command".to_owned(),
-                    }
-                }
-                if !fl.inputs.is_empty() {
-                    div { class: "eco-inputs",
-                        for inp in fl.inputs.iter().take(8) {
-                            div { class: "eco-input-row",
-                                strong { "{inp.name}" }
-                                span { class: "mute", "{inp.source}" }
-                                if !inp.rev.is_empty() {
-                                    code { "{inp.rev}" }
+            {
+                let cmd_copy = nix_run_cmd.clone();
+                rsx! {
+                    section {
+                        class: if open_flake() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                        div {
+                            class: "sidebar-head sidebar-toggle",
+                            onclick: move |_| open_flake.set(!open_flake()),
+                            Icon { name: "package".to_owned(), size: 15 }
+                            span { class: "sidebar-title", "Nix Flake" }
+                            span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                        }
+                        div { class: "sidebar-body",
+                            if !fl.description.is_empty() {
+                                p { class: "repo-description", "{fl.description}" }
+                            }
+                            div { class: "sidebar-row",
+                                span { class: "sidebar-key", "Run" }
+                                button {
+                                    r#type: "button",
+                                    class: "sidebar-copy",
+                                    title: "{nix_run_cmd}",
+                                    onclick: move |_| {
+                                        copy_to_clipboard(&cmd_copy);
+                                        on_flash.call(Flash::success("Copied nix run command"));
+                                    },
+                                    span { "nix run" }
+                                    Icon { name: "copy".to_owned(), size: 12 }
+                                }
+                            }
+                            for inp in fl.inputs.iter().take(8) {
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", title: "{inp.source}", "{inp.name}" }
+                                    span { class: "sidebar-value", title: "{inp.source} {inp.rev}",
+                                        if !inp.rev.is_empty() {
+                                            "{inp.rev}"
+                                        } else {
+                                            "{inp.source}"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -954,33 +974,45 @@ pub fn EcosystemSidebarCards(
         }
 
         if !eco.cast_runs.is_empty() {
-            div { class: "side-section eco-card",
-                h3 {
-                    Icon { name: "activity".to_owned(), size: 14 }
-                    " Cast CI Builds"
-                }
-                div { class: "eco-list",
-                    for run in eco.cast_runs.iter().take(4) {
-                        {
-                            let tone = match run.status.as_str() {
-                                "succeeded" | "success" | "ok" => StatusTone::Ok,
-                                "failed" | "error" => StatusTone::Fail,
-                                "building" | "running" | "queued" => StatusTone::Warn,
-                                _ => StatusTone::None,
-                            };
-                            let short_c: String = run.commit.chars().take(7).collect();
-                            rsx! {
-                                a {
-                                    class: "eco-run-row",
-                                    href: "{run.url}",
-                                    target: "_blank",
-                                    rel: "noopener",
-                                    Badge { label: run.status.clone(), tone }
-                                    code { "{short_c}" }
-                                    if !run.ref_name.is_empty() {
-                                        span { class: "mute", "{run.ref_name}" }
+            {
+                let latest_ok = eco
+                    .cast_runs
+                    .first()
+                    .is_some_and(|r| matches!(r.status.as_str(), "succeeded" | "success" | "ok"));
+                rsx! {
+                    section {
+                        class: if open_cast() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                        div {
+                            class: "sidebar-head sidebar-toggle",
+                            onclick: move |_| open_cast.set(!open_cast()),
+                            Icon { name: "activity".to_owned(), size: 15 }
+                            span { class: if latest_ok { "sidebar-dot sidebar-dot-ok" } else { "sidebar-dot sidebar-dot-warn" } }
+                            span { class: "sidebar-title", "Cast CI" }
+                            span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
+                        }
+                        div { class: "sidebar-body",
+                            for run in eco.cast_runs.iter().take(4) {
+                                {
+                                    let tone = match run.status.as_str() {
+                                        "succeeded" | "success" | "ok" => StatusTone::Ok,
+                                        "failed" | "error" => StatusTone::Fail,
+                                        "building" | "running" | "queued" => StatusTone::Warn,
+                                        _ => StatusTone::None,
+                                    };
+                                    let short_c: String = run.commit.chars().take(7).collect();
+                                    rsx! {
+                                        div { class: "sidebar-row sidebar-link",
+                                            Badge { label: run.status.clone(), tone }
+                                            a {
+                                                class: "sidebar-value",
+                                                href: "{run.url}",
+                                                target: "_blank",
+                                                rel: "noopener",
+                                                "{short_c}"
+                                            }
+                                            span { class: "mute", style: "font-size:11px;flex:none", "{rel_time(&run.started_at)}" }
+                                        }
                                     }
-                                    span { class: "mute", style: "margin-left:auto", "{rel_time(&run.started_at)}" }
                                 }
                             }
                         }
@@ -990,22 +1022,43 @@ pub fn EcosystemSidebarCards(
         }
 
         if !eco.bank_pins.is_empty() {
-            div { class: "side-section eco-card",
-                h3 {
-                    Icon { name: "database".to_owned(), size: 14 }
-                    " Bank Store Pins"
+            section {
+                class: if open_bank() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
+                div {
+                    class: "sidebar-head sidebar-toggle",
+                    onclick: move |_| open_bank.set(!open_bank()),
+                    Icon { name: "database".to_owned(), size: 15 }
+                    span { class: "sidebar-dot sidebar-dot-ok" }
+                    span { class: "sidebar-title", "Bank Pins" }
+                    span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
                 }
-                div { class: "eco-list",
+                div { class: "sidebar-body",
                     for pin in eco.bank_pins.iter().take(4) {
-                        div { class: "eco-pin-row",
-                            strong { "{pin.name}" }
-                            if !pin.system.is_empty() {
-                                Badge { label: pin.system.clone(), tone: StatusTone::None }
-                            }
-                            if !pin.store_path.is_empty() {
-                                CopyButton {
-                                    text: pin.store_path.clone(),
-                                    title: "Copy Nix store path".to_owned(),
+                        {
+                            let sp_copy = pin.store_path.clone();
+                            let short_sys = if pin.system.is_empty() {
+                                pin.name.clone()
+                            } else {
+                                pin.system.clone()
+                            };
+                            rsx! {
+                                div { class: "sidebar-row",
+                                    span { class: "sidebar-key", title: "{pin.name}", "{short_sys}" }
+                                    if !pin.store_path.is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "sidebar-copy",
+                                            title: "{pin.store_path}",
+                                            onclick: move |_| {
+                                                copy_to_clipboard(&sp_copy);
+                                                on_flash.call(Flash::success("Copied Nix store path"));
+                                            },
+                                            span { "store path" }
+                                            Icon { name: "copy".to_owned(), size: 12 }
+                                        }
+                                    } else {
+                                        span { class: "sidebar-value", "{pin.name}" }
+                                    }
                                 }
                             }
                         }

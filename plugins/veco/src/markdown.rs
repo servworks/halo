@@ -249,6 +249,12 @@ pub fn render_markdown_rich(src: &str, ctx: &MarkdownRenderCtx<'_>) -> RenderedM
                 out_events.push(Event::Html(img_html.into()));
             }
 
+            Event::Html(raw) | Event::InlineHtml(raw) => {
+                let rewritten = rewrite_raw_html_img_srcs(raw.as_ref(), ctx);
+                out_events.push(Event::Html(rewritten.into()));
+                i += 1;
+            }
+
             other => {
                 out_events.push(other.clone());
                 i += 1;
@@ -368,6 +374,36 @@ fn rewrite_link_open(dest: &str, title: &str, ctx: &MarkdownRenderCtx<'_>) -> Op
         ));
     }
     None
+}
+
+/// Rewrites relative `src="..."` attributes on raw HTML `<img>` tags in Markdown.
+fn rewrite_raw_html_img_srcs(raw: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
+    if ctx.repo.is_none() || !raw.to_ascii_lowercase().contains("<img") {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len() + 64);
+    let mut rest = raw;
+    while let Some(pos) = rest.to_ascii_lowercase().find("src=") {
+        out.push_str(&rest[..pos + 4]);
+        rest = &rest[pos + 4..];
+        let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else {
+            continue;
+        };
+        out.push(quote);
+        let after_q = &rest[1..];
+        let Some(end) = after_q.find(quote) else {
+            out.push_str(after_q);
+            rest = "";
+            break;
+        };
+        let url = &after_q[..end];
+        let rewritten = rewrite_image_url(url, ctx);
+        out.push_str(&html_escape(&rewritten));
+        out.push(quote);
+        rest = &after_q[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn rewrite_image_url(dest: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
@@ -669,5 +705,23 @@ flowchart LR
         let parsed = parse_include_directive("{{#include ../src/lib.rs:2:3}}").unwrap();
         assert_eq!(parsed, ("../src/lib.rs".to_owned(), Some(2), Some(3)));
         assert_eq!(slice_included_lines("a\nb\nc\nd", Some(2), Some(3)), "b\nc");
+    }
+
+    #[test]
+    fn rewrites_raw_html_img_srcs_and_fol_language_color() {
+        let book_paths = HashMap::new();
+        let ctx = MarkdownRenderCtx {
+            repo: Some("fol/fol"),
+            git_ref: Some("main"),
+            current_dir: "book/src",
+            book_paths: &book_paths,
+        };
+        let out = render_markdown_rich(r#"<p><img src="images/logo.svg" width="200"></p>"#, &ctx);
+        let expected = format!(
+            "/bff/v1/veco/repo/{}/raw?path=book%2Fsrc%2Fimages%2Flogo.svg",
+            encode_repo_id("fol/fol")
+        );
+        assert!(out.html.contains(&expected));
+        assert_eq!(crate::protocol::language_color("FOL"), "#b380ff");
     }
 }

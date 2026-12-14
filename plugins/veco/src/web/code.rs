@@ -558,6 +558,32 @@ fn RepoRightSidebar(
                 }
             }
 
+            // Languages section (always open, prominently near top)
+            if !repo.languages.is_empty() {
+                section { class: "sidebar-section",
+                    div { class: "sidebar-head",
+                        Icon { name: "code".to_owned(), size: 15 }
+                        span { class: "sidebar-title", "Languages" }
+                    }
+                    div { class: "sidebar-body",
+                        div { class: "lang-bar",
+                            for l in &repo.languages {
+                                i { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
+                            }
+                        }
+                        div { class: "lang-legend",
+                            for l in &repo.languages {
+                                span {
+                                    span { class: "lang-dot", style: "background:{l.color}" }
+                                    b { "{l.name}" }
+                                    " {l.percent:.1}%"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Radicle section
             if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
                 {
@@ -791,32 +817,6 @@ fn RepoRightSidebar(
                 repo: repo.clone(),
                 ecosystem: store.read().ecosystem.clone(),
                 on_flash,
-            }
-
-            // Languages section (always open, non-collapsible)
-            if !repo.languages.is_empty() {
-                section { class: "sidebar-section",
-                    div { class: "sidebar-head",
-                        Icon { name: "code".to_owned(), size: 15 }
-                        span { class: "sidebar-title", "Languages" }
-                    }
-                    div { class: "sidebar-body",
-                        div { class: "lang-bar",
-                            for l in &repo.languages {
-                                i { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
-                            }
-                        }
-                        div { class: "lang-legend",
-                            for l in &repo.languages {
-                                span {
-                                    span { class: "lang-dot", style: "background:{l.color}" }
-                                    b { "{l.name}" }
-                                    " {l.percent:.1}%"
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

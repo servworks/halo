@@ -1616,8 +1616,10 @@ pub fn compute_language_shares(langs: &BTreeMap<String, u64>) -> Vec<LanguageSha
 
 pub fn language_color(lang: &str) -> &'static str {
     match lang.to_ascii_lowercase().as_str() {
+        "fol" | "fol-lang" => "#b380ff",
         "rust" => "#dea584",
         "nix" => "#7e7eff",
+        "zig" => "#ec915c",
         "typescript" => "#3178c6",
         "javascript" => "#f1e05a",
         "lua" => "#000080",
@@ -1627,9 +1629,23 @@ pub fn language_color(lang: &str) -> &'static str {
         "c" => "#555555",
         "c++" | "cpp" => "#f34b7d",
         "toml" => "#9c4221",
+        "yaml" => "#cb171e",
+        "json" => "#292929",
+        "sql" => "#e38c00",
         "css" => "#563d7c",
         "html" => "#e34c26",
+        "xml" => "#0060ac",
         "markdown" => "#083fa1",
+        "makefile" => "#427819",
+        "dockerfile" => "#384d54",
+        "java" => "#b07219",
+        "kotlin" => "#a97bff",
+        "swift" => "#f05138",
+        "ruby" => "#701516",
+        "scheme" => "#1e4aec",
+        "nim" => "#ffc200",
+        "lean" => "#4c566a",
+        "assembly" => "#6e4c13",
         _ => "#6b7280",
     }
 }

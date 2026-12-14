@@ -2916,14 +2916,8 @@ fn WikiSection(
             })
         };
 
-        let book_cls = if has_toc {
-            "repo-book repo-book-v2 has-toc"
-        } else {
-            "repo-book repo-book-v2"
-        };
-
         return rsx! {
-            div { class: "{book_cls}",
+            div { class: "repo-book repo-book-v2",
                 aside { class: "repo-book-sidebar",
                     div { class: "repo-book-name",
                         Icon { name: "book".to_owned(), size: 15 }
@@ -2987,6 +2981,18 @@ fn WikiSection(
                     }
                     nav { class: "repo-book-chapters",
                         {render_book_items(&book.items, &active_ch_slug, &f_low, "", collapsed, open_chapter)}
+                    }
+                    if has_toc && let Some(ch) = &chapter_opt {
+                        div { class: "repo-book-toc-side",
+                            div { class: "repo-book-toc-head", "On this page" }
+                            ul { class: "repo-book-toc-list",
+                                for h in &ch.headings {
+                                    li { class: "repo-book-toc-item lvl-{h.level}",
+                                        a { href: "#{h.id}", "{h.text}" }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if !pages.is_empty() || signed_in {
                         div { style: "margin-top:var(--s3);padding-top:var(--s2);border-top:1px solid var(--line)",
@@ -3239,19 +3245,6 @@ fn WikiSection(
                         }
                     }
                 }
-
-                if has_toc && let Some(ch) = chapter_opt {
-                    aside { class: "repo-book-toc",
-                        div { class: "repo-book-toc-head", "On this page" }
-                        ul { class: "repo-book-toc-list",
-                            for h in &ch.headings {
-                                li { class: "toc-lvl-{h.level}",
-                                    a { href: "#{h.id}", "{h.text}" }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         };
     }
@@ -3408,7 +3401,7 @@ fn WikiSection(
         if pages.is_empty() {
             div { class: "gbox", div { class: "gbox-body empty", "No wiki pages yet." } }
         } else {
-            div { class: if wiki_has_toc { "repo-book repo-book-v2 has-toc" } else { "repo-book repo-book-v2" },
+            div { class: "repo-book repo-book-v2",
                 aside { class: "repo-book-sidebar",
                     div { class: "repo-book-name",
                         Icon { name: "book".to_owned(), size: 15 }
@@ -3439,6 +3432,18 @@ fn WikiSection(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if wiki_has_toc && let Some(sel) = &selected {
+                        div { class: "repo-book-toc-side",
+                            div { class: "repo-book-toc-head", "On this page" }
+                            ul { class: "repo-book-toc-list",
+                                for h in &sel.headings {
+                                    li { class: "repo-book-toc-item lvl-{h.level}",
+                                        a { href: "#{h.id}", "{h.text}" }
                                     }
                                 }
                             }
@@ -3487,19 +3492,6 @@ fn WikiSection(
                                 article { class: "gbox-body repo-book-article prose", dangerous_inner_html: "{html}" }
                             } else {
                                 article { class: "gbox-body repo-book-article prose", "{sel.content}" }
-                            }
-                        }
-                    }
-                }
-
-                if wiki_has_toc && let Some(sel) = selected {
-                    aside { class: "repo-book-toc",
-                        div { class: "repo-book-toc-head", "On this page" }
-                        ul { class: "repo-book-toc-list",
-                            for h in &sel.headings {
-                                li { class: "toc-lvl-{h.level}",
-                                    a { href: "#{h.id}", "{h.text}" }
-                                }
                             }
                         }
                     }
