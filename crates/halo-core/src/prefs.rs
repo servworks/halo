@@ -79,6 +79,8 @@ pub struct UiPrefs {
     #[serde(default)]
     pub style: StylePreset,
     pub accent_hue: u16,
+    #[serde(default)]
+    pub hue_locked: bool,
     pub zoom_pct: u16,
 }
 
@@ -88,6 +90,7 @@ impl Default for UiPrefs {
             theme: ThemeMode::System,
             style: StylePreset::Halo,
             accent_hue: 210,
+            hue_locked: false,
             zoom_pct: 100,
         }
     }

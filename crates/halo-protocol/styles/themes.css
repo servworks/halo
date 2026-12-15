@@ -269,7 +269,12 @@
 }
 
 /* Primary CTA: solid accent + Eva diagonal hatched right tail + hard offset shadow */
-[data-style="tsugumori"] :is(.btn.primary, .gbtn.primary, .id-btn.primary, main button:not(.ghost):not(.danger):not(.fpill):not(.iconbtn):not(.sort-th):not(.split-btn-act):not(.repo-stat):not(.tree-file):not(.repo-book-row):not(.repo-book-toggle):not(.sm-item):not(.branch-item):not(.addfile-item):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.ns-icon-btn):not(.sidebar-copy):not(.sidebar-toggle):not(.md-code-copy):not(.profile-copy-row):not(.toast-x):not(.chip-x):not(.prio-btn):not(.pick-button)) {
+[data-style="tsugumori"] :is(
+  .btn.primary, .gbtn.primary, .id-btn.primary, button.primary,
+  .tb > button:not(.ghost):not(.danger):not(.fpill),
+  .joined > button:not(.ghost):not(.danger),
+  form button[type="submit"]:not(.ghost):not(.danger)
+) {
   background-color: var(--accent);
   color: var(--on-accent);
   border: 1px solid var(--accent);
@@ -283,7 +288,12 @@
   background-repeat: no-repeat;
   box-shadow: 3px 3px 0 color-mix(in srgb, var(--accent) 32%, transparent);
 }
-[data-style="tsugumori"] :is(.btn.primary, .gbtn.primary, .id-btn.primary):hover {
+[data-style="tsugumori"] :is(
+  .btn.primary, .gbtn.primary, .id-btn.primary, button.primary,
+  .tb > button:not(.ghost):not(.danger):not(.fpill),
+  .joined > button:not(.ghost):not(.danger),
+  form button[type="submit"]:not(.ghost):not(.danger)
+):hover {
   filter: none;
   box-shadow: 4px 4px 0 color-mix(in srgb, var(--accent) 48%, transparent);
   transform: translate(-1px, -1px);
@@ -638,12 +648,17 @@
   transform: scale(0.97);
   border-radius: 10px;
 }
-[data-style="material"] :is(.btn.primary, .gbtn.primary, .id-btn.primary, main button:not(.ghost):not(.danger):not(.fpill):not(.iconbtn):not(.sort-th):not(.split-btn-act):not(.repo-stat):not(.tree-file):not(.repo-book-row):not(.repo-book-toggle):not(.sm-item):not(.branch-item):not(.addfile-item):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.ns-icon-btn):not(.sidebar-copy):not(.sidebar-toggle):not(.md-code-copy):not(.profile-copy-row):not(.toast-x):not(.chip-x):not(.prio-btn):not(.pick-button)) {
+[data-style="material"] :is(
+  .btn.primary, .gbtn.primary, .id-btn.primary, button.primary,
+  .tb > button:not(.ghost):not(.danger):not(.fpill),
+  .joined > button:not(.ghost):not(.danger),
+  form button[type="submit"]:not(.ghost):not(.danger)
+) {
   border-radius: 9999px;
   font-weight: 500;
   box-shadow: var(--m3-elev-1);
 }
-[data-style="material"] :is(.btn.primary, .gbtn.primary, .id-btn.primary):hover {
+[data-style="material"] :is(.btn.primary, .gbtn.primary, .id-btn.primary, button.primary):hover {
   box-shadow: var(--m3-elev-2);
 }
 [data-style="material"] :is(.repo-rss-btn, .iconbtn, .ns-icon-btn) {

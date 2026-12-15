@@ -5,6 +5,7 @@ mod helpers;
 mod hive;
 mod overview;
 mod storage;
+mod theme;
 
 use crate::protocol::{
     StatusSnapshot, TimeWindow, ViewLayout, build_diagnostics_markdown, is_pki_ca_entry,
@@ -295,6 +296,11 @@ pub fn InfoView(
     });
 
     let current = store.read().clone();
+    if section == "theme" {
+        return rsx! {
+            theme::ThemeView { on_flash }
+        };
+    }
     let is_machine = current.layout == ViewLayout::Machine;
 
     let (band_title, band_icon) = match (is_machine, section.as_str()) {

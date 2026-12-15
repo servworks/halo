@@ -11,7 +11,7 @@ use halo_core::{
 use halo_plugin::{
     kit::{
         CommandPalette, DynamicPaletteCtx, Header, PluginShortcutsCtx, ShortcutHint,
-        ShortcutsModal, ToastItem, ToastStack,
+        ShortcutsModal, ToastItem, ToastStack, UiPrefsCtx,
     },
     web::{BrowserTransport, WebHost},
 };
@@ -62,6 +62,9 @@ fn load_prefs() -> UiPrefs {
             && let Ok(hue) = h.parse::<u16>()
         {
             prefs.set_hue(hue);
+        }
+        if let Ok(Some(hl)) = storage.get_item("site-hue-lock") {
+            prefs.hue_locked = hl == "1";
         }
         if let Ok(Some(z)) = storage.get_item("site-zoom")
             && let Ok(zf) = z.parse::<f64>()
@@ -124,6 +127,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         let zoom_f = (prefs.zoom_pct as f64) / 100.0;
         let zoom_str = format!("{zoom_f:.2}");
         let hue_str = prefs.accent_hue.to_string();
+        let hue_lock_str = if prefs.hue_locked { "1" } else { "0" };
         if let Ok(Some(storage)) = win.local_storage() {
             if let Ok(json) = serde_json::to_string(prefs) {
                 let _ = storage.set_item("halo_prefs", &json);
@@ -131,11 +135,18 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             let _ = storage.set_item("site-theme", theme_str);
             let _ = storage.set_item("site-style", style_str);
             let _ = storage.set_item("accent-hue", &hue_str);
+            let _ = storage.set_item("site-hue-lock", hue_lock_str);
             let _ = storage.set_item("site-zoom", &zoom_str);
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_style", style_str, 31_536_000);
-        write_shared_cookie(&win, "bresilla_hue", &hue_str, 0);
+        write_shared_cookie(
+            &win,
+            "bresilla_hue",
+            &hue_str,
+            if prefs.hue_locked { 31_536_000 } else { 0 },
+        );
+        write_shared_cookie(&win, "bresilla_hue_lock", hue_lock_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()
@@ -206,6 +217,14 @@ fn App() -> Element {
     let mut toasts = use_signal(Vec::<ToastItem>::new);
     let mut toast_seq = use_signal(|| 0u64);
     let mut prefs = use_signal(load_prefs);
+    let on_prefs_update = Callback::new(move |next: UiPrefs| {
+        apply_and_save_prefs(&next);
+        prefs.set(next);
+    });
+    use_context_provider(|| UiPrefsCtx {
+        prefs,
+        on_change: on_prefs_update,
+    });
     let mut shortcuts_open = use_signal(|| false);
 
     let dynamic_palette = use_signal(Vec::<PaletteItem>::new);
@@ -559,11 +578,6 @@ fn App() -> Element {
             on_tab: navigate_tab,
             on_open_services: move |_| palette.write().open_services(),
             on_open_palette: move |_| palette.write().open_palette(),
-            prefs: prefs,
-            on_prefs_change: move |next: UiPrefs| {
-                apply_and_save_prefs(&next);
-                prefs.set(next);
-            }
         }
         CommandPalette {
             palette: palette,

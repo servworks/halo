@@ -299,11 +299,12 @@ const INIT_JS: &str = r#"(function(){
   if(style){writeStorage(SKEY,style);}
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
   var reload=nav&&nav.type==="reload";
-  var hue=reload?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));
+  var hueLocked=(shared?readCookie("bresilla_hue_lock"):readStorage("site-hue-lock"))==="1"||readStorage("site-hue-lock")==="1";
+  var hue=(reload&&!hueLocked)?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));
   if(hue===null)hue=String(Math.floor(Math.random()*360));
   var accent="hsl("+hue+" 65% 50%)";
   document.documentElement.style.setProperty("--accent",accent);
-  writeStorage(KEY,hue);writeCookie(COOKIE,hue,0);
+  writeStorage(KEY,hue);writeCookie(COOKIE,hue,hueLocked?31536000:0);
   function setZoom(z){
     var c=Math.min(2.0,Math.max(0.7,Math.round(z*100)/100));
     if(c===1)document.documentElement.style.removeProperty("zoom");
