@@ -861,7 +861,6 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
     let themes = include_str!("../../halo-protocol/styles/themes.css");
     for token in [
         "space",
-        "ui-font",
         "font-size",
         "font-small",
         "font-tiny",
@@ -889,6 +888,13 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
             "move {property} to the shared layout"
         );
     }
+    let (other, material) = themes
+        .split_once(":root[data-style=\"material\"] {")
+        .unwrap();
+    assert!(!other.contains("--site-ui-font:"));
+    assert!(material.contains("--site-font: \"Halo Roboto\""));
+    assert!(material.contains("--site-ui-font: var(--site-font)"));
+    assert_eq!(themes.matches("--site-ui-font:").count(), 1);
     for service in halo_protocol::tokens::SERVICES {
         let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);
         assert!(assets.css_body.contains(".record-table"));

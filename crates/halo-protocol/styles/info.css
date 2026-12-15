@@ -94,7 +94,7 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
   background-size: 10px 1px, 1px 10px, 10px 1px, 1px 10px;
 }
 .sw-tsugumori i { mask-image: repeating-linear-gradient(90deg, black 0 6px, transparent 6px 8px); }
-.sw-material { font-family: "Halo Sans", system-ui, sans-serif; font-size: 14px; border-radius: 10px; corner-shape: squircle; }
+.sw-material { font-family: "Halo Roboto", Roboto, "Halo Sans", system-ui, sans-serif; font-size: 14px; border-radius: 10px; corner-shape: squircle; }
 .sw-material .sample-nav {
   border-radius: 7px; color: var(--sample-primary);
   background: color-mix(in srgb, var(--sample-primary) 14%, transparent);

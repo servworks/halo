@@ -77,6 +77,10 @@ impl StaticAssets {
                 "HaloRegisterJP.woff2",
                 include_bytes!("../fonts/HaloRegisterJP.woff2"),
             ),
+            (
+                "Roboto-Latin.woff2",
+                include_bytes!("../fonts/Roboto-Latin.woff2"),
+            ),
             ("OFL.txt", include_bytes!("../fonts/OFL.txt")),
         ];
         for &(name, data) in FONTS {
@@ -382,14 +386,6 @@ const INIT_JS: &str = concat!(
     writeCookie(ZCOOKIE,value,31536000);
     refreshPrefs();
   }
-  document.addEventListener("pointerdown",function(e){
-    if(root.dataset.style!=="material"||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
-    var button=e.target.closest("button,.btn,.gbtn,.id-btn,.fpill");
-    if(!button)return;
-    var box=button.getBoundingClientRect();
-    button.style.setProperty("--ink-x",100*(e.clientX-box.left)/box.width+"%");
-    button.style.setProperty("--ink-y",100*(e.clientY-box.top)/box.height+"%");
-  },{passive:true});
   function dismissNav(target){
     var toggle=document.querySelector('.site-nav-toggle[aria-expanded="true"]');
     if(toggle&&(!target||!target.closest(".site-nav-toggle,#site-sections"))){
@@ -528,6 +524,7 @@ const INIT_JS: &str = concat!(
   });
 })();
 "#,
+    include_str!("material.js"),
     include_str!("tsugumori.js")
 );
 
