@@ -984,6 +984,12 @@ fn GoToFileBox(
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let matches: Vec<String> = scored.into_iter().take(12).map(|(_, p)| p).collect();
     let match_count = matches.len();
+    let expanded = open() && (!q_trim.is_empty() || match_count > 0);
+    use_effect(use_reactive((&expanded, &active_idx()), |(visible, _)| {
+        if visible {
+            halo_plugin::kit::reveal_result(".goto-file-item.on");
+        }
+    }));
 
     let open_file = {
         let rn = repo_full.clone();
@@ -1017,6 +1023,11 @@ fn GoToFileBox(
                 class: "goto-file-input",
                 placeholder: "Go to file",
                 aria_label: "Go to file",
+                role: "combobox", aria_autocomplete: "list",
+                aria_expanded: expanded,
+                aria_controls: "goto-results",
+                aria_activedescendant: if expanded && active_idx() < match_count { Some(format!("goto-{}", active_idx())) } else { None },
+                onclick: move |_| open.set(true),
                 value: "{query}",
                 onfocus: move |_| {
                     open.set(true);
@@ -1033,18 +1044,27 @@ fn GoToFileBox(
                     let mut of = open_file.clone();
                     move |e: KeyboardEvent| {
                         match e.key() {
-                            Key::Escape => open.set(false),
+                            Key::Escape => {
+                                e.prevent_default();
+                                open.set(false);
+                                active_idx.set(0);
+                                query.set(String::new());
+                            }
                             Key::ArrowDown => {
+                                e.prevent_default();
+                                open.set(true);
                                 if match_count > 0 {
                                     active_idx.set((active_idx() + 1) % match_count);
                                 }
                             }
                             Key::ArrowUp => {
+                                e.prevent_default();
+                                open.set(true);
                                 if match_count > 0 {
                                     active_idx.set((active_idx() + match_count - 1) % match_count);
                                 }
                             }
-                            Key::Enter => {
+                            Key::Enter if expanded => {
                                 if let Some(target) = m_list.get(active_idx()).or_else(|| m_list.first()) {
                                     of(target.clone());
                                 }
@@ -1055,12 +1075,12 @@ fn GoToFileBox(
                 },
             }
             kbd { class: "kbd-hint", "T" }
-            if open() && (!q_trim.is_empty() || !matches.is_empty()) {
+            if expanded {
                 div { class: "goto-file-menu",
                     if matches.is_empty() {
                         div { class: "goto-file-empty", "No matching files." }
                     } else {
-                        div { class: "goto-file-list",
+                        div { class: "goto-file-list", role: "listbox", id: "goto-results", aria_label: "Matching files",
                             for (idx, path) in matches.iter().enumerate() {
                                 {
                                     let p = path.clone();
@@ -1069,6 +1089,7 @@ fn GoToFileBox(
                                     let fname = path.rsplit('/').next().unwrap_or(path);
                                     rsx! {
                                         a {
+                                            role: "option", aria_selected: on, id: "goto-{idx}", tabindex: "-1",
                                             class: if on { "goto-file-item on" } else { "goto-file-item" },
                                             href: "#",
                                             onclick: move |e| {
@@ -1140,7 +1161,7 @@ fn RepoDocuments(
     store: Signal<VecoStore>,
     on_open: EventHandler<String>,
 ) -> Element {
-    let mut selected = use_signal(String::new);
+    let mut selected = use_signal(|| halo_plugin::kit::query_value("doc").unwrap_or_default());
     let active = documents
         .iter()
         .find(|doc| doc.path == *selected.read())
@@ -1152,12 +1173,13 @@ fn RepoDocuments(
     rsx! {
         section { class: "readme-box gbox", aria_label: "Repository documents",
             div { class: "readme-head",
-                nav { class: "tabs", aria_label: "Documents",
+                div { class: "tabs", role: "tablist", aria_label: "Documents",
                     for doc in &documents {
                         {
                             let name = doc.path.clone();
                             let current = name == path;
-                            let icon = match doc.label {
+                            let first = name == documents[0].path;
+                            let icon = match doc.label.as_str() {
                                 "README" => "book",
                                 "Changelog" => "history",
                                 "Security" => "shield",
@@ -1167,8 +1189,14 @@ fn RepoDocuments(
                                 button {
                                     key: "{name}", r#type: "button", title: "{name}",
                                     class: if current { "on" } else { "" },
-                                    aria_pressed: current,
-                                    onclick: move |_| selected.set(name.clone()),
+                                    role: "tab", aria_selected: current, aria_controls: "repo-document",
+                                    tabindex: if current { "0" } else { "-1" },
+                                    onclick: move |_| {
+                                        if !current {
+                                            halo_plugin::kit::replace_view_query("doc", (!first).then_some(name.as_str()));
+                                            selected.set(name.clone());
+                                        }
+                                    },
                                     Icon { name: icon.to_owned(), size: 15 }
                                     "{doc.label}"
                                 }
@@ -1188,10 +1216,12 @@ fn RepoDocuments(
                     }
                 }
             }
-            if active.label == "README" && let Some(html) = readme {
-                article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{html}" }
-            } else {
-                DocumentBody { key: "{path}", repo, git_ref, path, transport, store }
+            div { id: "repo-document", role: "tabpanel", aria_label: "{active.label}", tabindex: "0",
+                if active.label == "README" && let Some(html) = readme {
+                    article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::document_mounted(), dangerous_inner_html: "{html}" }
+                } else {
+                    DocumentBody { key: "{path}", repo, git_ref, path, transport, store }
+                }
             }
         }
     }
@@ -1220,9 +1250,9 @@ fn DocumentBody(
     match &*content.read() {
         Some(Ok(blob)) => rsx! {
             if let Some(html) = &blob.markdown_html {
-                article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{html}" }
+                article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::document_mounted(), dangerous_inner_html: "{html}" }
             } else if let Some(text) = &blob.raw_text {
-                pre { class: "readme-body doc-plain", "{text}" }
+                pre { class: "readme-body doc-plain", onmounted: move |_| halo_plugin::kit::document_mounted(), "{text}" }
             } else {
                 p { class: "readme-body mute", "Preview unavailable." }
             }
@@ -1652,11 +1682,11 @@ fn TreeView(
 
             if let Some(tree) = &tree_opt {
                 {
-                    let mut documents = crate::protocol::repo_documents(&tree.entries);
-                    if let Some(name) = &tree.readme_name {
-                        documents.retain(|d| d.label != "README");
-                        documents.insert(0, RepoDocument { label: "README", path: format!("{prefix}{name}") });
-                    }
+                    let documents = if tree.documents.is_empty() {
+                        crate::protocol::repo_documents(&tree.entries)
+                    } else {
+                        tree.documents.clone()
+                    };
                     let op = open_path.clone();
                     rsx! {
                         if !documents.is_empty() {
@@ -2342,7 +2372,7 @@ fn BlobView(
                             div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
                         }
                     } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
-                        div { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{md}" }
+                        div { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::document_mounted(), dangerous_inner_html: "{md}" }
                     } else if has_rich_preview && rich_preview() && !show_blame() {
                         if is_svg {
                             div { class: "gbox-body",

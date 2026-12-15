@@ -3822,41 +3822,39 @@ impl VecoBackend {
             b_dir.cmp(&a_dir).then_with(|| a.name.cmp(&b.name))
         });
 
-        let mut readme = crate::protocol::repo_documents(&entries)
-            .into_iter()
-            .find(|doc| doc.label == "README")
-            .map(|doc| doc.path);
+        let mut documents = crate::protocol::repo_documents(&entries);
         if subpath.is_empty() {
-            for dir in [".github", "docs"] {
-                if dir == "docs" && readme.is_some() {
-                    break;
-                }
-                if !entries.iter().any(|e| e.kind == "tree" && e.name == dir) {
-                    continue;
-                }
+            let discover = |dir: &'static str| {
+                let present = entries.iter().any(|e| e.kind == "tree" && e.name == dir);
                 let url = format!(
                     "/api/v1/veco/repo/{enc}/-/tree?rev={}&path={dir}",
                     encode_segment(r)
                 );
-                let listing = self.call_json("GET", &url, caller, None).await.ok();
-                let children: Vec<_> = arr_from(listing, "entries")
-                    .iter()
-                    .map(|e| TreeEntry {
-                        name: s(e, "name"),
-                        kind: s(e, "kind"),
-                        path: format!("{dir}/{}", s(e, "name")),
-                        ..Default::default()
-                    })
-                    .collect();
-                if let Some(doc) = crate::protocol::repo_documents(&children)
-                    .into_iter()
-                    .find(|doc| doc.label == "README")
-                {
-                    readme = Some(doc.path);
-                    break;
+                async move {
+                    if !present {
+                        return Vec::new();
+                    }
+                    let listing = self.call_json("GET", &url, caller, None).await.ok();
+                    let children: Vec<_> = arr_from(listing, "entries")
+                        .iter()
+                        .map(|e| TreeEntry {
+                            name: s(e, "name"),
+                            kind: s(e, "kind"),
+                            path: format!("{dir}/{}", s(e, "name")),
+                            ..Default::default()
+                        })
+                        .collect();
+                    crate::protocol::repo_documents(&children)
                 }
-            }
+            };
+            let (community, docs) = tokio::join!(discover(".github"), discover("docs"));
+            crate::protocol::merge_documents(&mut documents, ".github", community);
+            crate::protocol::merge_documents(&mut documents, "docs", docs);
         }
+        let readme = documents
+            .iter()
+            .find(|doc| doc.label == "README")
+            .map(|doc| doc.path.clone());
         let (readme_name, readme_html) = if let Some(file) = readme {
             let blob_url = format!(
                 "/api/v1/veco/repo/{enc}/-/blob?rev={}&path={}",
@@ -3882,6 +3880,11 @@ impl VecoBackend {
                     let ctx = MarkdownRenderCtx {
                         repo: Some(repo),
                         git_ref: Some(r),
+                        directories: &entries
+                            .iter()
+                            .filter(|e| e.kind == "tree")
+                            .map(|e| e.path.as_str())
+                            .collect::<Vec<_>>(),
                         current_dir: file.rsplit_once('/').map_or("", |(dir, _)| dir),
                         ..Default::default()
                     };
@@ -3908,6 +3911,7 @@ impl VecoBackend {
             latest_commit,
             readme_name,
             readme_html,
+            documents,
         };
         self.cache.put_json(cache_key, &view).await;
         Ok(view)
@@ -4418,6 +4422,7 @@ impl VecoBackend {
             git_ref: Some(r),
             current_dir: chapter_dir,
             book_paths: &book_paths,
+            ..Default::default()
         };
         let rendered = render_markdown_rich(&expanded, &ctx);
         let breadcrumbs = find_book_breadcrumbs(&book.items, &entry.slug);
@@ -4519,6 +4524,7 @@ impl VecoBackend {
             git_ref: req.git_ref.as_deref(),
             current_dir: req.current_dir.as_deref().unwrap_or(""),
             book_paths: &empty,
+            ..Default::default()
         };
         let rendered = render_markdown_rich(&req.content, &ctx);
         Ok(MarkdownPreviewResp {

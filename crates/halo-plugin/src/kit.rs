@@ -208,6 +208,18 @@ pub fn copy_with_feedback(text: &str, on_flash: EventHandler<Flash>, message: &'
     });
 }
 
+/// Scrolls the highlighted result into the nearest visible part of its list.
+pub fn reveal_result(selector: &str) {
+    if let Some(item) = web_sys::window()
+        .and_then(|win| win.document())
+        .and_then(|doc| doc.query_selector(selector).ok().flatten())
+    {
+        let options = web_sys::ScrollIntoViewOptions::new();
+        options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+        item.scroll_into_view_with_scroll_into_view_options(&options);
+    }
+}
+
 /// Reveals the current tab without moving the document.
 pub fn reveal_active_tab(selector: &str) {
     use wasm_bindgen::JsCast;
@@ -246,16 +258,35 @@ pub fn scroll_to_element_or_top(id: Option<&str>) {
     win.scroll_to_with_x_and_y(0.0, 0.0);
 }
 
-/// Reveals a fragment after an asynchronously loaded document mounts.
-pub fn reveal_document_fragment() {
+/// Reads a query parameter from the current browser URL.
+pub fn query_value(key: &str) -> Option<String> {
+    let href = web_sys::window()?.location().href().ok()?;
+    web_sys::Url::new(&href).ok()?.search_params().get(key)
+}
+
+/// Updates a view selection in place, clearing the previous view's fragment.
+pub fn replace_view_query(key: &str, value: Option<&str>) {
     if let Some(window) = web_sys::window()
-        && let Ok(hash) = window.location().hash()
-        && let Some(id) = hash.strip_prefix('#')
-        && let Some(document) = window.document()
-        && let Some(target) = document.get_element_by_id(&halo_protocol::routes::decode_percent(id))
-        && target.closest(".prose").ok().flatten().is_some()
+        && let Ok(href) = window.location().href()
+        && let Ok(url) = web_sys::Url::new(&href)
+        && let Ok(history) = window.history()
     {
-        target.scroll_into_view();
+        if let Some(value) = value {
+            url.search_params().set(key, value);
+        } else {
+            url.search_params().delete(key);
+        }
+        url.set_hash("");
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url.href()));
+    }
+}
+
+/// Initializes heading links and restores the fragment after async rendering.
+pub fn document_mounted() {
+    if let Some(window) = web_sys::window()
+        && let Ok(event) = web_sys::Event::new("halo-document")
+    {
+        let _ = window.dispatch_event(&event);
     }
 }
 
@@ -1283,19 +1314,8 @@ pub fn CommandPalette(
     use_effect(use_reactive(
         (&state.open, &state.selected, &state.query),
         |(open, _, _)| {
-            if open
-                && let Some(item) =
-                    web_sys::window()
-                        .and_then(|win| win.document())
-                        .and_then(|doc| {
-                            doc.query_selector(".site-palette-item.active")
-                                .ok()
-                                .flatten()
-                        })
-            {
-                let options = web_sys::ScrollIntoViewOptions::new();
-                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
-                item.scroll_into_view_with_scroll_into_view_options(&options);
+            if open {
+                reveal_result(".site-palette-item.active");
             }
         },
     ));

@@ -390,6 +390,55 @@ const INIT_JS: &str = r#"(function(){
       if(!target)toggle.focus();
     }
   }
+  function revealSection(body,hash,animate){
+    var id=hash.slice(1);
+    try{id=decodeURIComponent(id);}catch(_){}
+    if(!id)return false;
+    var el=body.querySelector('#'+CSS.escape(id)+",a[name="+CSS.escape(id)+"]");
+    if(!el)return false;
+    for(var parent=el.parentElement;parent&&parent!==body;parent=parent.parentElement){
+      if(parent.tagName==="DETAILS")parent.open=true;
+    }
+    var smooth=animate&&!matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({behavior:smooth?"smooth":"instant",block:"start"});
+    return true;
+  }
+  function syncPictures(){
+    document.querySelectorAll(".prose picture source[media]").forEach(function(source){
+      var original=source.dataset.originalMedia||source.media;
+      var match=original.match(/^\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*$/i);
+      if(!match)return;
+      source.dataset.originalMedia=original;
+      var theme=root.dataset.theme;
+      var media=theme?(theme===match[1].toLowerCase()?"all":"not all"):original;
+      if(source.media!==media)source.media=media;
+    });
+  }
+  new MutationObserver(syncPictures).observe(root,{attributes:true,attributeFilter:["data-theme"]});
+  window.addEventListener("halo-document",function(){
+    syncPictures();
+    var body=document.querySelector(".readme-body.prose");
+    if(!body)return;
+    var suffixes=new Map();
+    body.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach(function(h){
+      if(h.querySelector(".md-anchor"))return;
+      if(!h.id){
+        var base=h.textContent.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu,"").replaceAll(" ","-");
+        if(!base)return;
+        var suffix=suffixes.get(base)||0,id=base;
+        while(document.getElementById(id))id=base+"-"+(++suffix);
+        suffixes.set(base,suffix);
+        h.id=id;
+      }
+      var link=document.createElement("a");
+      link.className="md-anchor";
+      link.href='#'+encodeURIComponent(h.id);
+      link.setAttribute("aria-label","Link to section");
+      link.textContent='#';
+      h.append(link);
+    });
+    revealSection(body,location.hash,false);
+  });
   document.addEventListener("click",function(e){
     dismissNav(e.target);
     var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
@@ -419,16 +468,12 @@ const INIT_JS: &str = r#"(function(){
       }
       return;
     }
-    var anchor=t.closest("a.md-anchor[href^='#'], .prose a[href^='#']");
-    if(anchor){
-      var rawHash=anchor.getAttribute("href")||"";
-      var id=rawHash.slice(1);
-      try{id=decodeURIComponent(id);}catch(_){}
-      var el=id&&document.getElementById(id);
-      if(el){
+    var anchor=t.closest(".prose a[href^='#']");
+    if(anchor&&!e.defaultPrevented&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){
+      var rawHash=anchor.getAttribute("href");
+      if(revealSection(anchor.closest(".prose"),rawHash,true)){
         e.preventDefault();
-        el.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"start"});
-        if(history.replaceState)try{history.replaceState(null,"",rawHash);}catch(_){}
+        history.replaceState(history.state,"",rawHash);
       }
     }
   });
@@ -450,6 +495,21 @@ const INIT_JS: &str = r#"(function(){
     }
     if(e.altKey)return;
     var el=e.target;
+    if(el&&el.matches(".readme-head [role=tab]")){
+      var tabs=Array.from(el.parentElement.querySelectorAll("[role=tab]"));
+      var index=tabs.indexOf(el);
+      if(e.key==="ArrowLeft")index=(index+tabs.length-1)%tabs.length;
+      else if(e.key==="ArrowRight")index=(index+1)%tabs.length;
+      else if(e.key==="Home")index=0;
+      else if(e.key==="End")index=tabs.length-1;
+      else index=-1;
+      if(index!==-1){
+        e.preventDefault();
+        tabs[index].focus({preventScroll:true});
+        tabs[index].click();
+        return;
+      }
+    }
     if(el&&(el.closest("input,textarea,select")||el.isContentEditable))return;
     if(e.key==="s"||e.key==="S"){
       var s=document.querySelector(".side-search input");

@@ -17,6 +17,7 @@ pub struct MarkdownRenderCtx<'a> {
     pub repo: Option<&'a str>,
     pub git_ref: Option<&'a str>,
     pub current_dir: &'a str,
+    pub directories: &'a [&'a str],
     /// Map from normalized repo-relative lowercase path -> book chapter slug.
     pub book_paths: &'a HashMap<String, String>,
 }
@@ -28,6 +29,7 @@ impl Default for MarkdownRenderCtx<'_> {
             repo: None,
             git_ref: None,
             current_dir: "",
+            directories: &[],
             book_paths: EMPTY.get_or_init(HashMap::new),
         }
     }
@@ -276,6 +278,7 @@ struct RepoUrls {
     repo: String,
     git_ref: String,
     dir: String,
+    directories: HashSet<String>,
 }
 
 impl RepoUrls {
@@ -286,14 +289,20 @@ impl RepoUrls {
             .map(|(_, frag)| format!("#{frag}"))
             .unwrap_or_default();
         let git_ref = encode_segment(&self.git_ref);
-        if media {
+        let target = value.split('#').next().unwrap_or_default();
+        let (target, query) = target.split_once('?').unwrap_or((target, ""));
+        if media || query.split('&').any(|p| matches!(p, "raw=true" | "raw=1")) {
             format!(
                 "/bff/v1/veco/repo/{}/raw?path={}&ref={git_ref}{suffix}",
                 encode_repo_id(&self.repo),
                 encode_segment(&path)
             )
         } else {
-            let kind = if value.ends_with('/') || matches!(value, "." | "..") {
+            let kind = if target.ends_with('/')
+                || matches!(target.rsplit('/').next(), Some("." | ".."))
+                || path.is_empty()
+                || self.directories.contains(&path)
+            {
                 "tree"
             } else {
                 "blob"
@@ -383,6 +392,14 @@ fn sanitize_rich_html(raw_html: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
     cleaner.add_tags([
         "details",
         "summary",
+        "article",
+        "aside",
+        "address",
+        "hgroup",
+        "small",
+        "var",
+        "cite",
+        "dfn",
         "button",
         "svg",
         "defs",
@@ -492,6 +509,10 @@ fn sanitize_rich_html(raw_html: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
     cleaner.add_allowed_classes("ul", &["contains-task-list"]);
     cleaner.add_allowed_classes("ol", &["contains-task-list"]);
     cleaner.add_tag_attributes("li", &["id", "value"]);
+    cleaner.add_tag_attributes("table", &["width"]);
+    cleaner.add_tag_attributes("ol", &["reversed", "type"]);
+    cleaner.add_tag_attributes("time", &["datetime"]);
+    cleaner.add_tag_attributes("source", &["sizes", "width", "height"]);
     cleaner.add_tag_attributes("a", &["id", "name"]);
     cleaner.add_tag_attributes("audio", &["src", "controls", "preload"]);
     cleaner.add_tag_attributes("img", &["srcset", "sizes"]);
@@ -511,7 +532,8 @@ fn sanitize_rich_html(raw_html: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
     cleaner.add_allowed_classes("svg", &["md-mermaid-svg"]);
     cleaner.add_allowed_classes("video", &["md-video"]);
     for tag in [
-        "h1", "h2", "h3", "h4", "h5", "h6", "div", "p", "span", "section", "details",
+        "h1", "h2", "h3", "h4", "h5", "h6", "div", "p", "span", "section", "details", "summary",
+        "article", "pre", "table", "tr", "td", "th", "figure",
     ] {
         cleaner.add_tag_attributes(tag, &["id"]);
     }
@@ -603,6 +625,7 @@ fn sanitize_rich_html(raw_html: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
         repo: repo.to_owned(),
         git_ref: ctx.git_ref.unwrap_or("HEAD").to_owned(),
         dir: ctx.current_dir.to_owned(),
+        directories: ctx.directories.iter().map(|p| (*p).to_owned()).collect(),
     });
     cleaner.attribute_filter(move |tag, attr, value| {
         match (tag, attr) {
@@ -671,6 +694,7 @@ mod tests {
             git_ref: Some("main"),
             current_dir: "docs",
             book_paths: &book_paths,
+            ..Default::default()
         };
         let md = r#"
 # Overview
@@ -773,6 +797,27 @@ flowchart LR
     }
 
     #[test]
+    fn document_links_resolve_tree_and_raw_targets() {
+        let ctx = MarkdownRenderCtx {
+            repo: Some("team/project"),
+            git_ref: Some("topic/v1"),
+            current_dir: ".github",
+            directories: &["docs"],
+            ..Default::default()
+        };
+        let html = render_markdown_rich(
+            "[Docs](../docs#intro) [Parent](../) [License](../LICENSE)\n\n<a href='../logo.png?raw=true#dark'>logo</a>", &ctx
+        ).html;
+        assert!(
+            html.contains("/team/project/-/tree/topic%2Fv1/docs#intro"),
+            "{html}"
+        );
+        assert!(html.contains("/team/project/-/tree/topic%2Fv1/"));
+        assert!(html.contains("/team/project/-/blob/topic%2Fv1/LICENSE"));
+        assert!(html.contains("raw?path=logo.png&amp;ref=topic%2Fv1#dark"));
+    }
+
+    #[test]
     fn standalone_html_is_sanitized_and_plain_text_is_not_html() {
         let ctx = MarkdownRenderCtx::default();
         let html = render_document("README.html", r#"<p><kbd>Esc</kbd></p><script>unexpected()</script><img src="logo.png" onload="unexpected()"><iframe></iframe>"#, &ctx).unwrap();
@@ -810,12 +855,53 @@ flowchart LR
         });
         let docs = repo_documents(&entries);
         assert_eq!(
-            docs.iter().map(|d| d.label).collect::<Vec<_>>(),
+            docs.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(),
             ["README", "License", "Changelog", "Acknowledgments"]
         );
         assert_eq!(docs[0].path, "docs/README.md");
         assert_eq!(docs[2].path, "docs/CHANGELOG.md");
         assert!(repo_documents(&[]).is_empty());
+    }
+
+    #[test]
+    fn community_documents_merge_in_tab_order() {
+        use crate::protocol::{TreeEntry, merge_documents, repo_documents};
+        let files = |paths: &[&str]| {
+            repo_documents(
+                &paths
+                    .iter()
+                    .map(|path| TreeEntry {
+                        name: path.rsplit('/').next().unwrap().to_string(),
+                        path: path.to_string(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut docs = files(&["README.md", "LICENSE"]);
+        merge_documents(
+            &mut docs,
+            ".github",
+            files(&[
+                ".github/README.md",
+                ".github/SECURITY.md",
+                ".github/LICENSE.md",
+            ]),
+        );
+        merge_documents(
+            &mut docs,
+            "docs",
+            files(&["docs/README.md", "docs/CHANGELOG.md", "docs/SECURITY.md"]),
+        );
+        assert_eq!(
+            docs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+            [
+                ".github/README.md",
+                "LICENSE",
+                "docs/CHANGELOG.md",
+                ".github/SECURITY.md"
+            ]
+        );
     }
 
     #[test]
@@ -833,6 +919,7 @@ flowchart LR
             git_ref: Some("main"),
             current_dir: "book/src",
             book_paths: &book_paths,
+            ..Default::default()
         };
         let out = render_markdown_rich(r#"<p><img src="images/logo.svg" width="200"></p>"#, &ctx);
         let expected = format!(

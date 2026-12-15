@@ -26,9 +26,9 @@ pub enum RepoTab {
     Settings,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoDocument {
-    pub label: &'static str,
+    pub label: String,
     pub path: String,
 }
 
@@ -64,7 +64,7 @@ pub fn repo_documents(entries: &[TreeEntry]) -> Vec<RepoDocument> {
                     found[i] = Some((
                         key,
                         RepoDocument {
-                            label,
+                            label: (*label).to_owned(),
                             path: entry.path.clone(),
                         },
                     ));
@@ -527,6 +527,20 @@ pub struct RepoTreeView {
     pub readme_name: Option<String>,
     #[serde(default)]
     pub readme_html: Option<String>,
+    #[serde(default)]
+    pub documents: Vec<RepoDocument>,
+}
+
+pub fn merge_documents(docs: &mut Vec<RepoDocument>, dir: &str, nested: Vec<RepoDocument>) {
+    for doc in nested {
+        if doc.label == "README" && dir == ".github" {
+            docs.retain(|d| d.label != "README");
+        }
+        if !docs.iter().any(|d| d.label == doc.label) {
+            docs.push(doc);
+        }
+    }
+    docs.sort_by_key(|doc| DOCUMENTS.iter().position(|(label, _)| *label == doc.label));
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
