@@ -1,0 +1,792 @@
+/* Theme presets: Tsugumori (Eva tactical HUD) and Material (Eva M3 Expressive).
+ * Default preset ("halo") uses base.css + header.css + app CSS directly. */
+
+/* ==========================================================================
+   1. TSUGUMORI — Mechanical Tactical HUD (Eva)
+   ========================================================================== */
+
+:root[data-style="tsugumori"] {
+  --site-font: "Goku", "IBM Plex Mono", "JetBrains Mono", ui-monospace, monospace;
+  --site-radius: 0px;
+  --site-radius-small: 0px;
+  --site-radius-large: 0px;
+  --site-nav-radius: 0px;
+  --git-radius: 0px;
+  --git-radius-sm: 0px;
+  --git-radius-lg: 0px;
+  --id-radius: 0px;
+  --id-radius-sm: 0px;
+
+  --ts-quiet: color-mix(in srgb, var(--accent) 12%, transparent);
+  --ts-idle: color-mix(in srgb, var(--accent) 26%, transparent);
+  --ts-card: color-mix(in srgb, var(--accent) 34%, transparent);
+  --ts-hover: color-mix(in srgb, var(--accent) 55%, transparent);
+  --ts-hot: var(--accent);
+  --ts-shadow-col: color-mix(in srgb, var(--accent) 24%, light-dark(rgb(15 23 42 / 24%), rgb(0 0 0 / 70%)));
+  --ts-corner-len: 10px;
+  --ts-corner-lg: 13px;
+
+  --page: color-mix(in srgb, var(--accent) 4%, light-dark(#f4f7fb, #0d1015));
+  --raised: color-mix(in srgb, var(--accent) 5%, light-dark(#fafcff, #13171f));
+  --field: color-mix(in srgb, var(--accent) 4%, light-dark(#ffffff, #0f131a));
+  --panel: color-mix(in srgb, var(--accent) 9%, light-dark(#e9eff7, #181e28));
+  --menu-surface: color-mix(in srgb, var(--accent) 6%, light-dark(#f8fbff, #151a24));
+  --site-header-bg: color-mix(in srgb, var(--accent) 7%, light-dark(#eef3fa, #11151d));
+  --site-band-bg: color-mix(in srgb, var(--accent) 5%, light-dark(#f1f5fb, #12161e));
+  --line: var(--ts-idle);
+  --line-strong: var(--ts-hover);
+  --popup-shadow: 4px 4px 0 var(--ts-shadow-col);
+  --hover: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* Eva dots.lua: 12px dot pitch + 48px tactical crosshairs behind page */
+[data-style="tsugumori"] body {
+  background-color: var(--page);
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 0.7px, transparent 0.7px),
+    linear-gradient(to right, color-mix(in srgb, var(--accent) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--accent) 6%, transparent) 1px, transparent 1px);
+  background-size: 12px 12px, 48px 48px, 48px 48px;
+  background-attachment: fixed;
+}
+
+/* Crisp square scrollbars */
+[data-style="tsugumori"] ::-webkit-scrollbar { width: 6px; height: 6px; }
+[data-style="tsugumori"] ::-webkit-scrollbar-track { background: var(--ts-quiet); }
+[data-style="tsugumori"] ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 0; }
+[data-style="tsugumori"] ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+/* Header & top navigation */
+[data-style="tsugumori"] header {
+  border-bottom: 2px solid var(--accent);
+  background-image: repeating-linear-gradient(
+    to right,
+    color-mix(in srgb, var(--accent) 28%, transparent) 0 1px,
+    transparent 1px 12px
+  );
+  background-size: 100% 4px;
+  background-position: bottom left;
+  background-repeat: no-repeat;
+}
+[data-style="tsugumori"] header > a {
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-weight: 600;
+}
+[data-style="tsugumori"] header > a:hover {
+  animation: ts-chroma-flash 180ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+[data-style="tsugumori"] header nav a,
+[data-style="tsugumori"] header nav button {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: var(--site-font-tiny);
+  font-weight: 500;
+  border: 1px solid transparent;
+  position: relative;
+}
+[data-style="tsugumori"] header nav a:hover,
+[data-style="tsugumori"] header nav button:hover {
+  border-color: var(--ts-hover);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+[data-style="tsugumori"] header nav a.on,
+[data-style="tsugumori"] header nav button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--accent) 35%, transparent);
+}
+[data-style="tsugumori"] header .site-search-btn {
+  border-color: var(--ts-idle);
+  background: var(--field);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+[data-style="tsugumori"] header .site-search-btn:hover {
+  border-color: var(--accent);
+  box-shadow: 2px 2px 0 var(--ts-shadow-col);
+}
+[data-style="tsugumori"] header .site-search-btn kbd {
+  border: 1px solid var(--ts-idle);
+  padding: 0 4px;
+  background: var(--panel);
+}
+[data-style="tsugumori"] header .who > a.item {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: var(--site-font-tiny);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+[data-style="tsugumori"] header .who > a.item:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* 4-corner HUD L-brackets on cards, sections, tiles, KPIs, gboxes, sidebars */
+[data-style="tsugumori"] :is(
+  .card, section.set, .gbox, .box, .tile, .kpi, .cache-card, .mesh-card,
+  .id-self-card, .id-app-card, .sidebar-section, .profile-card, .topo-wrap,
+  .topo-inspector, .cmd-card, .acl-matrix-wrap, .diff-card, .jj-stack-card,
+  .repo-book-sidebar
+) {
+  border-radius: 0;
+  border: 1px solid var(--ts-card);
+  background-color: var(--raised);
+  background-image:
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot));
+  background-repeat: no-repeat;
+  background-size:
+    var(--ts-corner-len) 1.5px, 1.5px var(--ts-corner-len),
+    var(--ts-corner-len) 1.5px, 1.5px var(--ts-corner-len),
+    var(--ts-corner-len) 1.5px, 1.5px var(--ts-corner-len),
+    var(--ts-corner-len) 1.5px, 1.5px var(--ts-corner-len);
+  background-position:
+    top left, top left,
+    top right, top right,
+    bottom left, bottom left,
+    bottom right, bottom right;
+}
+
+/* Micro status pip + uppercase telemetry headings */
+[data-style="tsugumori"] :is(section.set > h3, .gbox-head, .bh, .sidebar-head, .kpi .label, .cmd-card .ch) {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: var(--site-font-tiny);
+  font-weight: 600;
+}
+[data-style="tsugumori"] :is(section.set > h3, .kpi .label)::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  background: var(--accent);
+  margin-right: 7px;
+  vertical-align: 1px;
+  flex: none;
+}
+[data-style="tsugumori"] section.set > h3 {
+  border-bottom: 1px solid var(--ts-idle);
+  background:
+    linear-gradient(var(--accent), var(--accent)) bottom left / 28px 2px no-repeat,
+    var(--panel);
+}
+[data-style="tsugumori"] .kpi:hover .val {
+  animation: ts-chroma-flash 180ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+[data-style="tsugumori"] :is(a.tile, a.cachecard, .id-app-card, .probe-card):hover {
+  border-color: var(--accent);
+  box-shadow: 3px 3px 0 var(--ts-shadow-col);
+  transform: translate(-1px, -1px);
+}
+[data-style="tsugumori"] :is(a.tile, a.cachecard, .id-app-card, .probe-card):active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--ts-shadow-col);
+}
+
+/* Tabs: sharp mechanical HUD strip with active solid accent + registration marks */
+[data-style="tsugumori"] .tabs {
+  gap: 4px;
+  border-bottom: 1px solid var(--ts-idle);
+}
+[data-style="tsugumori"] .tabs a,
+[data-style="tsugumori"] .tabs button {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: var(--site-font-tiny);
+  font-weight: 500;
+  border: 1px solid var(--ts-quiet);
+  border-bottom: 2px solid transparent;
+  background: color-mix(in srgb, var(--raised) 70%, transparent);
+  transition: background-color 140ms cubic-bezier(0.33, 1, 0.68, 1), border-color 140ms ease, color 140ms ease;
+}
+[data-style="tsugumori"] .tabs a:hover,
+[data-style="tsugumori"] .tabs button:hover {
+  border-color: var(--ts-hover);
+  border-bottom-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--raised));
+}
+[data-style="tsugumori"] .tabs a.on,
+[data-style="tsugumori"] .tabs button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+[data-style="tsugumori"] .tabs a.on svg,
+[data-style="tsugumori"] .tabs button.on svg { color: var(--on-accent); }
+[data-style="tsugumori"] .tabs a.on .count,
+[data-style="tsugumori"] .tabs button.on .count {
+  background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: var(--on-accent);
+  border-radius: 0;
+}
+
+/* Buttons, Split Buttons, Pills, Filter Pills — zero radius + glint sweep + mechanical press sink */
+[data-style="tsugumori"] :is(
+  button, .btn, .gbtn, .id-btn, .fpill, .pill, .chip, .tag-chip, .split-btn,
+  .split-btn-act, .split-btn-count, .repo-rss-btn, .live-pill, .key, .seg,
+  .seg > *, .jj-pill, .jj-change-id, .repo-label-pill, .topic-pill, .md-code-copy,
+  .prio-seg, .prio-seg .prio-btn, .obs-chip, .hash-pill, .holder, .site-palette-here,
+  .site-palette-kbd, .shortcut-grid kbd, .step span, .tabs .count
+) {
+  border-radius: 0 !important;
+}
+
+[data-style="tsugumori"] :is(.btn, .gbtn, .id-btn, .fpill, button.ghost, button.small, .split-btn-act) {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  position: relative;
+  overflow: hidden;
+  transition: border-color 140ms cubic-bezier(0.33, 1, 0.68, 1), background-color 140ms ease, color 140ms ease, transform 90ms ease, box-shadow 140ms ease;
+}
+
+/* Eva interaction.lua: diagonal glint sweep on hover */
+[data-style="tsugumori"] :is(.btn, .gbtn, .id-btn, .fpill, button.primary, .btn.primary, .gbtn.primary, .id-btn.primary)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 35%,
+    color-mix(in srgb, var(--accent) 28%, transparent) 48%,
+    color-mix(in srgb, var(--accent) 42%, transparent) 52%,
+    transparent 65%
+  );
+  transform: translateX(-130%);
+}
+[data-style="tsugumori"] :is(.btn, .gbtn, .id-btn, .fpill, button.primary, .btn.primary, .gbtn.primary, .id-btn.primary):hover::after {
+  animation: ts-glint 340ms cubic-bezier(0.33, 1, 0.68, 1) forwards;
+}
+
+/* Primary CTA: solid accent + Eva diagonal hatched right tail + hard offset shadow */
+[data-style="tsugumori"] :is(.btn.primary, .gbtn.primary, .id-btn.primary, main button:not(.ghost):not(.danger):not(.fpill):not(.iconbtn):not(.sort-th):not(.split-btn-act):not(.repo-stat):not(.tree-file):not(.repo-book-row):not(.repo-book-toggle):not(.sm-item):not(.branch-item):not(.addfile-item):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.ns-icon-btn):not(.sidebar-copy):not(.sidebar-toggle):not(.md-code-copy):not(.profile-copy-row):not(.toast-x):not(.chip-x):not(.prio-btn):not(.pick-button)) {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--on-accent) 26%, transparent) 0 1.5px,
+    transparent 1.5px 5.5px
+  );
+  background-size: 16px 100%;
+  background-position: right top;
+  background-repeat: no-repeat;
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--accent) 32%, transparent);
+}
+[data-style="tsugumori"] :is(.btn.primary, .gbtn.primary, .id-btn.primary):hover {
+  filter: none;
+  box-shadow: 4px 4px 0 color-mix(in srgb, var(--accent) 48%, transparent);
+  transform: translate(-1px, -1px);
+}
+[data-style="tsugumori"] :is(.btn, .gbtn, .id-btn, .fpill, .split-btn, .repo-rss-btn):active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--ts-shadow-col);
+}
+
+/* Destructive buttons: Eva 10px diagonal red hazard stripe on left */
+[data-style="tsugumori"] :is(button.danger, .gbtn.danger, .id-btn.danger) {
+  padding-left: 16px;
+  border-color: color-mix(in srgb, var(--bad) 72%, transparent);
+  background-color: color-mix(in srgb, var(--bad) 11%, var(--raised));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--bad) 72%, transparent) 0 1.5px,
+    transparent 1.5px 4.5px
+  );
+  background-size: 9px 100%;
+  background-position: left top;
+  background-repeat: no-repeat;
+}
+[data-style="tsugumori"] :is(button.danger, .gbtn.danger, .id-btn.danger):hover {
+  border-color: var(--bad);
+  background-color: color-mix(in srgb, var(--bad) 20%, var(--raised));
+}
+
+/* Filter pills & segmented controls */
+[data-style="tsugumori"] .fpill.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+[data-style="tsugumori"] .seg {
+  border-color: var(--ts-idle);
+}
+[data-style="tsugumori"] .seg a.on,
+[data-style="tsugumori"] .seg button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Split buttons (Watch / Star / Fork) */
+[data-style="tsugumori"] .split-btn {
+  border-color: var(--ts-idle);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--accent) 16%, transparent);
+}
+[data-style="tsugumori"] .split-btn:hover {
+  border-color: var(--accent);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--accent) 30%, transparent);
+}
+[data-style="tsugumori"] .split-btn-count {
+  border-left-color: var(--ts-idle);
+  background: var(--panel);
+}
+
+/* Diagonal hatched progress bars, language bars, meters, waterfalls */
+[data-style="tsugumori"] :is(.bar, .seg-bar, .lang-bar, .cache-card .meter, .mesh-card .meter, .kpi .meter, .wf-track, .rad-seeds-bar) {
+  border-radius: 0 !important;
+  border: 1px solid var(--ts-idle);
+  background: var(--ts-quiet);
+}
+[data-style="tsugumori"] :is(.bar i, .seg-bar > i, .lang-bar > span, .cache-card .meter i, .mesh-card .meter i, .kpi .meter > i, .wf-bar, .rad-seeds-bar > i) {
+  border-radius: 0 !important;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--page) 30%, transparent) 0 2px,
+    transparent 2px 6px
+  );
+}
+
+/* Inputs & focus reticle */
+[data-style="tsugumori"] :is(input, select, textarea) {
+  border-radius: 0;
+  border: 1px solid var(--ts-idle);
+  background: var(--field);
+}
+[data-style="tsugumori"] :is(input, select, textarea):focus {
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+[data-style="tsugumori"] :is(a, button, summary, input[type=checkbox], input[type=radio]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Tables */
+[data-style="tsugumori"] th {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: var(--site-font-tiny);
+  border-bottom: 1px solid var(--ts-hover);
+}
+[data-style="tsugumori"] table:not(.diff-table, .code-table, .code-lines, .acl-matrix) tr:has(td):hover td {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* Popups, Command Palette, Logo Switcher, Modals, Toasts — Eva launcher.png HUD chrome */
+[data-style="tsugumori"] :is(.site-palette, .modal-card, header .site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu, .toast) {
+  border-radius: 0 !important;
+  border: 1px solid var(--accent);
+  box-shadow: 4px 4px 0 var(--ts-shadow-col);
+  background-image:
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot)),
+    linear-gradient(var(--ts-hot), var(--ts-hot));
+  background-repeat: no-repeat;
+  background-size:
+    var(--ts-corner-lg) 2px, 2px var(--ts-corner-lg),
+    var(--ts-corner-lg) 2px, 2px var(--ts-corner-lg),
+    var(--ts-corner-lg) 2px, 2px var(--ts-corner-lg),
+    var(--ts-corner-lg) 2px, 2px var(--ts-corner-lg);
+  background-position:
+    top left, top left,
+    top right, top right,
+    bottom left, bottom left,
+    bottom right, bottom right;
+}
+[data-style="tsugumori"] .site-palette,
+[data-style="tsugumori"] .modal-card {
+  border-top: 2px solid var(--accent);
+  animation: ts-unfold 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-style="tsugumori"] .site-palette-head {
+  border-bottom: 1px solid var(--ts-idle);
+  position: relative;
+}
+[data-style="tsugumori"] .site-palette-group {
+  letter-spacing: 0.12em;
+  color: var(--accent-ink);
+}
+[data-style="tsugumori"] .site-palette-group::before {
+  content: "▪ ";
+  color: var(--accent);
+}
+[data-style="tsugumori"] .site-palette-item {
+  border-radius: 0;
+  border-left: 3px solid transparent;
+}
+[data-style="tsugumori"] .site-palette-item:hover,
+[data-style="tsugumori"] .site-palette-item.active {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+[data-style="tsugumori"] .site-palette-here {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--accent) 26%, transparent) 0 2px,
+    color-mix(in srgb, var(--accent) 10%, transparent) 2px 6px
+  );
+  border-color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+[data-style="tsugumori"] .toast {
+  border-left: 4px solid var(--accent);
+  animation: ts-decode 240ms cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+[data-style="tsugumori"] .toast.ok { border-left-color: var(--ok); }
+[data-style="tsugumori"] .toast.warn { border-left-color: var(--warn); }
+[data-style="tsugumori"] .toast.fail { border-left-color: var(--bad); }
+[data-style="tsugumori"] .it {
+  animation: ts-decode 200ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  animation-delay: calc(var(--i, 0) * 16ms);
+}
+
+/* Docs active chapter rail */
+[data-style="tsugumori"] .repo-book-row.on {
+  border-left: 3px solid var(--accent);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+[data-style="tsugumori"] .md-code-wrap {
+  border-radius: 0;
+  border-color: var(--ts-card);
+}
+
+@keyframes ts-glint {
+  from { transform: translateX(-130%); }
+  to { transform: translateX(130%); }
+}
+@keyframes ts-unfold {
+  0% { opacity: 0; transform: scaleY(0.92); }
+  45% { opacity: 0.85; }
+  100% { opacity: 1; transform: scaleY(1); }
+}
+@keyframes ts-decode {
+  0% { opacity: 0; transform: translateX(-6px); }
+  20% { opacity: 0.72; }
+  35% { opacity: 0.34; }
+  58% { opacity: 0.92; }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes ts-chroma-flash {
+  0% { text-shadow: -2px 0 color-mix(in srgb, #38d9c0 70%, transparent), 2px 0 color-mix(in srgb, #f472b6 70%, transparent); }
+  40% { text-shadow: -1px 0 color-mix(in srgb, #38d9c0 45%, transparent), 1px 0 color-mix(in srgb, #f472b6 45%, transparent); }
+  100% { text-shadow: none; }
+}
+
+/* ==========================================================================
+   2. MATERIAL — Material 3 Expressive (Eva)
+   ========================================================================== */
+
+:root[data-style="material"] {
+  --site-font: "Inter", "Rubik", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --site-radius: 14px;
+  --site-radius-small: 10px;
+  --site-radius-large: 22px;
+  --site-nav-radius: 9999px;
+  --git-radius: 16px;
+  --git-radius-sm: 12px;
+  --git-radius-lg: 22px;
+  --id-radius: 16px;
+  --id-radius-sm: 12px;
+
+  --m3-surf-lowest: color-mix(in srgb, var(--accent) 2%, light-dark(#ffffff, #0c0e12));
+  --m3-surf: color-mix(in srgb, var(--accent) 4%, light-dark(#f7f8fc, #111318));
+  --m3-surf-low: color-mix(in srgb, var(--accent) 5%, light-dark(#f1f4f9, #171a21));
+  --m3-surf-container: color-mix(in srgb, var(--accent) 6%, light-dark(#ffffff, #1d2129));
+  --m3-surf-high: color-mix(in srgb, var(--accent) 9%, light-dark(#eaedf5, #252a34));
+  --m3-surf-highest: color-mix(in srgb, var(--accent) 13%, light-dark(#dfe4ef, #2e3441));
+  --m3-primary-container: light-dark(
+    color-mix(in srgb, var(--accent) 20%, #ffffff),
+    color-mix(in srgb, var(--accent) 30%, #151b26)
+  );
+  --m3-on-primary-container: light-dark(
+    oklch(from var(--accent) 0.30 c h),
+    oklch(from var(--accent) 0.90 c h)
+  );
+  --m3-secondary-container: light-dark(
+    color-mix(in srgb, var(--accent) 14%, #eef2f8),
+    color-mix(in srgb, var(--accent) 22%, #1e2430)
+  );
+  --m3-elev-1: 0 1px 3px light-dark(rgb(15 23 42 / 9%), rgb(0 0 0 / 34%)), 0 1px 2px light-dark(rgb(15 23 42 / 6%), rgb(0 0 0 / 24%));
+  --m3-elev-2: 0 4px 14px light-dark(rgb(15 23 42 / 12%), rgb(0 0 0 / 40%)), 0 1px 3px light-dark(rgb(15 23 42 / 7%), rgb(0 0 0 / 28%));
+  --m3-elev-3: 0 12px 32px light-dark(rgb(15 23 42 / 18%), rgb(0 0 0 / 54%)), 0 3px 8px light-dark(rgb(15 23 42 / 9%), rgb(0 0 0 / 34%));
+  --m3-spatial: cubic-bezier(0.38, 1.21, 0.22, 1);
+  --m3-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --page: var(--m3-surf);
+  --raised: var(--m3-surf-container);
+  --field: var(--m3-surf-high);
+  --panel: var(--m3-surf-low);
+  --menu-surface: var(--m3-surf-high);
+  --site-header-bg: var(--m3-surf-container);
+  --site-band-bg: var(--m3-surf-low);
+  --line: color-mix(in srgb, var(--accent) 12%, light-dark(#dce2ec, #2d3340));
+  --line-strong: color-mix(in srgb, var(--accent) 22%, light-dark(#bcc6d6, #434b5c));
+  --popup-shadow: var(--m3-elev-3);
+  --hover: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+/* Soft rounded M3 scrollbars */
+[data-style="material"] ::-webkit-scrollbar { width: 8px; height: 8px; }
+[data-style="material"] ::-webkit-scrollbar-track { background: transparent; }
+[data-style="material"] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--mute) 36%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+[data-style="material"] ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--mute) 60%, transparent);
+  background-clip: content-box;
+}
+
+/* Header: tonal elevated bar, pill nav indicators, pill search bar */
+[data-style="material"] header {
+  border-bottom: 1px solid var(--line);
+  box-shadow: var(--m3-elev-1);
+}
+[data-style="material"] header > a {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+[data-style="material"] header nav a,
+[data-style="material"] header nav button {
+  border-radius: 9999px;
+  font-weight: 500;
+  transition: background-color 200ms var(--m3-standard), color 200ms var(--m3-standard), transform 220ms var(--m3-spatial);
+}
+[data-style="material"] header nav a.on,
+[data-style="material"] header nav button.on {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-primary-container);
+  font-weight: 600;
+}
+[data-style="material"] header .site-search-btn {
+  border-radius: 9999px;
+  border-color: transparent;
+  background: var(--m3-surf-high);
+  padding: 0 12px;
+  height: 32px;
+}
+[data-style="material"] header .site-search-btn:hover {
+  background: var(--m3-surf-highest);
+  border-color: transparent;
+  box-shadow: var(--m3-elev-1);
+}
+[data-style="material"] header .who > a.item {
+  border-radius: 9999px;
+  background: var(--m3-primary-container);
+  color: var(--m3-on-primary-container);
+  border-color: transparent;
+  font-weight: 500;
+}
+[data-style="material"] header .who > a.item:hover {
+  box-shadow: var(--m3-elev-1);
+}
+
+/* Tonal elevated M3 cards (soft elevation, subtle/no borders) */
+[data-style="material"] :is(
+  .card, section.set, .gbox, .box, .tile, .kpi, .cache-card, .mesh-card,
+  .id-self-card, .id-app-card, .sidebar-section, .profile-card, .topo-wrap,
+  .topo-inspector, .cmd-card, .acl-matrix-wrap, .diff-card, .jj-stack-card,
+  .repo-book-sidebar
+) {
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: var(--m3-surf-container);
+  box-shadow: var(--m3-elev-1);
+  transition: box-shadow 220ms var(--m3-standard), background-color 200ms var(--m3-standard), transform 260ms var(--m3-spatial);
+}
+[data-style="material"] :is(a.tile, a.cachecard, .id-app-card, .probe-card):hover {
+  box-shadow: var(--m3-elev-2);
+  background: color-mix(in srgb, var(--accent) 5%, var(--m3-surf-container));
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  transform: translateY(-2px);
+}
+[data-style="material"] :is(a.tile, a.cachecard, .id-app-card, .probe-card):active {
+  transform: scale(0.985);
+}
+[data-style="material"] :is(section.set > h3, .gbox-head, .bh, .cmd-card .ch) {
+  background: var(--m3-surf-low);
+  border-bottom-color: var(--line);
+  font-weight: 600;
+}
+
+/* M3 Expressive pill buttons + tactile press deformation (scale 0.97 + corner tightening) */
+[data-style="material"] :is(.btn, .gbtn, .id-btn, .fpill, button.ghost, button.danger, button.small, .split-btn) {
+  border-radius: 9999px;
+  font-weight: 500;
+  transition: background-color 200ms var(--m3-standard), border-color 200ms var(--m3-standard), box-shadow 200ms var(--m3-standard), border-radius 240ms var(--m3-spatial), transform 240ms var(--m3-spatial);
+}
+[data-style="material"] :is(.btn, .gbtn, .id-btn, .fpill, button.ghost, button.danger, button.small):active:not(:disabled) {
+  transform: scale(0.97);
+  border-radius: 10px;
+}
+[data-style="material"] :is(.btn.primary, .gbtn.primary, .id-btn.primary, main button:not(.ghost):not(.danger):not(.fpill):not(.iconbtn):not(.sort-th):not(.split-btn-act):not(.repo-stat):not(.tree-file):not(.repo-book-row):not(.repo-book-toggle):not(.sm-item):not(.branch-item):not(.addfile-item):not(.blob-icon-btn):not(.clone-tab):not(.clone-copy-btn):not(.ns-icon-btn):not(.sidebar-copy):not(.sidebar-toggle):not(.md-code-copy):not(.profile-copy-row):not(.toast-x):not(.chip-x):not(.prio-btn):not(.pick-button)) {
+  border-radius: 9999px;
+  font-weight: 500;
+  box-shadow: var(--m3-elev-1);
+}
+[data-style="material"] :is(.btn.primary, .gbtn.primary, .id-btn.primary):hover {
+  box-shadow: var(--m3-elev-2);
+}
+[data-style="material"] :is(.repo-rss-btn, .iconbtn, .ns-icon-btn) {
+  border-radius: 50%;
+}
+[data-style="material"] .split-btn {
+  border-color: var(--line);
+  background: var(--m3-surf-high);
+  box-shadow: var(--m3-elev-1);
+}
+[data-style="material"] .split-btn-act {
+  border-radius: 9999px 0 0 9999px;
+  padding: 0 11px;
+}
+[data-style="material"] .split-btn-count {
+  border-radius: 0 9999px 9999px 0;
+  background: var(--m3-surf-highest);
+  border-left-color: var(--line);
+  padding: 0 10px;
+}
+[data-style="material"] .fpill {
+  border-color: var(--line);
+  background: var(--m3-surf-container);
+}
+[data-style="material"] .fpill.on {
+  border-color: transparent;
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-primary-container);
+  font-weight: 600;
+}
+
+/* M3 Tabs & Segmented Controls */
+[data-style="material"] .tabs a,
+[data-style="material"] .tabs button {
+  font-weight: 500;
+  border-radius: 12px 12px 0 0;
+  border-bottom-width: 3px;
+}
+[data-style="material"] .tabs a:hover,
+[data-style="material"] .tabs button:hover {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+[data-style="material"] .tabs a.on,
+[data-style="material"] .tabs button.on {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+[data-style="material"] .seg {
+  border-radius: 9999px;
+  border-color: var(--line-strong);
+  background: var(--m3-surf-container);
+}
+[data-style="material"] .seg > :first-child { border-radius: 9999px 0 0 9999px; }
+[data-style="material"] .seg > :last-child { border-radius: 0 9999px 9999px 0; }
+[data-style="material"] .seg a.on,
+[data-style="material"] .seg button.on {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-primary-container);
+  font-weight: 600;
+}
+
+/* Filled M3 inputs & rounded 2px focus ring */
+[data-style="material"] :is(input:not([type=checkbox]):not([type=radio]), select, textarea) {
+  background: var(--m3-surf-high);
+  border-color: transparent;
+  border-radius: 12px;
+}
+[data-style="material"] :is(input[type=search], .side-search input, .branch-filter, .repo-book-search) {
+  border-radius: 9999px;
+}
+[data-style="material"] :is(input, select, textarea):focus {
+  background: var(--m3-surf-highest);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* M3 Dialogs, Command Palette, Logo Switcher, Menus, Toasts (28px corners, elev-3, spring pop) */
+[data-style="material"] :is(.site-palette, .modal-card) {
+  border-radius: 28px;
+  border: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  background: var(--m3-surf-high);
+  box-shadow: var(--m3-elev-3);
+  animation: m3-pop 280ms var(--m3-spatial) both;
+}
+[data-style="material"] .site-palette-head {
+  background: var(--m3-surf-highest);
+  padding: 14px 20px;
+}
+[data-style="material"] .site-palette-item {
+  border-radius: 14px;
+  padding: 9px 12px;
+}
+[data-style="material"] .site-palette-item:hover,
+[data-style="material"] .site-palette-item.active {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-primary-container);
+}
+[data-style="material"] :is(header .site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu) {
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--line) 50%, transparent);
+  background: var(--m3-surf-high);
+  box-shadow: var(--m3-elev-3);
+}
+[data-style="material"] .toast {
+  border-radius: 16px;
+  border: 0;
+  border-left: 4px solid var(--accent);
+  background: var(--m3-surf-highest);
+  box-shadow: var(--m3-elev-3);
+  animation: m3-toast 260ms var(--m3-spatial) both;
+}
+[data-style="material"] .repo-book-row { border-radius: 9999px; }
+[data-style="material"] .repo-book-row.on {
+  background: var(--m3-secondary-container);
+  color: var(--m3-on-primary-container);
+}
+[data-style="material"] .bar,
+[data-style="material"] .seg-bar,
+[data-style="material"] .lang-bar,
+[data-style="material"] .wf-track,
+[data-style="material"] .rad-seeds-bar {
+  border-radius: 9999px;
+}
+
+@keyframes m3-pop {
+  from { opacity: 0; transform: scale(0.92) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes m3-toast {
+  from { opacity: 0; transform: translateY(14px) scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Reduced motion: disable all preset animations cleanly */
+@media (prefers-reduced-motion: reduce) {
+  [data-style="tsugumori"] *,
+  [data-style="tsugumori"] *::before,
+  [data-style="tsugumori"] *::after,
+  [data-style="material"] *,
+  [data-style="material"] *::before,
+  [data-style="material"] *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

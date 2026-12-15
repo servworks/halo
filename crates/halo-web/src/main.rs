@@ -5,7 +5,9 @@ mod registry;
 
 use dioxus::prelude::*;
 use external::ExternalPluginView;
-use halo_core::{HaloTransportExt, PaletteItem, PaletteKind, PaletteState, ThemeMode, UiPrefs};
+use halo_core::{
+    HaloTransportExt, PaletteItem, PaletteKind, PaletteState, StylePreset, ThemeMode, UiPrefs,
+};
 use halo_plugin::{
     kit::{
         CommandPalette, DynamicPaletteCtx, Header, PluginShortcutsCtx, ShortcutHint,
@@ -51,6 +53,11 @@ fn load_prefs() -> UiPrefs {
                 _ => ThemeMode::System,
             };
         }
+        if let Ok(Some(s)) = storage.get_item("site-style")
+            && let Some(parsed) = StylePreset::parse(&s)
+        {
+            prefs.style = parsed;
+        }
         if let Ok(Some(h)) = storage.get_item("accent-hue")
             && let Ok(hue) = h.parse::<u16>()
         {
@@ -61,6 +68,23 @@ fn load_prefs() -> UiPrefs {
         {
             let pct = (zf * 100.0).round() as u16;
             prefs.zoom_pct = pct.clamp(70, 200);
+        }
+    }
+    if let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
+        if let Some(attr) = root.get_attribute("data-style")
+            && let Some(parsed) = StylePreset::parse(&attr)
+        {
+            prefs.style = parsed;
+        }
+        if let Some(attr) = root.get_attribute("data-theme") {
+            prefs.theme = match attr.as_str() {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => prefs.theme,
+            };
         }
     }
     prefs
@@ -96,6 +120,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             ThemeMode::Dark => "dark",
             ThemeMode::System => "system",
         };
+        let style_str = prefs.style.as_str();
         let zoom_f = (prefs.zoom_pct as f64) / 100.0;
         let zoom_str = format!("{zoom_f:.2}");
         let hue_str = prefs.accent_hue.to_string();
@@ -104,10 +129,12 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                 let _ = storage.set_item("halo_prefs", &json);
             }
             let _ = storage.set_item("site-theme", theme_str);
+            let _ = storage.set_item("site-style", style_str);
             let _ = storage.set_item("accent-hue", &hue_str);
             let _ = storage.set_item("site-zoom", &zoom_str);
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_style", style_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_hue", &hue_str, 0);
         write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
         if let Some(doc) = win.document()
@@ -122,6 +149,17 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                 }
                 ThemeMode::System => {
                     let _ = root.remove_attribute("data-theme");
+                }
+            }
+            match prefs.style {
+                StylePreset::Halo => {
+                    let _ = root.remove_attribute("data-style");
+                }
+                StylePreset::Tsugumori => {
+                    let _ = root.set_attribute("data-style", "tsugumori");
+                }
+                StylePreset::Material => {
+                    let _ = root.set_attribute("data-style", "material");
                 }
             }
             if let Ok(html_el) = root.dyn_into::<web_sys::HtmlElement>() {
@@ -445,6 +483,24 @@ fn App() -> Element {
     };
 
     let on_palette_action = move |act: String| match act.as_str() {
+        "style:halo" => {
+            let mut next = prefs();
+            next.style = StylePreset::Halo;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "style:tsugumori" => {
+            let mut next = prefs();
+            next.style = StylePreset::Tsugumori;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "style:material" => {
+            let mut next = prefs();
+            next.style = StylePreset::Material;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
         "theme:dark" => {
             let mut next = prefs();
             next.theme = ThemeMode::Dark;

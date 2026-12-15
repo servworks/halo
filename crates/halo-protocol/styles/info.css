@@ -12,7 +12,7 @@ form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 /* Section header with inline filter chips */
 section.set > h3.set-head-flex { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .fpills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-button.fpill { height: 24px; padding: 0 10px; border-radius: 999px; font-size: var(--site-font-tiny); }
+button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); }
 
 /* NixOS revision cell */
 .sys-rev { display: flex; align-items: center; gap: 6px; min-width: 0; }

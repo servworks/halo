@@ -1,6 +1,6 @@
 :root {
   --id-radius: var(--site-radius, 8px);
-  --id-radius-sm: 6px;
+  --id-radius-sm: var(--site-radius-small, 6px);
   --id-hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --id-active: color-mix(in srgb, var(--accent) 13%, transparent);
 }
@@ -28,6 +28,9 @@
 .id-title a:hover { color: var(--accent-ink); text-decoration: underline; }
 .id-sep { color: var(--mute); opacity: 0.55; }
 .id-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.id-actions input:not([type=checkbox]):not([type=radio]),
+.id-actions select { height: 34px; padding: 0 10px; font-size: var(--site-font-small); }
+.id-actions .id-btn { height: 34px; }
 
 .id-btn {
   display: inline-flex;
@@ -81,7 +84,7 @@
   place-items: center;
   width: 42px;
   height: 42px;
-  border-radius: 10px;
+  border-radius: var(--id-radius);
   background: color-mix(in srgb, var(--accent) 16%, var(--panel));
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   color: var(--accent-ink);
@@ -89,7 +92,7 @@
   font-weight: 700;
   flex-shrink: 0;
 }
-.id-avatar.sm { width: 32px; height: 32px; border-radius: 8px; font-size: 13px; }
+.id-avatar.sm { width: 32px; height: 32px; border-radius: var(--id-radius-sm); font-size: 13px; }
 .id-self-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .id-self-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; font-weight: 600; }
 .id-self-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--site-font-tiny); color: var(--mute); }
@@ -353,6 +356,7 @@
   color: var(--mute);
   cursor: pointer;
 }
+.id-search button:hover { border-color: var(--line-strong); color: var(--fg); background: var(--hover); filter: none; }
 
 .id-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .id-chip {

@@ -5,7 +5,7 @@
 .kpi .val { font-size: 24px; line-height: 1.25; min-height: 30px; display: flex; align-items: center; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
 .kpi .sub { font-size: var(--site-font-tiny); color: var(--mute); }
 
-.toolbar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-start; margin: 0 0 var(--s3); }
+.toolbar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0 0 var(--s3); }
 .toolbar .joined, .global-search-bar .joined { display: flex; flex: 1 1 280px; min-width: 0; margin: 0; }
 .toolbar .joined input, .global-search-bar .joined input { flex: 1; min-width: 0; height: 38px; padding: 0 12px; margin: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; font-size: var(--site-font-small); }
 .toolbar .joined button, .global-search-bar .joined button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; padding: 0 14px; margin: 0; box-sizing: border-box; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; font-size: var(--site-font-small); line-height: 1; }
@@ -66,9 +66,6 @@ section.set details.reveal { margin-bottom: var(--s3); }
 section.set details.reveal:last-child { margin-bottom: 0; }
 
 /* Modals and inspectors */
-.modal-backdrop { position: fixed; inset: 0; z-index: 9000; background: color-mix(in srgb, #000 58%, transparent); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: var(--s4); overflow-y: auto; }
-.modal-card { width: min(560px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--site-radius-large); padding: var(--s5); box-shadow: 0 20px 60px color-mix(in srgb, #000 45%, transparent); }
-.modal-card.modal-wide { width: min(920px, 100%); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); padding-bottom: var(--s3); border-bottom: 1px solid var(--line); }
 .modal-title-group { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
 .detail-path-bar { display: flex; align-items: center; gap: var(--s2); background: var(--panel); border: 1px solid var(--line); border-radius: var(--site-radius); padding: 8px 10px; margin-bottom: var(--s3); }

@@ -2,7 +2,7 @@
 .repo-rules .rules-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px 24px; align-items: start; }
 .repo-rules label { display: grid; gap: 6px; min-width: 0; }
 .repo-rules textarea, .repo-rules select:not([hidden]) { display: block; width: 100%; box-sizing: border-box; }
-.repo-rules textarea { font: inherit; line-height: 1.5; color: inherit; background: transparent; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 6px; padding: 7px 10px; resize: vertical; outline-color: var(--accent); }
+.repo-rules textarea { font: inherit; line-height: 1.5; color: inherit; background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--site-radius); padding: 7px 10px; resize: vertical; }
 .repo-rules small { font-size: 12px; line-height: 1.5; }
 .repo-rules .rules-check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; min-height: 36px; }
 .repo-rules .rules-check input { margin: 0; accent-color: var(--accent); }
@@ -22,7 +22,6 @@ main > .actions { margin: 0 0 var(--s4); }
 .fields > button { justify-self: start; }
 .fields label.check { display: flex; align-items: center; gap: var(--s2); color: var(--fg); }
 .fields label.check input { width: auto; margin: 0; }
-section.set > div { overflow-x: auto; }
 @media (max-width: 640px) {
   section.set > div > table { min-width: 620px; }
   td code { overflow-wrap: normal; white-space: nowrap; }
@@ -41,7 +40,7 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .tile .foot details.reveal[open] { flex-basis: 100%; }
 .tile .foot details.reveal > summary { padding: 4px 12px; font-size: var(--site-font-small); }
 .tile .foot form.inline { display: inline-flex; }
-.prio-seg { display: inline-flex; align-items: stretch; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: 6px; overflow: hidden; white-space: nowrap; }
+.prio-seg { display: inline-flex; align-items: stretch; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--site-radius-small); white-space: nowrap; }
 .prio-seg .prio-btn { margin: 0; padding: 2px 8px; border: 0; border-right: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); border-radius: 0; background: transparent; color: var(--mute); font-size: var(--site-font-tiny); line-height: 1.5; cursor: pointer; min-height: 0; }
 .prio-seg .prio-btn:last-child { border-right: 0; }
 .prio-seg .prio-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
@@ -119,6 +118,6 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .ansi-red { color: var(--bad); }
 .ansi-green { color: var(--ok); }
 .ansi-yellow { color: var(--warn); }
-.ansi-blue { color: #5aa9ff; }
-.ansi-magenta { color: #c77dff; }
-.ansi-cyan { color: #38d9c0; }
+.ansi-blue { color: light-dark(#0969da, #5aa9ff); }
+.ansi-magenta { color: light-dark(#8250df, #c77dff); }
+.ansi-cyan { color: light-dark(#0e7c7b, #38d9c0); }

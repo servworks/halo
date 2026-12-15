@@ -144,6 +144,27 @@ impl PaletteState {
 
         let actions = [
             (
+                "act:style-halo",
+                "Style: Halo",
+                "Clean utilitarian Servworks theme",
+                "palette",
+                "action:style:halo",
+            ),
+            (
+                "act:style-tsugumori",
+                "Style: Tsugumori",
+                "Eva tactical HUD geometry & animations",
+                "palette",
+                "action:style:tsugumori",
+            ),
+            (
+                "act:style-material",
+                "Style: Material",
+                "Eva Material 3 Expressive tonal surfaces",
+                "palette",
+                "action:style:material",
+            ),
+            (
                 "act:theme-dark",
                 "Theme: Dark",
                 "Switch appearance to dark mode",

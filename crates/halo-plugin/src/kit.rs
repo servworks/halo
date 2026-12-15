@@ -3,7 +3,8 @@
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{
-    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, ThemeMode, UiPrefs,
+    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, StylePreset, ThemeMode,
+    UiPrefs,
     format::{bar_state, format_relative_time},
 };
 use halo_protocol::{
@@ -1107,100 +1108,20 @@ pub fn Header(
                                 }
                             }
                             hr { class: "acct-sep" }
-                            div { class: "acct-prefs",
-                                div { class: "acct-row",
-                                    span { "Theme" }
-                                    span { class: "seg",
-                                        for (mode, lbl) in [(ThemeMode::System, "Auto"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")] {
-                                            {
-                                                let active = cur_prefs.theme == mode;
-                                                let p = cur_prefs.clone();
-                                                rsx! {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: if active { "on" } else { "" },
-                                                        onclick: move |e| {
-                                                            e.stop_propagation();
-                                                            let mut next = p.clone();
-                                                            next.theme = mode;
-                                                            on_prefs_change.call(next);
-                                                        },
-                                                        "{lbl}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "acct-row",
-                                    span { "Zoom" }
-                                    span { class: "seg",
-                                        {
-                                            let p_out = cur_prefs.clone();
-                                            let p_rst = cur_prefs.clone();
-                                            let p_in = cur_prefs.clone();
-                                            let z = cur_prefs.zoom_pct;
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    onclick: move |e| {
-                                                        e.stop_propagation();
-                                                        let mut next = p_out.clone();
-                                                        next.zoom_out();
-                                                        on_prefs_change.call(next);
-                                                    },
-                                                    "−"
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    onclick: move |e| {
-                                                        e.stop_propagation();
-                                                        let mut next = p_rst.clone();
-                                                        next.reset_zoom();
-                                                        on_prefs_change.call(next);
-                                                    },
-                                                    "{z}%"
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    onclick: move |e| {
-                                                        e.stop_propagation();
-                                                        let mut next = p_in.clone();
-                                                        next.zoom_in();
-                                                        on_prefs_change.call(next);
-                                                    },
-                                                    "+"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "acct-row",
-                                    span { "Accent" }
-                                    {
-                                        let p_hue = cur_prefs.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                class: "ghost small",
-                                                style: "padding: 2px 8px; height: 24px; font-size: var(--site-font-tiny);",
-                                                onclick: move |e| {
-                                                    e.stop_propagation();
-                                                    let mut next = p_hue.clone();
-                                                    next.set_hue(next.accent_hue.wrapping_add(47));
-                                                    on_prefs_change.call(next);
-                                                },
-                                                "Roll hue ({cur_prefs.accent_hue}°)"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            PrefsPanel { prefs: cur_prefs.clone(), on_prefs_change }
                             hr { class: "acct-sep" }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }
                     }
                 } else {
+                    details { class: "site-account nav-prefs",
+                        summary { aria_label: "Appearance", title: "Theme & Style",
+                            Icon { name: "palette".to_owned(), size: 17 }
+                        }
+                        div {
+                            PrefsPanel { prefs: cur_prefs.clone(), on_prefs_change }
+                        }
+                    }
                     a { class: "item", href: "{login_url}", "Sign in" }
                 }
             }
@@ -1212,6 +1133,124 @@ pub fn Header(
                 aria_expanded: if mobile_open() { "true" } else { "false" },
                 onclick: move |_| mobile_open.set(!mobile_open()),
                 "☰"
+            }
+        }
+    }
+}
+
+#[component]
+fn PrefsPanel(prefs: UiPrefs, on_prefs_change: EventHandler<UiPrefs>) -> Element {
+    let z = prefs.zoom_pct;
+    rsx! {
+        div { class: "acct-prefs",
+            div { class: "acct-row",
+                span { "Style" }
+                span { class: "seg",
+                    for preset in [StylePreset::Halo, StylePreset::Tsugumori, StylePreset::Material] {
+                        {
+                            let active = prefs.style == preset;
+                            let p = prefs.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: if active { "on" } else { "" },
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        let mut next = p.clone();
+                                        next.style = preset;
+                                        on_prefs_change.call(next);
+                                    },
+                                    "{preset.label()}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "acct-row",
+                span { "Theme" }
+                span { class: "seg",
+                    for (mode, lbl) in [(ThemeMode::System, "Auto"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")] {
+                        {
+                            let active = prefs.theme == mode;
+                            let p = prefs.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: if active { "on" } else { "" },
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        let mut next = p.clone();
+                                        next.theme = mode;
+                                        on_prefs_change.call(next);
+                                    },
+                                    "{lbl}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "acct-row",
+                span { "Zoom" }
+                span { class: "seg",
+                    {
+                        let p_out = prefs.clone();
+                        let p_rst = prefs.clone();
+                        let p_in = prefs.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    let mut next = p_out.clone();
+                                    next.zoom_out();
+                                    on_prefs_change.call(next);
+                                },
+                                "−"
+                            }
+                            button {
+                                r#type: "button",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    let mut next = p_rst.clone();
+                                    next.reset_zoom();
+                                    on_prefs_change.call(next);
+                                },
+                                "{z}%"
+                            }
+                            button {
+                                r#type: "button",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    let mut next = p_in.clone();
+                                    next.zoom_in();
+                                    on_prefs_change.call(next);
+                                },
+                                "+"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "acct-row",
+                span { "Accent" }
+                {
+                    let p_hue = prefs.clone();
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            class: "ghost small acct-hue-btn",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                let mut next = p_hue.clone();
+                                next.set_hue(next.accent_hue.wrapping_add(47));
+                                on_prefs_change.call(next);
+                            },
+                            "Roll hue ({prefs.accent_hue}°)"
+                        }
+                    }
+                }
             }
         }
     }

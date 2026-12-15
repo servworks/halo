@@ -423,6 +423,19 @@ pub const ICONS: &[(&str, &str)] = &[
         "release",
         r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>"#,
     ),
+    (
+        "package",
+        r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8M7.5 5.5l9 5"/>"#,
+    ),
+    (
+        "terminal",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>"#,
+    ),
+    ("filter", r#"<path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/>"#),
+    (
+        "palette",
+        r#"<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="16" cy="11.5" r="1.2" fill="currentColor"/><path d="M12 21a3 3 0 0 1 0-6h2a2 2 0 0 0 2-2"/>"#,
+    ),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[
@@ -463,6 +476,7 @@ const CAST_CSS: &str = include_str!("../styles/cast.css");
 const WARP_CSS: &str = include_str!("../styles/warp.css");
 const GATE_CSS: &str = include_str!("../styles/gate.css");
 const VECO_CSS: &str = include_str!("../styles/veco.css");
+const THEMES_CSS: &str = include_str!("../styles/themes.css");
 
 /// Generates `:root` custom properties and exact `light-dark()` / `oklch()` surface tokens.
 pub fn generate_tokens_css() -> String {
@@ -561,22 +575,8 @@ pub fn generate_css_for_app(app_id: &str) -> String {
         "veco" => css.push_str(VECO_CSS),
         _ => {}
     }
-    css.push_str(
-        r#"
-header .site-account > div { min-width: 180px; }
-header .site-account > div a.item, header .site-account > div button.item { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-header .site-account > div a.item svg, header .site-account > div button.item svg { width: 14px; height: 14px; flex: none; opacity: 0.8; }
-header .site-account > div hr.acct-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-.row { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
-button.fpill { font: inherit; cursor: pointer; background: var(--raised); color: var(--mute); border: 1px solid var(--line); }
-button.fpill:hover { border-color: var(--line-strong); color: var(--fg); filter: none; }
-button.fpill.on { border-color: var(--accent); color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-pre.logview { max-height: 560px; overflow: auto; font-size: var(--site-font-small); line-height: 1.5; background: var(--raised); color: var(--fg); border: 1px solid var(--line); }
-.modal-backdrop { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, 0.45); }
-.modal-card { width: min(560px, 100%); max-height: 85vh; overflow: auto; border: 1px solid var(--line-strong); border-radius: var(--site-radius-large); background: var(--page); padding: var(--s5); }
-.langbar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; gap: 2px; margin: var(--s2) 0; }
-"#,
-    );
+    css.push('\n');
+    css.push_str(THEMES_CSS);
     css
 }
 

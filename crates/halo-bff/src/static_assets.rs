@@ -278,13 +278,14 @@ pub async fn serve_css(
 }
 
 const INIT_JS: &str = r#"(function(){
-  var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom", TCOOKIE="bresilla_theme", TKEY="site-theme";
+  var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom", TCOOKIE="bresilla_theme", TKEY="site-theme", SCOOKIE="bresilla_style", SKEY="site-style";
   var host=location.hostname||"";
   var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
   document.documentElement.classList.add("site-navigation-ready");
   function valid(v){if(!v)return null;var n=Number(v);return Number.isInteger(n)&&n>=0&&n<360?String(n):null;}
   function validZoom(v){if(!v)return null;var n=Number(v);return Number.isFinite(n)&&n>=0.7&&n<=2.0?Math.round(n*100)/100:null;}
   function validTheme(v){return v==="light"||v==="dark"||v==="system"?v:null;}
+  function validStyle(v){if(!v)return null;var s=String(v).toLowerCase();if(s==="tsugimori")return "tsugumori";if(s==="minimal")return "halo";return s==="halo"||s==="tsugumori"||s==="material"?s:null;}
   function readCookie(name){try{var p=document.cookie?document.cookie.split("; "):[];for(var i=0;i<p.length;i++){var idx=p[i].indexOf("=");if(idx!==-1&&p[i].slice(0,idx)===name)return decodeURIComponent(p[i].slice(idx+1));}}catch(_){}return null;}
   function writeCookie(name,val,maxAge){try{var a=name+"="+encodeURIComponent(val)+"; Path=/; SameSite=Lax";if(maxAge)a+="; Max-Age="+maxAge;if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
   function readStorage(k){try{return localStorage.getItem(k);}catch(_){return null;}}
@@ -292,6 +293,10 @@ const INIT_JS: &str = r#"(function(){
   var theme=shared?(validTheme(readCookie(TCOOKIE))||validTheme(readStorage(TKEY))):(validTheme(readStorage(TKEY))||validTheme(readCookie(TCOOKIE)));
   if(theme==="light"||theme==="dark")document.documentElement.setAttribute("data-theme",theme);
   else document.documentElement.removeAttribute("data-theme");
+  var style=shared?(validStyle(readCookie(SCOOKIE))||validStyle(readStorage(SKEY))):(validStyle(readStorage(SKEY))||validStyle(readCookie(SCOOKIE)));
+  if(style&&style!=="halo")document.documentElement.setAttribute("data-style",style);
+  else document.documentElement.removeAttribute("data-style");
+  if(style){writeStorage(SKEY,style);}
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
   var reload=nav&&nav.type==="reload";
   var hue=reload?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));

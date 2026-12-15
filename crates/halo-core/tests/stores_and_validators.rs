@@ -1,8 +1,8 @@
 //! Pure Rust unit tests for `halo-core` formatters, validators, plugin palette, prefs, and transport mock.
 
 use halo_core::{
-    HaloTransportExt, MockHaloTransport, PaletteItem, PaletteKind, PaletteState, ThemeMode,
-    UiPrefs,
+    HaloTransportExt, MockHaloTransport, PaletteItem, PaletteKind, PaletteState, StylePreset,
+    ThemeMode, UiPrefs,
     format::{
         bar_state, compute_language_shares, format_bytes, format_duration, format_relative_time,
         parse_quota_bytes, parse_repo_name_from_url, parse_ttl, strip_ansi, validate_bucket,
@@ -168,6 +168,22 @@ fn command_palette_prefs_and_mock_transport_work() {
 
     let mut prefs = UiPrefs::default();
     assert_eq!(prefs.theme, ThemeMode::System);
+    assert_eq!(prefs.style, StylePreset::Halo);
+    assert_eq!(
+        StylePreset::parse("tsugimori"),
+        Some(StylePreset::Tsugumori)
+    );
+    assert_eq!(
+        StylePreset::parse("tsugumori"),
+        Some(StylePreset::Tsugumori)
+    );
+    assert_eq!(StylePreset::parse("material"), Some(StylePreset::Material));
+    assert_eq!(StylePreset::parse("halo"), Some(StylePreset::Halo));
+    prefs.style = prefs.style.cycle();
+    assert_eq!(prefs.style, StylePreset::Tsugumori);
+    let legacy: UiPrefs =
+        serde_json::from_str(r#"{"theme":"dark","accent_hue":120,"zoom_pct":100}"#).unwrap();
+    assert_eq!(legacy.style, StylePreset::Halo);
     prefs.theme = prefs.theme.cycle();
     assert_eq!(prefs.theme, ThemeMode::Dark);
     prefs.set_hue(400);

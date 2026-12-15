@@ -2,7 +2,7 @@ header {
   container: site-header / inline-size;
   display: flex;
   position: relative;
-  z-index: 5;
+  z-index: 100;
   align-items: center;
   gap: var(--site-header-gap);
   box-sizing: border-box;
@@ -97,33 +97,37 @@ header .site-account summary::-webkit-details-marker { display: none; }
 header .site-account summary::after { content: "▾"; font-size: 10px; }
 header .site-account summary svg { width: 18px; height: 18px; }
 header .site-account summary:hover, header .site-account[open] summary { background: var(--hover); }
-header .site-account > div { position: absolute; z-index: 20; inset: calc(100% + 4px) 0 auto auto;
-  min-width: 196px; padding: 6px; border: 1px solid var(--line); border-radius: var(--site-radius); background: var(--raised); box-shadow: var(--popup-shadow); }
-header .acct-prefs { padding: 6px 8px; display: grid; gap: 6px; }
-header .acct-prefs .acct-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--site-font-tiny); color: var(--mute); }
-header .acct-prefs .seg { height: 24px; }
-header .acct-prefs .seg button { height: 24px; padding: 0 7px; font-size: var(--site-font-tiny); }
-header .site-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--page) 60%, transparent); color: var(--mute); font-size: var(--site-font-tiny); cursor: pointer; transition: border-color 120ms ease, color 120ms ease; }
+header .site-account > div { position: absolute; z-index: 120; inset: calc(100% + 4px) 0 auto auto;
+  min-width: 224px; padding: 6px; border: 1px solid var(--line); border-radius: var(--site-radius); background: var(--raised); box-shadow: var(--popup-shadow); }
+header .site-account > div hr.acct-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+header .acct-prefs { padding: 6px 8px; display: grid; gap: 8px; }
+header .acct-prefs .acct-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--site-font-tiny); color: var(--mute); }
+header .acct-prefs .seg { height: 26px; }
+header .acct-prefs .seg button { height: 24px; padding: 0 7px; font-size: var(--site-font-tiny); line-height: 1; }
+header .acct-prefs .acct-hue-btn { padding: 0 8px; height: 24px; font-size: var(--site-font-tiny); line-height: 1; }
+header .site-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--page) 60%, transparent); color: var(--mute); font-size: var(--site-font-tiny); cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease; }
 header .site-search-btn:hover { color: var(--fg); border-color: var(--accent); filter: none; }
-header .site-search-btn svg { width: 13px; height: 13px; }
+header .site-search-btn svg { width: 13px; height: 13px; flex: none; }
 header .site-search-btn kbd { font-family: var(--site-code-font); font-size: 10px; opacity: 0.8; }
 header .site-account > div .mute { display: block; padding: 4px 10px; overflow-wrap: anywhere; }
 header .site-account > div a.item,
-header .site-account > div button.item { border: 0; width: 100%; justify-content: flex-start; background: transparent; color: var(--fg); cursor: pointer; display: flex; align-items: center; height: var(--site-nav-height); box-sizing: border-box; padding: 0 var(--site-nav-pad); border-radius: var(--site-nav-radius); text-decoration: none; }
-header .site-account > div button.item:hover { background: color-mix(in srgb, var(--site-accent) var(--site-nav-hover), transparent); filter: none; }
-header .who a,
-header .who button {
+header .site-account > div button.item { border: 0; width: 100%; justify-content: flex-start; gap: 8px; background: transparent; color: var(--fg); cursor: pointer; display: flex; align-items: center; height: var(--site-nav-height); box-sizing: border-box; padding: 0 var(--site-nav-pad); border-radius: var(--site-nav-radius); text-decoration: none; white-space: nowrap; font-size: var(--site-font-small); }
+header .site-account > div a.item svg,
+header .site-account > div button.item svg { width: 14px; height: 14px; flex: none; opacity: 0.8; }
+header .site-account > div a.item:hover,
+header .site-account > div button.item:hover { background: color-mix(in srgb, var(--site-accent) var(--site-nav-hover), transparent); color: var(--fg); border-color: transparent; filter: none; }
+header .who > a {
   font-size: var(--site-font-size);
 }
 header .who .mute {
   color: var(--mute);
 }
-header .who a.item {
+header .who > a.item {
   color: var(--fg);
   border: 1px solid color-mix(in srgb, var(--site-accent) 40%, transparent);
   white-space: nowrap;
 }
-header .who a.item:hover {
+header .who > a.item:hover {
   border-color: var(--site-accent);
 }
 @media (max-width: 640px) {
