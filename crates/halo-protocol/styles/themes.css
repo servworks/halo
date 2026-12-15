@@ -307,21 +307,58 @@
   & :is(.btn, .gbtn, .id-btn, .fpill, .repo-rss-btn, .split-btn-act, .iconbtn, .site-search-btn, .site-switch-btn, button.small, button.primary) {
     position: relative;
     border-radius: 0;
+  }
+  & .ts-reticle {
+    --ts-ink: var(--primary);
+    --ts-stroke: linear-gradient(var(--ts-ink) 0 0);
+    position: fixed;
+    z-index: 10000;
+    pointer-events: none;
+    user-select: none;
+    color: var(--ts-ink);
+    background-color: color-mix(in srgb, currentColor 5.5%, transparent);
+    transition: background-color 140ms var(--ts-ease);
+    &.solid {
+      --ts-ink: color-mix(in srgb, var(--primary) 35%, var(--fg));
+      color: var(--on-primary);
+    }
+    &.danger { --ts-ink: var(--bad); }
+    &.down { background-color: color-mix(in srgb, currentColor 18%, transparent); }
     &::after {
       content: "";
       position: absolute;
-      inset: -1px;
-      pointer-events: none;
-      background: var(--ts-corners);
-      background-size: 5px 1px, 1px 5px, 5px 1px, 1px 5px;
+      inset: -2px;
+      background:
+        var(--ts-stroke) left top, var(--ts-stroke) left top,
+        var(--ts-stroke) right top, var(--ts-stroke) right top,
+        var(--ts-stroke) left bottom, var(--ts-stroke) left bottom,
+        var(--ts-stroke) right bottom, var(--ts-stroke) right bottom;
+      background-size: var(--ts-leg) 2px, 2px var(--ts-leg);
       background-repeat: no-repeat;
-      opacity: 0;
-      transition: opacity 140ms, transform 240ms var(--ts-snap);
-      transform: scale(1.1, 1.3);
-      visibility: hidden;
+      animation: ts-close 240ms var(--ts-ease);
     }
-    &:is(:hover, :focus-visible):not(:disabled)::after { opacity: 1; transform: none; visibility: visible; }
-    &:active:not(:disabled) { background-color: var(--primary-container); color: var(--on-container); translate: 1px 1px; }
+    &:has(> .scan)::after { animation: none; }
+    &.down::after { inset: 0; }
+    &.solid.down::after { --ts-stroke: linear-gradient(currentColor 0 0); }
+    & > span { position: absolute; inset: 0; }
+    & > span::before, & > .scan::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+    }
+    & > span::before {
+      background: linear-gradient(to bottom right, transparent 35%, currentColor 36% 64%, transparent 65%) -36px 0 / 28px 100% no-repeat;
+      animation: ts-glint 330ms var(--ts-ease), ts-shine 330ms linear;
+    }
+    & > .scan {
+      animation: ts-flash 280ms var(--ts-ease);
+      &::after {
+        background: linear-gradient(90deg, transparent, color-mix(in srgb, currentColor 50%, transparent) 13px, currentColor 13px)
+                    -16px 0 / 16px 100% no-repeat;
+        animation: ts-scan 260ms var(--ts-ease), ts-beam 280ms linear;
+      }
+    }
   }
   & :is(button, .btn, .id-btn, .gbtn).danger {
     background-image: repeating-linear-gradient(-55deg, var(--bad) 0 1px, transparent 1px 4px);
@@ -636,7 +673,6 @@
     }
     & :is(.bar, .meter, .rad-seeds-bar) > i { animation: meter-fill 440ms steps(15); }
     & :is(.set, .gbox, .id-box, .theme-card.on, .site-palette, .modal-card)::after { animation: ts-engage 380ms var(--ts-snap); }
-    & :is(.btn, .gbtn, .id-btn, .fpill, button.primary):active:not(:disabled)::after { animation: ts-scan 240ms var(--ts-ease); }
   }
   /* EVA units enter covered. The accent edge clears to the right in 220 ms. */
   :root[data-style="tsugumori"] {
@@ -801,9 +837,23 @@
   from { opacity: 0; inset: -10px; }
   65% { opacity: 1; inset: 2px; }
 }
-@keyframes ts-scan {
-  from { box-shadow: inset 0 0 var(--primary); }
-  to { box-shadow: inset 100px 0 transparent; }
+@keyframes ts-close {
+  from { inset: -12px; }
+  55% { inset: 1px; animation-timing-function: cubic-bezier(.5, 1, .89, 1); }
+  to { inset: -2px; }
+}
+@keyframes ts-glint { to { background-position: calc(100% + 64px) 0; } }
+@keyframes ts-shine {
+  0%, 100% { opacity: 0; }
+  13% { opacity: .33; }
+  65% { opacity: .27; }
+}
+@keyframes ts-flash { from { background-color: color-mix(in srgb, currentColor 19%, transparent); } }
+@keyframes ts-scan { to { background-position: calc(100% + 16px) 0; } }
+@keyframes ts-beam {
+  0%, 100% { opacity: 0; }
+  8% { opacity: 1; }
+  70% { opacity: .8; }
 }
 @keyframes ts-lock {
   from { clip-path: inset(47% 0); }
