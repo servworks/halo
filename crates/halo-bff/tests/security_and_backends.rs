@@ -861,6 +861,15 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
     let themes = include_str!("../../halo-protocol/styles/themes.css");
     for token in [
         "space",
+        "ui-font",
+        "font-size",
+        "font-small",
+        "font-tiny",
+        "line-height",
+        "header-border",
+        "brand-gap",
+        "logo-size",
+        "sidebar-item-height",
         "page-width",
         "header-height",
         "context-height",
@@ -873,6 +882,12 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
     ] {
         let declaration = format!("--site-{token}:");
         assert!(!themes.contains(&declaration), "preset overrides {token}");
+    }
+    for property in ["padding", "margin", "gap", "border-width", "border"] {
+        assert!(
+            !themes.contains(&format!("{property}:")),
+            "move {property} to the shared layout"
+        );
     }
     for service in halo_protocol::tokens::SERVICES {
         let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);

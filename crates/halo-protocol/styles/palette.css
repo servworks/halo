@@ -227,7 +227,6 @@
   .site-palette-name, .site-palette-desc, .site-palette-meta { grid-column: -2; min-width: 0; }
   .site-palette-meta { display: block; margin-left: 0; overflow-wrap: anywhere; }
   .site-palette-item:has(.site-palette-meta) .site-palette-desc, .site-palette-foot span + span { display: none; }
-  [data-style="tsugumori"] .site-palette-item { grid-template-columns: auto 16px minmax(0, 1fr); }
 }
 @container service-palette (max-width: 220px) {
   .site-palette-head { gap: 6px; padding: 8px; }

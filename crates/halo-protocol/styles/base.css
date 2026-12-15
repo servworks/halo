@@ -133,9 +133,20 @@ main > pre { border: 1px solid var(--line); }
 .iconbtn.failed { color: var(--bad); }
 .iconbtn svg { width: 16px; height: 16px; pointer-events: none; }
 
+/* Shared control metrics */
+:where(.band, .tabs, .tb, .toolbar, .summary, .actions, .seg, .btn, .gbtn, .id-btn,
+    .fpill, .pill, .chip, .live-pill, .site-palette, .id-actions, .inline-actions,
+    .kpi, .id-kpi, .bh, .gbox-head, .sidebar-head, .id-box-head, .readme-head,
+    .tile h3, .tile dl, section.set > h3, .fields > label, .empty-state) {
+  font-family: var(--site-ui-font);
+}
+
+.band code, .tile :is(h3, dl) code, .record-table code { font-family: var(--site-ui-font); }
+.empty-state b, .kpi .val, .id-kpi-val { font-family: var(--site-font); }
+
 /* Tabs. */
 header nav button:focus-visible, .tabs :is(button, a):focus-visible, .seg button:focus-visible { outline-offset: -3px; }
-.tabs { display: flex; overflow-x: auto; scrollbar-width: thin; margin: var(--s5) 0; border-bottom: 1px solid var(--line); }
+.tabs { position: relative; display: flex; overflow-x: auto; scrollbar-width: thin; margin: var(--s5) 0; border-bottom: 1px solid var(--line); }
 .tabs a, .tabs button { display: flex; flex: none; align-items: center; gap: 6px; height: var(--site-tab-height); box-sizing: border-box;
   padding: 0 var(--site-nav-pad); white-space: nowrap; color: var(--mute); text-decoration: none;
   background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font: inherit; cursor: pointer;
@@ -174,7 +185,7 @@ label.choice { display: block; padding: var(--s3) var(--s4); border-radius: var(
   border: 1px solid var(--line); transition: border-color 120ms ease, background-color 120ms ease; }
 label.choice:hover { border-color: var(--line-strong); }
 label.choice:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
-input, select, textarea { font: inherit; color: inherit; box-sizing: border-box; padding: 9px 12px; border-radius: var(--site-radius);
+input, select, textarea { font: inherit; font-family: var(--site-ui-font); color: inherit; box-sizing: border-box; padding: 9px 12px; border-radius: var(--site-radius);
   border: 1px solid var(--line-strong); background: var(--field); outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -200,7 +211,7 @@ input[type=checkbox], input[type=radio] { padding: 0; box-shadow: none; }
 .pick-item[aria-selected=true]::after { content: "\2713"; }
 .pick-item[aria-disabled=true] { color: var(--mute); cursor: default; background: none; }
 input.wide { width: 100%; }
-:where(button) { font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+:where(button) { font: inherit; font-family: var(--site-ui-font); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
   padding: 8px 16px; border-radius: var(--button-radius, var(--site-radius)); color: var(--action-ink, var(--on-accent)); background: var(--action, var(--accent));
   border: 1px solid var(--action, var(--accent)); transition: filter 120ms ease, background-color 120ms ease, border-color 120ms ease, transform 120ms ease; }
 :where(button:hover:not(:disabled)) { filter: brightness(1.08); }

@@ -419,7 +419,7 @@ const INIT_JS: &str = r#"(function(){
       }
       return;
     }
-    var anchor=t.closest("a.md-anchor[href^='#'], .repo-book-toc a[href^='#'], .prose a[href^='#']");
+    var anchor=t.closest("a.md-anchor[href^='#'], .prose a[href^='#']");
     if(anchor){
       var rawHash=anchor.getAttribute("href")||"";
       var id=rawHash.slice(1);

@@ -1153,6 +1153,9 @@ fn RepoShell(
     mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    use_effect(use_reactive((&active_tab,), |_| {
+        halo_plugin::kit::reveal_active_tab(".band .tabs > .on");
+    }));
     let mut show_fork_picker = use_signal(|| false);
     let mut fork_owner = use_signal(|| current_user.clone().unwrap_or_default());
     let mut fork_folder = use_signal(String::new);
@@ -1608,6 +1611,7 @@ fn repo_tab_btn(
         button {
             r#type: "button",
             class: "{cls}",
+            aria_current: is_on.then_some("page"),
             onclick: move |_| {
                 {
                     let mut st = store.write();

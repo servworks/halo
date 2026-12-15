@@ -22,6 +22,7 @@ pub struct ServiceEntry {
 
 pub const TOKENS: &[(&str, &str)] = &[
     ("font", r#""Goku", monospace"#),
+    ("ui-font", r#""Goku", monospace"#),
     ("code-font", r#""Goku", ui-monospace, monospace"#),
     ("font-size", "14px"),
     ("font-small", "13px"),

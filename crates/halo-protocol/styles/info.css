@@ -120,13 +120,10 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
 }
 .hue-slider::-moz-range-thumb { width: 6px; height: 26px; border: 0; background: var(--accent-ink); border-radius: var(--site-radius); }
 [data-style="tsugumori"] .theme-fields .hue-slider {
-  --track-height: 14px;
   --track: linear-gradient(to right, transparent var(--level), var(--field) var(--level)),
     repeating-linear-gradient(-45deg, var(--primary) 0 2px, var(--field) 2px 5px);
-  background: var(--ts-ruler) bottom / 100% 3px no-repeat;
 }
 [data-style="material"] .theme-fields .hue-slider {
-  --track-height: 20px;
   --track: linear-gradient(to right, var(--primary) var(--level), var(--field) var(--level));
 }
 .theme-preview-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }

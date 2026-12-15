@@ -1,5 +1,6 @@
 header {
   container: site-header / inline-size;
+  font-family: var(--site-ui-font);
   display: flex;
   position: relative;
   z-index: 100;
@@ -43,6 +44,7 @@ header > a {
   border-right: 1px solid color-mix(in srgb, var(--site-accent) 30%, transparent);
 }
 header nav {
+  position: relative;
   display: flex;
   gap: var(--site-header-gap);
   min-width: 0;
@@ -108,7 +110,7 @@ header .site-account > div hr.acct-sep { border: 0; border-top: 1px solid var(--
 header .site-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--page) 60%, transparent); color: var(--mute); font-size: var(--site-font-tiny); cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease; }
 header .site-search-btn:hover { color: var(--fg); border-color: var(--accent); filter: none; }
 header .site-search-btn svg { width: 13px; height: 13px; flex: none; }
-header .site-search-btn kbd { font-family: var(--site-code-font); font-size: 10px; opacity: 0.8; }
+header .site-search-btn kbd { font-family: inherit; font-size: 10px; opacity: 0.8; }
 header .site-account > div .mute { display: block; padding: 4px 10px; overflow-wrap: anywhere; }
 header .site-account > div a.item,
 header .site-account > div button.item { border: 0; width: 100%; justify-content: flex-start; gap: 8px; background: transparent; color: var(--fg); cursor: pointer; display: flex; align-items: center; height: var(--site-nav-height); box-sizing: border-box; padding: 0 var(--site-nav-pad); border-radius: var(--site-nav-radius); text-decoration: none; white-space: nowrap; font-size: var(--site-font-small); }
@@ -158,11 +160,11 @@ header .who > a.item:hover {
 @container site-header (max-width: 727px) {
   header .site-search-btn span, header .site-search-btn kbd { display: none; }
   header .site-search-btn { padding: 0 7px; }
-  .site-navigation-ready header .site-nav-toggle { display: grid; place-items: center; flex: none; margin: 0;
+  .site-navigation-ready header .site-nav-toggle { display: grid; place-items: center; flex: none; margin: 0; gap: 0; grid-template-rows: 1fr 0;
     width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--site-radius-small); background: transparent; color: var(--fg); font-size: 0; }
   .site-navigation-ready header .site-nav-toggle::before { content: ""; width: 14px; height: 10px; box-sizing: border-box;
     border-block: 1.5px solid currentColor; background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat; }
-  .site-navigation-ready header nav button { flex: none; }
+  .site-navigation-ready header nav button { flex: none; justify-content: flex-start; }
   .site-navigation-ready header .site-nav-toggle[aria-expanded=true] { color: var(--accent-ink); background: var(--hover); }
   .site-navigation-ready header:has(> nav:empty) .site-nav-toggle,
   .site-navigation-ready header:has(> .site-nav-toggle) > nav { display: none; }

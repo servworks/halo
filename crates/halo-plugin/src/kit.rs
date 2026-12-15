@@ -208,6 +208,29 @@ pub fn copy_with_feedback(text: &str, on_flash: EventHandler<Flash>, message: &'
     });
 }
 
+/// Reveals the current tab without moving the document.
+pub fn reveal_active_tab(selector: &str) {
+    use wasm_bindgen::JsCast;
+    let Some(tab) = web_sys::window()
+        .and_then(|win| win.document())
+        .and_then(|doc| doc.query_selector(selector).ok().flatten())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let Some(strip) = tab.parent_element() else {
+        return;
+    };
+    let width = strip.client_width();
+    if width > 0 && strip.scroll_width() > width {
+        let start = tab.offset_left();
+        let end = start + tab.offset_width();
+        if start < strip.scroll_left() || end > strip.scroll_left() + width {
+            strip.set_scroll_left((start + end - width) / 2);
+        }
+    }
+}
+
 /// Scrolls the viewport to an element ID, or to the top if omitted or absent.
 pub fn scroll_to_element_or_top(id: Option<&str>) {
     let Some(win) = web_sys::window() else {
@@ -348,6 +371,12 @@ pub fn PageBand(
     #[props(default)] on_crumb: Option<EventHandler<String>>,
     #[props(default)] on_tab: Option<EventHandler<String>>,
 ) -> Element {
+    let current = tabs.iter().position(|tab| tab.active);
+    use_effect(use_reactive((&current,), |(index,)| {
+        if index.is_some() {
+            reveal_active_tab(".band .tabs > .on");
+        }
+    }));
     rsx! {
         div { class: "band",
             div { class: "head",
@@ -1082,6 +1111,9 @@ pub fn Header(
     on_open_palette: EventHandler<()>,
 ) -> Element {
     let mut mobile_open = use_signal(|| false);
+    use_effect(use_reactive((&active_section,), |_| {
+        reveal_active_tab("#site-sections > .on");
+    }));
     let user_label = session
         .as_ref()
         .and_then(|s| s.identity.user.clone())
