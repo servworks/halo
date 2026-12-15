@@ -104,84 +104,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!brand?.isConnected || (title && !title.isConnected) ||
         records.some(r => title ? title.contains(r.target) : r.addedNodes.length > 0)) sync();
   });
-  // One non-interactive reticle spans buttons, including those in scrolling tab strips.
-  const control = "button, [role=button], .btn, .gbtn, .id-btn, .fpill, .iconbtn, .repo-rss-btn, " +
-    ".split-btn-act, .blob-icon-btn, .ns-icon-btn, .ns-subcard, .ns-tree-link, .cast-folder, .id-side-link, " +
-    ".branch-btn, .addfile-btn, .clone-pop > summary, .tabs > a, .seg > a, .site-account > summary, " +
-    "details.reveal > summary, details.menu > summary";
-  const disabled = ":disabled, [aria-disabled=true], [inert]";
-  const reticle = document.createElement("div");
-  reticle.className = "ts-reticle";
-  reticle.setAttribute("aria-hidden", "true");
-  let target, release;
-  const bounds = new ResizeObserver(place);
-  const state = new MutationObserver(place);
-
-  function dismiss() {
-    clearTimeout(release);
-    bounds.disconnect();
-    state.disconnect();
-    reticle.remove();
-    target = null;
-  }
-
-  function place() {
-    if (!target) return;
-    const box = target.getBoundingClientRect();
-    if (!box.width || !box.height || target.matches(disabled)) return dismiss();
-    const zoom = root.currentCSSZoom || parseFloat(root.style.zoom) || 1;
-    const leg = Math.min(10, Math.floor(Math.min(box.width, box.height) / (3 * zoom)));
-    reticle.style.setProperty("--ts-leg", leg + "px");
-    Object.assign(reticle.style, {
-      left: box.left / zoom + "px", top: box.top / zoom + "px",
-      width: box.width / zoom + "px", height: box.height / zoom + "px"
-    });
-  }
-
-  function feedback(event) {
-    if (!active || (event.type === "pointerdown" && event.button !== 0)) return;
-    const button = event.target.closest(control);
-    if (!button || button.closest(disabled)) return;
-    const press = event.type === "pointerdown" || event.type === "keydown";
-    if (event.type === "keydown" && (event.repeat || ![" ", "Enter"].includes(event.key))) return;
-    if (event.type === "focusin" && !button.matches(":focus-visible")) return;
-    if (event.type === "pointerover" && event.pointerType === "touch") return;
-    if (button === target && !press) return;
-    if (target !== button) {
-      dismiss();
-      target = button;
-      reticle.classList.toggle("danger", button.matches(".danger"));
-      reticle.classList.toggle("solid", button.matches(".primary, .clone-pop > summary, header nav .on, .account-choice[aria-pressed=true], details.reveal:not(.ghost,.danger) > summary"));
-      (button.closest("dialog") || document.body).append(reticle);
-      bounds.observe(button);
-      state.observe(button, {attributes:true, attributeFilter:["disabled", "aria-disabled", "inert"]});
-      place();
-    }
-    const sweep = document.createElement("span");
-    reticle.classList.toggle("down", press);
-    if (press) sweep.className = "scan";
-    reticle.replaceChildren(sweep);
-  }
-
-  for (const type of ["pointerover", "pointerdown", "focusin", "keydown"]) {
-    app.addEventListener(type, feedback, true);
-  }
-  app.addEventListener("pointerout", event => {
-    if (!target?.contains(event.target) || target.contains(event.relatedTarget)) return;
-    if (event.pointerType === "touch") release = setTimeout(dismiss, 330);
-    else if (!target.matches(":focus-visible")) dismiss();
-  }, true);
-  app.addEventListener("focusout", event => {
-    if (event.target === target && !target.matches(":hover")) dismiss();
-  }, true);
-  for (const type of ["pointerup", "keyup"]) {
-    window.addEventListener(type, () => reticle.classList.remove("down"), true);
-  }
-  window.addEventListener("pointercancel", dismiss, true);
-  window.addEventListener("blur", dismiss);
-  window.addEventListener("resize", place);
-  document.addEventListener("scroll", place, true);
-
   let active = false;
   function update(event) {
     const enabled = root.dataset.style === "tsugumori" && !reduce.matches && !document.hidden;
@@ -193,7 +115,6 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       changes.disconnect();
       visible.disconnect();
-      dismiss();
       finish();
       clearTimeout(light);
       title?.removeAttribute("data-ts-light");

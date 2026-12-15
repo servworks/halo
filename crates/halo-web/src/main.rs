@@ -141,17 +141,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                     let _ = root.remove_attribute("data-theme");
                 }
             }
-            match prefs.style {
-                StylePreset::Halo => {
-                    let _ = root.remove_attribute("data-style");
-                }
-                StylePreset::Tsugumori => {
-                    let _ = root.set_attribute("data-style", "tsugumori");
-                }
-                StylePreset::Material => {
-                    let _ = root.set_attribute("data-style", "material");
-                }
-            }
+            let _ = root.set_attribute("data-style", style_str);
             if let Ok(html_el) = root.dyn_into::<web_sys::HtmlElement>() {
                 let style = html_el.style();
                 let _ =
@@ -505,9 +495,9 @@ fn App() -> Element {
     };
 
     let on_palette_action = move |act: String| match act.as_str() {
-        "style:halo" => {
+        "style:pixel" | "style:halo" => {
             let mut next = prefs();
-            next.style = StylePreset::Halo;
+            next.style = StylePreset::Pixel;
             apply_and_save_prefs(&next);
             prefs.set(next);
         }

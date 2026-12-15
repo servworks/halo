@@ -153,6 +153,13 @@ header .site-account > div:has(.account-appearance) {
     var(--row) 4px 15px / 21px 1px, var(--page);
   background-repeat: no-repeat;
 }
+.account-sample.pixel {
+  border-radius: 0;
+  background: var(--ink) 4px 4px / 14px 5px, var(--row) 6px 6px / 14px 5px,
+    repeating-linear-gradient(90deg, var(--accent-ink) 0 3px, transparent 3px 4px) 4px 14px / 23px 4px,
+    var(--row) 4px 14px / 32px 4px, var(--page);
+  background-repeat: no-repeat;
+}
 .account-sample.tsugumori {
   border-radius: 0;
   background: var(--ink) 0 0 / 8px 2px, var(--ink) 0 0 / 2px 8px,

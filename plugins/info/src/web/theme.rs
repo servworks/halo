@@ -55,9 +55,9 @@ pub fn ThemeView() -> Element {
 
     let style_cards = [
         (
-            StylePreset::Halo,
-            "sw-halo",
-            "Compact type and subtle borders",
+            StylePreset::Pixel,
+            "sw-pixel",
+            "Pixel type, stepped edges and mosaic motion",
         ),
         (
             StylePreset::Tsugumori,

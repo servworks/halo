@@ -33,7 +33,8 @@ impl ThemeMode {
 #[serde(rename_all = "lowercase")]
 pub enum StylePreset {
     #[default]
-    Halo,
+    #[serde(alias = "halo", alias = "minimal")]
+    Pixel,
     Tsugumori,
     Material,
 }
@@ -41,7 +42,7 @@ pub enum StylePreset {
 impl StylePreset {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Halo => "halo",
+            Self::Pixel => "pixel",
             Self::Tsugumori => "tsugumori",
             Self::Material => "material",
         }
@@ -49,7 +50,7 @@ impl StylePreset {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Halo => "Halo",
+            Self::Pixel => "Pixel",
             Self::Tsugumori => "Tsugumori",
             Self::Material => "Material",
         }
@@ -57,7 +58,7 @@ impl StylePreset {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "halo" | "minimal" => Some(Self::Halo),
+            "pixel" | "halo" | "minimal" => Some(Self::Pixel),
             "tsugumori" | "tsugimori" => Some(Self::Tsugumori),
             "material" => Some(Self::Material),
             _ => None,
@@ -66,9 +67,9 @@ impl StylePreset {
 
     pub const fn cycle(self) -> Self {
         match self {
-            Self::Halo => Self::Tsugumori,
+            Self::Pixel => Self::Tsugumori,
             Self::Tsugumori => Self::Material,
-            Self::Material => Self::Halo,
+            Self::Material => Self::Pixel,
         }
     }
 }
@@ -88,7 +89,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
-            style: StylePreset::Halo,
+            style: StylePreset::Pixel,
             accent_hue: 210,
             hue_locked: false,
             zoom_pct: 100,

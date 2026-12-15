@@ -144,11 +144,11 @@ impl PaletteState {
 
         let actions = [
             (
-                "act:style-halo",
-                "Style: Halo",
-                "Clean utilitarian Servworks theme",
+                "act:style-pixel",
+                "Style: Pixel",
+                "Pixel type, stepped edges and mosaic motion",
                 "palette",
-                "action:style:halo",
+                "action:style:pixel",
             ),
             (
                 "act:style-tsugumori",

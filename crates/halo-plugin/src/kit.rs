@@ -1173,7 +1173,7 @@ fn AccountAppearance() -> Element {
         div { class: "account-appearance",
             div { class: "account-caption", "Theme & style" }
             div { class: "account-styles", role: "group", aria_label: "Theme",
-                for style in [StylePreset::Halo, StylePreset::Tsugumori, StylePreset::Material] {
+                for style in [StylePreset::Pixel, StylePreset::Tsugumori, StylePreset::Material] {
                     button {
                         r#type: "button", class: "account-choice",
                         aria_pressed: current.style == style,

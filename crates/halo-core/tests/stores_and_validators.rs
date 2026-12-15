@@ -168,7 +168,7 @@ fn command_palette_prefs_and_mock_transport_work() {
 
     let mut prefs = UiPrefs::default();
     assert_eq!(prefs.theme, ThemeMode::System);
-    assert_eq!(prefs.style, StylePreset::Halo);
+    assert_eq!(prefs.style, StylePreset::Pixel);
     assert_eq!(
         StylePreset::parse("tsugimori"),
         Some(StylePreset::Tsugumori)
@@ -178,12 +178,18 @@ fn command_palette_prefs_and_mock_transport_work() {
         Some(StylePreset::Tsugumori)
     );
     assert_eq!(StylePreset::parse("material"), Some(StylePreset::Material));
-    assert_eq!(StylePreset::parse("halo"), Some(StylePreset::Halo));
+    for key in ["pixel", "halo", "minimal"] {
+        assert_eq!(StylePreset::parse(key), Some(StylePreset::Pixel));
+        let preset: StylePreset = serde_json::from_value(serde_json::json!(key)).unwrap();
+        assert_eq!(preset.label(), "Pixel");
+        assert_eq!(preset.as_str(), "pixel");
+        assert_eq!(serde_json::to_string(&preset).unwrap(), r#""pixel""#);
+    }
     prefs.style = prefs.style.cycle();
     assert_eq!(prefs.style, StylePreset::Tsugumori);
     let legacy: UiPrefs =
         serde_json::from_str(r#"{"theme":"dark","accent_hue":120,"zoom_pct":100}"#).unwrap();
-    assert_eq!(legacy.style, StylePreset::Halo);
+    assert_eq!(legacy.style, StylePreset::Pixel);
     prefs.theme = prefs.theme.cycle();
     assert_eq!(prefs.theme, ThemeMode::Dark);
     prefs.set_hue(400);
