@@ -2,8 +2,18 @@
 
 .global-search-bar { display: flex; gap: var(--s2); align-items: center; margin: 0 0 var(--s4); }
 
-.filter-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.filter-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 100%; }
+.filter-group .fpill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; min-height: var(--control-compact); line-height: 1.3; }
 .filter-group.end { margin-left: auto; }
+@media (max-width: 600px) {
+  .filter-group.end { margin-left: 0; }
+  .kpis > .kpi:last-child:nth-child(odd):has(.val > .pill) {
+    grid-template-columns: auto 1fr;
+    column-gap: var(--s3);
+    align-items: center;
+    & .sub { grid-column: 1 / -1; }
+  }
+}
 
 .cache-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: var(--s4); }
 .cache-card { grid-template-columns: minmax(0, 1fr); min-width: 0; border: 1px solid var(--line); border-radius: var(--site-radius-large); background: var(--raised); padding: var(--s4); display: grid; gap: var(--s3); align-content: start; transition: border-color .18s ease; }

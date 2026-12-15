@@ -807,6 +807,8 @@ pub fn InfoView(
                             div { class: "grid",
                                 if show_hive {
                                     {render_machine_tile("hive", hive, snap.now, host_tone(&snap.problems, "hive"))}
+                                }
+                                if show_hive && hive.is_some() {
                                     div { class: "tile",
                                         h3 { "hive at a glance" }
                                         dl {
@@ -820,11 +822,17 @@ pub fn InfoView(
                                 }
                                 if show_nest {
                                     {render_machine_tile("nest", nest, snap.now, host_tone(&snap.problems, "nest"))}
+                                }
+                                if show_nest && (nest.is_some() || nest_sizes.is_some() || !snap.targets.is_empty()) {
                                     div { class: "tile",
                                         h3 { "nest at a glance" }
                                         dl {
-                                            dt { "shares" } dd { "{nest_shares_cnt}, {format_bytes(nest_shares_bytes)}" }
-                                            dt { "snapshots" } dd { "{nest_snaps_cnt} on nest" }
+                                            if nest_sizes.is_some_and(|s| s.shares_du.is_some()) {
+                                                dt { "shares" } dd { "{nest_shares_cnt}, {format_bytes(nest_shares_bytes)}" }
+                                            }
+                                            if nest.is_some_and(|n| n.backups.is_some()) {
+                                                dt { "snapshots" } dd { "{nest_snaps_cnt} on nest" }
+                                            }
                                             dt { "dump targets" } dd { "{snap.targets.len()} configured" }
                                             dt { "Nix store" } dd { "{nest_nix_size.map(format_bytes).unwrap_or_else(|| \"—\".into())}" }
                                         }

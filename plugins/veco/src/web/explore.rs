@@ -915,6 +915,7 @@ pub fn ProfilePage(
 ) -> Element {
     let mut tab = use_signal(|| initial_sub.peek().clone());
     let mut active_folder = use_signal(String::new);
+    let mut tree_open = use_signal(|| false);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
     let mut hm_loaded_for = use_signal(String::new);
@@ -1077,6 +1078,7 @@ pub fn ProfilePage(
                 if tab() == "repos" {
                     aside { class: "ns-tree-panel ns-tree-side", aria_label: "Folder explorer",
                         div { class: "ns-tree-head",
+                            halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Folders", current: active_folder() }
                             span { class: "ns-tree-title",
                                 Icon { name: "folder".to_owned(), size: 14 }
                                 span { "Folders" }
@@ -1088,6 +1090,7 @@ pub fn ProfilePage(
                                 button {
                                     r#type: "button",
                                     class: "ns-icon-btn",
+                                    aria_label: "New folder",
                                     title: "New folder",
                                     onclick: move |_| open_drawer.set(Some("folder".to_owned())),
                                     Icon { name: "plus".to_owned(), size: 14 }
@@ -1098,6 +1101,7 @@ pub fn ProfilePage(
                             input {
                                 r#type: "search",
                                 class: "ns-tree-filter",
+                                aria_label: "Filter folders",
                                 placeholder: "Filter folders…",
                                 value: "{tree_filter}",
                                 oninput: move |e| tree_filter.set(e.value()),
@@ -1112,6 +1116,7 @@ pub fn ProfilePage(
                                     href: "#",
                                     onclick: move |e| {
                                         e.prevent_default();
+                                        tree_open.set(false);
                                         active_folder.set(String::new());
                                     },
                                     Icon { name: "repo".to_owned(), size: 14 }
@@ -1127,7 +1132,10 @@ pub fn ProfilePage(
                                     &active_folder(),
                                     &tree_filter(),
                                     0,
-                                    EventHandler::new(move |p| active_folder.set(p)),
+                                    EventHandler::new(move |p| {
+                                        tree_open.set(false);
+                                        active_folder.set(p);
+                                    }),
                                 )}
                             }
                         }
@@ -1263,6 +1271,7 @@ pub fn ExplorePage(
     let mut query = use_signal(String::new);
     let mut kind = use_signal(|| "all".to_owned());
     let mut sort = use_signal(|| "updated".to_owned());
+    let mut tree_open = use_signal(|| false);
     let mut ns_filter = use_signal(String::new);
     let mut show_new_repo = use_signal(|| auto_open_new() && initial_sub() == "repos");
     let mut show_new_org = use_signal(|| auto_open_new() && initial_sub() == "orgs");
@@ -1565,6 +1574,7 @@ pub fn ExplorePage(
             div { class: "ns-browser-grid",
                 aside { class: "ns-tree-panel ns-tree-side", aria_label: "Namespaces",
                     div { class: "ns-tree-head",
+                        halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Namespaces" }
                         span { class: "ns-tree-title",
                             Icon { name: "folder".to_owned(), size: 14 }
                             span { "Namespaces" }
@@ -1573,6 +1583,7 @@ pub fn ExplorePage(
                     input {
                         r#type: "search",
                         class: "ns-tree-filter",
+                        aria_label: "Filter namespaces",
                         placeholder: "Filter namespaces…",
                         value: "{ns_filter}",
                         oninput: move |e| ns_filter.set(e.value()),
@@ -1585,6 +1596,7 @@ pub fn ExplorePage(
                                 href: "#",
                                 onclick: move |e| {
                                     e.prevent_default();
+                                    tree_open.set(false);
                                     query.set(String::new());
                                 },
                                 Icon { name: "repo".to_owned(), size: 14 }
@@ -1843,6 +1855,7 @@ pub fn OrgDetailPage(
 ) -> Element {
     let mut tab = use_signal(|| "repos".to_owned());
     let mut active_folder = use_signal(String::new);
+    let mut tree_open = use_signal(|| false);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
     let mut new_member = use_signal(String::new);
@@ -2093,6 +2106,7 @@ pub fn OrgDetailPage(
                 div { class: "ns-browser-grid",
                     aside { class: "ns-tree-panel ns-tree-side", aria_label: "Folder explorer",
                         div { class: "ns-tree-head",
+                            halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Folders", current: active_folder() }
                             span { class: "ns-tree-title",
                                 Icon { name: "folder".to_owned(), size: 14 }
                                 span { "Folders" }
@@ -2114,6 +2128,7 @@ pub fn OrgDetailPage(
                             input {
                                 r#type: "search",
                                 class: "ns-tree-filter",
+                                aria_label: "Filter folders",
                                 placeholder: "Filter folders…",
                                 value: "{tree_filter}",
                                 oninput: move |e| tree_filter.set(e.value()),
@@ -2128,6 +2143,7 @@ pub fn OrgDetailPage(
                                     href: "#",
                                     onclick: move |e| {
                                         e.prevent_default();
+                                        tree_open.set(false);
                                         active_folder.set(String::new());
                                     },
                                     Icon { name: "repo".to_owned(), size: 14 }
@@ -2143,7 +2159,10 @@ pub fn OrgDetailPage(
                                     &active_folder(),
                                     &tree_filter(),
                                     0,
-                                    EventHandler::new(move |p| active_folder.set(p)),
+                                    EventHandler::new(move |p| {
+                                        tree_open.set(false);
+                                        active_folder.set(p);
+                                    }),
                                 )}
                             }
                         }

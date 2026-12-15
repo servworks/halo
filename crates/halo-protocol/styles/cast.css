@@ -11,6 +11,7 @@
 .cast-folder { flex: 1; text-decoration: none; padding: 8px 9px 8px 25px; color: var(--fg); font-size: var(--site-font-small); }
 .cast-dir > summary > .cast-folder { padding-left: 5px; }
 .cast-folder small { margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+.cast-folder span, .cast-tree h3 { overflow-wrap: anywhere; }
 .cast-folder svg { flex: none; color: var(--accent-ink); }
 .cast-folder:hover, .cast-dir > summary:hover, .cast-row:hover { background: var(--hover); }
 .cast-folder.on { color: var(--accent-ink); font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 var(--accent); }
@@ -48,9 +49,12 @@ main .cast-switch button[aria-pressed=true] { border-color: var(--accent); font-
   .cast-duration, .cast-row time { font-size: var(--site-font-tiny); }
 }
 @media (max-width: 760px) {
-  .cast-browser { grid-template-columns: minmax(0, 1fr); }
-  .cast-tree { position: static; max-height: 30dvh; border-bottom: 1px solid var(--line); padding-bottom: var(--s2); }
-  .cast-tree h3 { padding-top: 0; }
+  .cast-browser { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  .cast-tree { position: static; max-height: clamp(10rem, 40dvh, 23rem); }
+  .cast-tree .tree-toggle { display: flex; position: sticky; top: 0; z-index: 1; }
+  .cast-tree > .tree-toggle + h3, .cast-tree > .tree-toggle[aria-expanded=false] ~ * { display: none; }
+  .cast-tree > .tree-toggle[aria-expanded=true] { margin-bottom: var(--s2); }
+  .cast-tools > select { flex: 1; }
   .cast-row { padding: var(--s3); }
   .cast-tools input[type=search] { flex-basis: 100%; }
   .cast-switch { gap: var(--s2); padding-inline: var(--s3); }
@@ -59,6 +63,31 @@ main .cast-switch button[aria-pressed=true] { border-color: var(--accent); font-
   .cast-result .pill { min-width: 0; }
   .cast-queue h3 .note { display: block; margin: 4px 0 0; }
   section.cast-queue > h3 .note::before { content: none; }
+}
+.repo-actions > .repo-badge + button { margin-left: auto; }
+@media (max-width: 680px) {
+  .repo-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & > .repo-badge + button { margin-left: 0; }
+    & > details > summary { width: 100%; }
+    & > .repo-badge, & > .repo-badge > summary, & > .confirm-actions,
+    & > details[open], & > details[open] > .panel { grid-column: 1 / -1; }
+    & > details[open]::details-content { grid-column: 1 / -1; }
+    & > .confirm-actions { justify-content: flex-end; }
+  }
+}
+@media (max-width: 860px) {
+  .grid.cast-stats:has(> .tile:nth-child(3)) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  .cast-stats .tile { gap: var(--s2); padding: var(--s3); }
+  .cast-stats .tile:first-child { grid-column: 1 / -1; }
+  .cast-stats .tile dl { column-gap: var(--s2); }
+  .cast-stats .spark { max-width: 100%; }
+}
+@media (max-width: 480px) {
+  .cast-stats .tile:not(:first-child) h3 { font-size: var(--site-font-small); }
+  .cast-stats .tile:not(:first-child) dl { font-size: var(--site-font-tiny); }
+  .cast-stats .tile:last-child:not(:only-child) dd:has(.spark) { grid-column: 1 / -1; }
 }
 
 /* CI only: repository rules, actions under the band, tables, build log, waterfall, builder tiles, telemetry. */

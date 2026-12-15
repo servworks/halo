@@ -825,9 +825,11 @@ fn LeftTreeSidebar(
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
 ) -> Element {
+    let mut tree_open = use_signal(|| false);
     let entries = store.read().root_entries.clone();
     rsx! {
         aside { class: "tree-sidebar", aria_label: "Repository file tree",
+            halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Files", current: current_path.clone() }
             div { class: "tree-head", style: "justify-content:flex-start",
                 Icon { name: "sidebar".to_owned(), size: 15 }
                 span { "Files" }
@@ -852,6 +854,7 @@ fn LeftTreeSidebar(
                                         href: "#",
                                         onclick: move |e| {
                                             e.prevent_default();
+                                            tree_open.set(false);
                                             let client = c.clone();
                                             let rname = rn.clone();
                                             let rref = rf.clone();
@@ -1920,7 +1923,7 @@ fn BlobView(
                     div { class: "code-toolbar-left",
                         button {
                             r#type: "button",
-                            class: if show_tree() { "blob-icon-btn on" } else { "blob-icon-btn" },
+                            class: if show_tree() { "blob-icon-btn tree-switch on" } else { "blob-icon-btn tree-switch" },
                             title: if show_tree() { "Hide file tree" } else { "Show file tree" },
                             onclick: move |_| show_tree.set(!show_tree()),
                             Icon { name: "sidebar".to_owned(), size: 14 }
@@ -2311,7 +2314,6 @@ fn BlobView(
                                     rsx! {
                                         ConfirmButton {
                                             label: "Delete".to_owned(),
-                                            class: "blob-icon-btn danger".to_owned(),
                                             on_confirm: move |_| {
                                                 let client = c.clone();
                                                 let rname = rn.clone();
@@ -2983,6 +2985,7 @@ fn CommitDetailView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut split = use_signal(|| false);
+    let mut tree_open = use_signal(|| false);
     let mut file_filter = use_signal(String::new);
     let mut selected_file = use_signal(|| None::<String>);
     let mut collapsed = use_signal(BTreeSet::<String>::new);
@@ -3228,6 +3231,7 @@ fn CommitDetailView(
 
         div { class: "repo-tree-layout",
             aside { class: "tree-sidebar", aria_label: "Changed files",
+                halo_plugin::kit::TreeToggle { expanded: tree_open, label: format!("Changed files ({})", sections.len()), current: selected_file().unwrap_or_default() }
                 div { class: "tree-head", style: "justify-content:space-between",
                     span { class: "inline-actions", style: "gap:6px",
                         Icon { name: "file-diff".to_owned(), size: 14 }
@@ -3238,6 +3242,7 @@ fn CommitDetailView(
                     input {
                         r#type: "search",
                         class: "tree-filter",
+                        aria_label: "Filter changed files",
                         placeholder: "Filter changed files…",
                         value: "{file_filter}",
                         oninput: move |e| file_filter.set(e.value()),
@@ -3266,6 +3271,7 @@ fn CommitDetailView(
                                                 href: "#",
                                                 onclick: move |e| {
                                                     e.prevent_default();
+                                                    tree_open.set(false);
                                                     if selected_file().as_deref() == Some(p_sel.as_str()) {
                                                         selected_file.set(None);
                                                     } else {

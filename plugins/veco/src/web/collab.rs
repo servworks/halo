@@ -2399,7 +2399,6 @@ fn ReleasesSection(
                                         if signed_in {
                                             ConfirmButton {
                                                 label: "Delete".to_owned(),
-                                                class: "blob-icon-btn danger".to_owned(),
                                                 on_confirm: move |_| {
                                                     let client = c2.clone();
                                                     let rname = rn.clone();
@@ -2478,7 +2477,6 @@ fn ReleasesSection(
                                                                 if signed_in {
                                                                     ConfirmButton {
                                                                         label: "Remove".to_owned(),
-                                                                        class: "blob-icon-btn danger".to_owned(),
                                                                         on_confirm: move |_| {
                                                                             let client = c_dl.clone();
                                                                             let rname = rn_dl.clone();

@@ -327,6 +327,7 @@ fn folder_rows(
     forge: &str,
     selected: &str,
     mut route: Signal<RepoRoute>,
+    mut expanded: Signal<bool>,
 ) -> Element {
     rsx! {
         for (name, child) in &folder.children {
@@ -342,6 +343,7 @@ fn folder_rows(
                         title: "{path}",
                         onclick: move |e| {
                             e.prevent_default();
+                            expanded.set(false);
                             route.set(target.clone());
                         },
                         Icon { name: if active { "folder-open".to_owned() } else { "folder".to_owned() }, size: 16 }
@@ -358,7 +360,7 @@ fn folder_rows(
                                 Icon { name: "chevron-right".to_owned(), size: 14, class: "cast-chevron".to_owned() }
                                 {row}
                             }
-                            div { class: "cast-subtree", {folder_rows(child, &path, forge, selected, route)} }
+                            div { class: "cast-subtree", {folder_rows(child, &path, forge, selected, route, expanded)} }
                         }
                     }
                 }
@@ -382,6 +384,7 @@ fn RepoBrowser(
     let mut query = use_signal(String::new);
     let mut filter = use_signal(String::new);
     let mut recent = use_signal(|| false);
+    let mut expanded = use_signal(|| false);
     let (forge, path) = match route() {
         RepoRoute::Owner { forge, owner } => (forge, owner),
         _ => (String::new(), String::new()),
@@ -466,18 +469,23 @@ fn RepoBrowser(
         }
         div { class: "cast-browser",
             nav { class: "cast-tree", aria_label: "Repository folders",
+                halo_plugin::kit::TreeToggle { expanded, label: "Folders", current: path.clone() }
                 h3 { "Folders" }
                 a {
                     class: if path.is_empty() { "cast-folder on" } else { "cast-folder" },
                     href: "#",
-                    onclick: move |e| { e.prevent_default(); route.set(RepoRoute::Home); },
+                    onclick: move |e| {
+                        e.prevent_default();
+                        expanded.set(false);
+                        route.set(RepoRoute::Home);
+                    },
                     Icon { name: "repo".to_owned(), size: 16 }
                     span { "All repositories" }
                     small { "{repos.len()}" }
                 }
                 for (key, root) in &roots {
                     if roots.len() > 1 { h3 { "{key}" } }
-                    {folder_rows(root, "", key, if *key == forge { &path } else { "" }, route)}
+                    {folder_rows(root, "", key, if *key == forge { &path } else { "" }, route, expanded)}
                 }
             }
             div { class: "cast-content",
@@ -856,7 +864,7 @@ fn RepoDetailView(
                 if !repo.url.is_empty() { code { "{repo.url}" } }
             },
         }
-        div { class: "actions",
+        div { class: "actions repo-actions",
             if is_admin && repo.enabled {
                 button {
                     r#type: "button",
@@ -894,9 +902,9 @@ fn RepoDetailView(
                     "Build now"
                 }
                 details { class: "reveal ghost",
-                    summary {
+                    summary { title: "Trigger a ref with workflow inputs",
                         Icon { name: "builds".to_owned(), size: 14 }
-                        "Trigger ref / inputs"
+                        "Trigger ref"
                     }
                     div { class: "panel",
                         if !workflow_inputs.is_empty() {
@@ -1051,7 +1059,7 @@ fn RepoDetailView(
                     }
                 }
             }
-            details { class: "reveal ghost",
+            details { class: "reveal ghost repo-badge",
                 summary {
                     Icon { name: "tag".to_owned(), size: 14 }
                     "Status badge"

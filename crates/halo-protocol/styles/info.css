@@ -6,6 +6,12 @@ form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 
 /* Two-column proportional breakdown grid */
 .grid.two-col { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); }
+.grid > .missing-report:only-child { grid-column: 1 / -1; }
+.missing-report { justify-content: center; }
+@media (max-width: 600px) {
+  .band .summary:has(> .diag-btn) { display: contents; }
+  .band .head:has(.diag-btn) { justify-content: flex-start; gap: var(--s2); }
+}
 
 /* Section header with inline filter chips */
 section.set > h3.set-head-flex { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }

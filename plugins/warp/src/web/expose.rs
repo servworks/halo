@@ -1103,7 +1103,7 @@ pub fn ExposeView(
                     if snap.transfers.is_empty() {
                         div { class: "empty", "No file transfers recorded." }
                     } else {
-                        table {
+                        table { class: "record-table",
                             thead { tr { th { "file" } th { class: "num", "size" } th { "progress" } th { "route" } th { "status" } th { "created" } th { "decision" } } }
                             tbody {
                                 for x in &snap.transfers {
@@ -1120,7 +1120,7 @@ pub fn ExposeView(
                                         let ratio = (x.progress_pct as f64 / 100.0).clamp(0.0, 1.0);
                                         rsx! {
                                             tr {
-                                                td {
+                                                td { "data-label": "File",
                                                     b { "{x.filename}" }
                                                     if !x.blake3_hash.is_empty() {
                                                         span { class: "sub",
@@ -1133,8 +1133,8 @@ pub fn ExposeView(
                                                         span { class: "sub", Badge { label: err.clone(), tone: StatusTone::Fail } }
                                                     }
                                                 }
-                                                td { class: "num", "{format_bytes(x.size_bytes)}" }
-                                                td {
+                                                td { "data-label": "Size", class: "num", "{format_bytes(x.size_bytes)}" }
+                                                td { "data-label": "Progress",
                                                     div { class: "progress-inline",
                                                         UsageBar { ratio }
                                                         if x.bytes_transferred > 0 {
@@ -1142,10 +1142,10 @@ pub fn ExposeView(
                                                         }
                                                     }
                                                 }
-                                                td { code { "{from}" } " → " code { "{to}" } }
-                                                td { Badge { label: x.status.clone(), tone } }
-                                                td { class: "mute", "{fmt_when(Some(&x.created_at))}" }
-                                                td {
+                                                td { "data-label": "Route", code { "{from}" } " → " code { "{to}" } }
+                                                td { "data-label": "Status", Badge { label: x.status.clone(), tone } }
+                                                td { "data-label": "Created", class: "mute", "{fmt_when(Some(&x.created_at))}" }
+                                                td { "data-label": "",
                                                     if x.status == "pending" {
                                                         div { class: "inline-actions",
                                                             button {
@@ -1209,7 +1209,7 @@ pub fn ExposeView(
                     if snap.devices.is_empty() {
                         div { class: "empty", "No devices enrolled." }
                     } else {
-                        table {
+                        table { class: "record-table",
                             thead { tr { th { "device" } th { "mesh ip" } th { "inbox & blobs" } th { "current policy" } th { "update" } } }
                             tbody {
                                 for d in &snap.devices {
@@ -1232,7 +1232,7 @@ pub fn ExposeView(
                                         };
                                         rsx! {
                                             tr {
-                                                td {
+                                                td { "data-label": "Device",
                                                     a {
                                                         class: "peer-link",
                                                         href: "#",
@@ -1243,16 +1243,16 @@ pub fn ExposeView(
                                                         "{d.name}"
                                                     }
                                                 }
-                                                td { code { "{d.assigned_ip.as_deref().unwrap_or(\"—\")}" } }
-                                                td {
+                                                td { "data-label": "Mesh IP", code { "{d.assigned_ip.as_deref().unwrap_or(\"—\")}" } }
+                                                td { "data-label": "Inbox",
                                                     code { "{d.send_inbox_path.as_deref().unwrap_or(\"default\")}" }
                                                     if d.send_pin_blobs {
                                                         " "
                                                         Badge { label: "pin", tone: StatusTone::Ok }
                                                     }
                                                 }
-                                                td { Badge { label: cur_mode, tone } }
-                                                td {
+                                                td { "data-label": "Policy", Badge { label: cur_mode, tone } }
+                                                td { "data-label": "",
                                                     form {
                                                         class: "inline",
                                                         onsubmit: move |ev: FormEvent| {
@@ -1270,6 +1270,7 @@ pub fn ExposeView(
                                                             });
                                                         },
                                                         select {
+                                                            aria_label: "Send consent for {d.name}",
                                                             value: "{selected_mode}",
                                                             onchange: move |e| {
                                                                 consent_drafts.write().insert(ep_chg.clone(), e.value());

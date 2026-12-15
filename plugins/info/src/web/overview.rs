@@ -15,9 +15,13 @@ pub fn render_machine_tile(
 ) -> Element {
     let Some(h) = data else {
         return rsx! {
-            div { class: "tile",
-                h3 { StatusDot { tone: StatusTone::Fail } "{host}" }
-                dl { dt { "report" } dd { "none" } }
+            div { class: "tile missing-report",
+                h3 {
+                    StatusDot { tone: StatusTone::Fail }
+                    "{host}"
+                    Badge { label: "No report".to_owned(), tone: StatusTone::Fail }
+                }
+                span { class: "mute", "Host metrics are unavailable until a report arrives." }
             }
         };
     };

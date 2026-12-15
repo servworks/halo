@@ -84,7 +84,15 @@ section.set details.reveal:last-child { margin-bottom: 0; }
 /* ACL policy matrix */
 .acl-matrix-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--site-radius-large); background: var(--raised); padding: var(--s3); }
 .acl-matrix { width: 100%; border-collapse: separate; border-spacing: 4px; font-size: var(--site-font-tiny); }
-.acl-matrix th { text-align: left; padding: 6px 8px; color: var(--mute); font-weight: 600; white-space: nowrap; background: transparent; border-bottom: 0; }
+.acl-matrix th {
+  text-align: left; padding: 6px 8px; color: var(--mute); font-weight: 600; border-bottom: 0;
+  min-width: 6rem; max-width: clamp(7rem, 24vw, 14rem); overflow-wrap: anywhere; white-space: normal; background: transparent;
+}
+.acl-matrix th:first-child { position: sticky; left: 0; z-index: 1; background: var(--raised); }
+@media (max-width: 600px) {
+  .acl-matrix-wrap { padding: var(--s1); }
+  .acl-matrix th { padding: var(--s1); }
+}
 .acl-cell { border: 1px solid var(--line); border-radius: var(--site-radius); padding: 6px 8px; text-align: center; cursor: pointer; font-weight: 600; font-family: var(--site-code-font); transition: transform .1s ease, border-color .15s ease; }
 .acl-cell.allow { background: color-mix(in srgb, var(--ok) 16%, var(--raised)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
 .acl-cell.deny { background: color-mix(in srgb, var(--bad) 16%, var(--raised)); color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
@@ -106,6 +114,8 @@ section.set details.reveal:last-child { margin-bottom: 0; }
 .diff-pane pre { margin: 6px 0 0; max-height: 220px; overflow: auto; font-size: var(--site-font-tiny); }
 .hash-chain { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; font-family: var(--site-code-font); font-size: var(--site-font-tiny); color: var(--mute); margin-top: var(--s2); }
 .progress-inline { display: grid; gap: 4px; min-width: 110px; }
+.record-table td[data-label] { overflow-wrap: anywhere; }
+.record-table td[data-label] code { white-space: normal; }
 .wizard-platforms { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s3); }
 .live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); order: 1; }
 

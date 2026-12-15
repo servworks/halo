@@ -147,6 +147,17 @@ main > pre { border: 1px solid var(--line); }
 /* Tabs. */
 header nav button:focus-visible, .tabs :is(button, a):focus-visible, .seg button:focus-visible { outline-offset: -3px; }
 .tabs { position: relative; display: flex; overflow-x: auto; scrollbar-width: thin; margin: var(--s5) 0; border-bottom: 1px solid var(--line); }
+@supports (animation-timeline: scroll(self inline)) {
+  .tabs {
+    animation: tab-edges linear;
+    animation-timeline: scroll(self inline);
+  }
+  @keyframes tab-edges {
+    0% { mask-image: linear-gradient(to right, black calc(100% - 18px), transparent); }
+    1%, 99% { mask-image: linear-gradient(to right, transparent, black 18px, black calc(100% - 18px), transparent); }
+    100% { mask-image: linear-gradient(to right, transparent, black 18px); }
+  }
+}
 .tabs a, .tabs button { display: flex; flex: none; align-items: center; gap: 6px; height: var(--site-tab-height); box-sizing: border-box;
   padding: 0 var(--site-nav-pad); white-space: nowrap; color: var(--mute); text-decoration: none;
   background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font: inherit; cursor: pointer;
@@ -169,6 +180,7 @@ header nav button:focus-visible, .tabs :is(button, a):focus-visible, .seg button
 .pill { display: inline-flex; align-items: center; height: 22px; box-sizing: border-box; font-size: var(--site-font-tiny); padding: 0 10px;
   border-radius: 999px; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); white-space: nowrap; }
+.flash, .toast { overflow-wrap: anywhere; }
 .flash { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); border: 1px solid var(--line-strong);
   border-left: 3px solid var(--accent); border-radius: var(--site-radius);
   padding: var(--s3) var(--s4); margin: 0 0 var(--s5); background: color-mix(in srgb, var(--accent) 9%, var(--page)); }
@@ -207,6 +219,20 @@ input[type=checkbox], input[type=radio] { padding: 0; box-shadow: none; }
 .pick .pick-button:focus-visible, .pick.open .pick-button { outline: none; border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .pick.open .pick-button svg { transform: rotate(180deg); }
+.btn.tree-toggle {
+  display: none;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  &:focus-visible { outline-offset: -3px; }
+  & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
+  & svg:last-child { margin-left: auto; }
+  &[aria-expanded=true] svg:last-child { rotate: 180deg; }
+  @media (prefers-reduced-motion: no-preference) {
+    & svg:last-child { transition: rotate 180ms ease-out; }
+  }
+}
 .pick-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; min-width: 100%; max-height: 320px; overflow: auto;
   box-sizing: border-box; padding: 4px 0; background: var(--menu-surface); border: 1px solid var(--line);
   border-radius: var(--site-radius); box-shadow: var(--popup-shadow); }
@@ -509,8 +535,13 @@ td pre { margin: 0; white-space: pre-wrap; font-size: var(--site-font-tiny); }
 .seg-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); gap: 1px; }
 .seg-bar > i { display: block; height: 100%; min-width: 2px; transition: width 180ms ease; }
 .seg-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; font-size: var(--site-font-tiny); color: var(--mute); }
-.seg-legend .seg-item { display: inline-flex; align-items: center; gap: 6px; }
+.seg-legend .seg-item { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; overflow-wrap: anywhere; }
+.seg-legend strong { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--fg); }
 .seg-legend .seg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+@media (max-width: 600px) {
+  .seg-legend { flex-direction: column; }
+  .seg-legend strong { margin-left: auto; }
+}
 .live-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 6px 0 10px; font-variant-numeric: tabular-nums; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); font-size: var(--site-font-tiny); color: var(--mute); }
 .live-pill .st { margin-right: 0; width: 7px; height: 7px; }
 .live-pill.active .st.ok { animation: site-pulse 2.2s ease-in-out infinite; }

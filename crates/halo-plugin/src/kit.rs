@@ -811,6 +811,28 @@ pub fn RelativeTime(ts: Option<i64>, #[props(default)] title: String) -> Element
 }
 
 #[component]
+pub fn TreeToggle(
+    mut expanded: Signal<bool>,
+    label: String,
+    #[props(default)] current: String,
+) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn tree-toggle",
+            aria_expanded: expanded(),
+            onclick: move |_| expanded.toggle(),
+            Icon { name: "sidebar".to_owned(), size: 15 }
+            "{label}"
+            if !current.is_empty() {
+                span { title: "{current}", "{current}" }
+            }
+            Icon { name: "chevron-down".to_owned(), size: 14 }
+        }
+    }
+}
+
+#[component]
 pub fn FilterField(placeholder: String, value: String, on_filter: EventHandler<String>) -> Element {
     rsx! {
         label { class: "filter-field",
