@@ -84,7 +84,7 @@ header .nav-create > summary svg { width: 16px; height: 16px; }
   height: 14px;
   flex: none;
 }
-main button.small {
+:where(main) button.small {
   height: 30px;
   padding: 0 11px;
   line-height: 1;
@@ -3488,7 +3488,6 @@ main button.ns-icon-btn:hover {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
   .settings-menu { border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: var(--s2); }
   .repo-book { grid-template-columns: minmax(0, 1fr); }
-  .repo-book-sidebar { position: static; max-height: min(45dvh, 23rem); }
   .release-entry { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   .release-meta-col { align-items: flex-start; text-align: left; }
   .pulse-summary-row { grid-template-columns: minmax(0, 1fr); }
@@ -3660,7 +3659,8 @@ main button.ns-icon-btn:hover {
     grid-template-columns: minmax(0, 1fr);
   }
   .repo-book-sidebar {
-    position: static;
+    position: relative;
+    top: auto;
     max-height: none;
   }
 }

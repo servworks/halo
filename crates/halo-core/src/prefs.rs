@@ -102,7 +102,7 @@ impl UiPrefs {
     }
 
     pub fn set_zoom(&mut self, pct: u16) {
-        self.zoom_pct = pct.clamp(80, 140);
+        self.zoom_pct = pct.clamp(70, 200);
     }
 
     pub fn zoom_in(&mut self) {

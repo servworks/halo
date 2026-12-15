@@ -857,6 +857,41 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
 }
 
 #[tokio::test]
+async fn theme_bundles_share_local_fonts_and_load_presets_last() {
+    let themes = include_str!("../../halo-protocol/styles/themes.css");
+    for service in halo_protocol::tokens::SERVICES {
+        let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);
+        assert!(assets.css_body.ends_with(themes), "{}", service.id);
+        let shell = assets.spa_shell(service.id, service.name);
+        let init = shell.find(r#"src="/assets/init.js?"#).unwrap();
+        let css = shell.find(r#"href="/assets/halo.css?"#).unwrap();
+        assert!(init < css);
+    }
+
+    let config = HaloConfig::default_for("info", "127.0.0.1:0".parse().unwrap());
+    let router = build_router(AppState::build(config).unwrap()).unwrap();
+    let mut fonts = 0;
+    for url in themes.split("url(\"").skip(1) {
+        let path = url.split_once('"').unwrap().0;
+        if !path.ends_with(".woff2") {
+            continue;
+        }
+        assert!(path.starts_with("/assets/"));
+        let resp = router
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "font/woff2");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"wOF2"), "{path}");
+        fonts += 1;
+    }
+    assert!(fonts >= 2);
+}
+
+#[tokio::test]
 async fn silo_token_file_reloads_on_401_and_plugin_stores_work() {
     let tmp = TempDir::new().unwrap();
     let tok_path = tmp.path().join("silo.token");

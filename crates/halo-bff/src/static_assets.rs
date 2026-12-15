@@ -46,12 +46,48 @@ impl StaticAssets {
             .as_deref()
             .map(|d| discover_app_bundle(d, app_id))
             .unwrap_or((None, None));
-        let preloaded = dist_dir
+        let mut preloaded = dist_dir
             .as_deref()
             .map(preload_dist_assets)
             .unwrap_or_default();
 
         let mut hasher = Sha256::new();
+        const FONTS: &[(&str, &[u8])] = &[
+            (
+                "IBMPlexMono-Regular.woff2",
+                include_bytes!("../fonts/IBMPlexMono-Regular.woff2"),
+            ),
+            (
+                "IBMPlexMono-SemiBold.woff2",
+                include_bytes!("../fonts/IBMPlexMono-SemiBold.woff2"),
+            ),
+            (
+                "Rubik-Regular.woff2",
+                include_bytes!("../fonts/Rubik-Regular.woff2"),
+            ),
+            (
+                "Rubik-Medium.woff2",
+                include_bytes!("../fonts/Rubik-Medium.woff2"),
+            ),
+            (
+                "Rubik-SemiBold.woff2",
+                include_bytes!("../fonts/Rubik-SemiBold.woff2"),
+            ),
+            ("OFL.txt", include_bytes!("../fonts/OFL.txt")),
+        ];
+        for &(name, data) in FONTS {
+            let digest = hex::encode(Sha256::digest(data));
+            hasher.update(digest.as_bytes());
+            preloaded.insert(
+                name.to_owned(),
+                PreloadedAsset {
+                    raw: Some(Bytes::from_static(data)),
+                    br: None,
+                    etag: format!("\"{}\"", &digest[..16]),
+                    content_type: content_type_for(name),
+                },
+            );
+        }
         hasher.update(css_body.as_bytes());
         hasher.update(INIT_JS.as_bytes());
         if let Some(js) = &js_entry {
@@ -290,31 +326,55 @@ const INIT_JS: &str = r#"(function(){
   function writeCookie(name,val,maxAge){try{var a=name+"="+encodeURIComponent(val)+"; Path=/; SameSite=Lax";if(maxAge)a+="; Max-Age="+maxAge;if(shared)a+="; Domain=.bresilla.com";if(location.protocol==="https:")a+="; Secure";document.cookie=a;}catch(_){}}
   function readStorage(k){try{return localStorage.getItem(k);}catch(_){return null;}}
   function writeStorage(k,v){try{localStorage.setItem(k,v);}catch(_){}}
-  var theme=shared?(validTheme(readCookie(TCOOKIE))||validTheme(readStorage(TKEY))):(validTheme(readStorage(TKEY))||validTheme(readCookie(TCOOKIE)));
-  if(theme==="light"||theme==="dark")document.documentElement.setAttribute("data-theme",theme);
-  else document.documentElement.removeAttribute("data-theme");
-  var style=shared?(validStyle(readCookie(SCOOKIE))||validStyle(readStorage(SKEY))):(validStyle(readStorage(SKEY))||validStyle(readCookie(SCOOKIE)));
-  if(style&&style!=="halo")document.documentElement.setAttribute("data-style",style);
-  else document.documentElement.removeAttribute("data-style");
-  if(style){writeStorage(SKEY,style);}
-  var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
-  var reload=nav&&nav.type==="reload";
-  var hueLocked=(shared?readCookie("bresilla_hue_lock"):readStorage("site-hue-lock"))==="1"||readStorage("site-hue-lock")==="1";
-  var hue=(reload&&!hueLocked)?null:(shared?(valid(readCookie(COOKIE))||valid(readStorage(KEY))):(valid(readStorage(KEY))||valid(readCookie(COOKIE))));
-  if(hue===null)hue=String(Math.floor(Math.random()*360));
-  var accent="hsl("+hue+" 65% 50%)";
-  document.documentElement.style.setProperty("--accent",accent);
-  writeStorage(KEY,hue);writeCookie(COOKIE,hue,hueLocked?31536000:0);
-  function setZoom(z){
-    var c=Math.min(2.0,Math.max(0.7,Math.round(z*100)/100));
-    if(c===1)document.documentElement.style.removeProperty("zoom");
-    else document.documentElement.style.setProperty("zoom",String(c));
-    writeStorage(ZKEY,String(c));writeCookie(ZCOOKIE,String(c),31536000);
-    return c;
+  var root=document.documentElement;
+  function preference(cookie,key,validate,fallback){
+    var saved=validate(readStorage(key))??validate(fallback), common=validate(readCookie(cookie));
+    return shared?(common??saved):(saved??common);
   }
-  var curZoom=shared?(validZoom(readCookie(ZCOOKIE))||validZoom(readStorage(ZKEY))):(validZoom(readStorage(ZKEY))||validZoom(readCookie(ZCOOKIE)));
-  if(curZoom&&curZoom!==1)document.documentElement.style.setProperty("zoom",String(curZoom));
-  else curZoom=1;
+  function validLock(v){return v==="0"||v==="1"?v:null;}
+  function syncPrefs(reload){
+    var legacy={};
+    try{legacy=JSON.parse(readStorage("halo_prefs"))||{};}catch(_){}
+    var theme=preference(TCOOKIE,TKEY,validTheme,legacy.theme)||"system";
+    var style=preference(SCOOKIE,SKEY,validStyle,legacy.style)||"halo";
+    var lock=preference("bresilla_hue_lock","site-hue-lock",validLock,legacy.hue_locked?"1":"0");
+    var hue=preference(COOKIE,KEY,valid,String(legacy.accent_hue));
+    var zoom=preference(ZCOOKIE,ZKEY,validZoom,legacy.zoom_pct/100)||1;
+    if(hue===null||(reload&&lock==="0")){
+      hue=String(Math.floor(Math.random()*360));
+      writeCookie(COOKIE,hue,lock==="1"?31536000:0);
+    }
+    if(theme==="system")root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme",theme);
+    if(style==="halo")root.removeAttribute("data-style");
+    else root.setAttribute("data-style",style);
+    root.dataset.hueLock=lock;
+    root.dataset.hue=hue;
+    root.style.setProperty("--accent","hsl("+hue+" 65% 50%)");
+    if(zoom===1)root.style.removeProperty("zoom");
+    else root.style.setProperty("zoom",String(zoom));
+    writeStorage(TKEY,theme);
+    writeStorage(SKEY,style);
+    writeStorage(KEY,hue);
+    writeStorage("site-hue-lock",lock);
+    writeStorage(ZKEY,zoom.toFixed(2));
+    writeStorage("halo_prefs",JSON.stringify({theme:theme,style:style,accent_hue:Number(hue),hue_locked:lock==="1",zoom_pct:Math.round(zoom*100)}));
+    window.dispatchEvent(new Event("halo-prefs"));
+  }
+  var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
+  syncPrefs(nav&&nav.type==="reload");
+  function refreshPrefs(){syncPrefs(false);}
+  if(shared&&window.cookieStore)window.cookieStore.addEventListener("change",refreshPrefs);
+  window.addEventListener("focus",refreshPrefs);
+  window.addEventListener("storage",function(e){
+    if([TKEY,SKEY,KEY,ZKEY,"site-hue-lock"].includes(e.key))refreshPrefs();
+  });
+  function setZoom(z){
+    var value=Math.min(2,Math.max(0.7,z)).toFixed(2);
+    writeStorage(ZKEY,value);
+    writeCookie(ZCOOKIE,value,31536000);
+    refreshPrefs();
+  }
   document.addEventListener("click",function(e){
     var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
     for(var i=0;i<pops.length;i++){
@@ -363,9 +423,10 @@ const INIT_JS: &str = r#"(function(){
       return;
     }
     if(e.ctrlKey||e.metaKey){
-      if(e.key==="="||e.key==="+"){e.preventDefault();curZoom=setZoom(curZoom+0.1);}
-      else if(e.key==="-"){e.preventDefault();curZoom=setZoom(curZoom-0.1);}
-      else if(e.key==="0"){e.preventDefault();curZoom=setZoom(1);}
+      var zoom=validZoom(root.style.zoom)||1;
+      if(e.key==="="||e.key==="+"){e.preventDefault();setZoom(zoom+0.1);}
+      else if(e.key==="-"){e.preventDefault();setZoom(zoom-0.1);}
+      else if(e.key==="0"){e.preventDefault();setZoom(1);}
       return;
     }
     if(e.altKey)return;
@@ -559,6 +620,8 @@ fn content_type_for(path: &str) -> &'static str {
         "application/json"
     } else if path.ends_with(".woff2") {
         "font/woff2"
+    } else if path.ends_with(".txt") {
+        "text/plain; charset=utf-8"
     } else {
         "application/octet-stream"
     }

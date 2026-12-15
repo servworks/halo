@@ -32,6 +32,12 @@ make.recipe { name = "clippy", desc = "lint workspace with warnings denied",
     sh.cargo("clippy", "-p", "halo-web", "--target", "wasm32-unknown-unknown", "--", "-Dwarnings")
   end }
 
+make.recipe { name = "check-themes", desc = "check halo-web WASM with only Veco and Info",
+  run = function()
+    sh.cargo("check", "--package", "halo-web", "--no-default-features",
+      "--features", "plugin-veco,plugin-info", "--target", "wasm32-unknown-unknown")
+  end }
+
 make.recipe { name = "fmt", desc = "format Rust sources",
   run = function() sh.cargo("fmt", "--all") end }
 

@@ -132,14 +132,14 @@ input[type=checkbox], input[type=radio] { padding: 0; box-shadow: none; }
 .pick-item[aria-selected=true]::after { content: "\2713"; }
 .pick-item[aria-disabled=true] { color: var(--mute); cursor: default; background: none; }
 input.wide { width: 100%; }
-button { font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
-  padding: 8px 16px; border-radius: var(--site-radius); color: var(--on-accent); background: var(--accent);
-  border: 1px solid var(--accent); transition: filter 120ms ease, background-color 120ms ease, border-color 120ms ease, transform 120ms ease; }
-button:hover { filter: brightness(1.08); }
+:where(button) { font: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  padding: 8px 16px; border-radius: var(--button-radius, var(--site-radius)); color: var(--action-ink, var(--on-accent)); background: var(--action, var(--accent));
+  border: 1px solid var(--action, var(--accent)); transition: filter 120ms ease, background-color 120ms ease, border-color 120ms ease, transform 120ms ease; }
+:where(button:hover:not(:disabled)) { filter: brightness(1.08); }
 :is(a, button, summary, input[type=checkbox], input[type=radio]):focus-visible {
   outline: 2px solid var(--accent-ink); outline-offset: 2px;
 }
-main button:disabled { background: var(--panel); border-color: var(--line); color: var(--mute); cursor: default; filter: none; }
+:where(button):disabled { opacity: 0.55; cursor: default; filter: none; }
 button.ghost { background: transparent; color: var(--accent-ink); border-color: var(--line-strong); }
 button.ghost:hover { background: var(--hover); border-color: var(--accent); filter: none; }
 button.danger { background: transparent; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 60%, transparent); }
@@ -155,7 +155,7 @@ button.small { height: 28px; padding: 0 11px; line-height: 1; font-size: var(--s
 .btn.ghost { background: transparent; color: var(--accent-ink); border-color: var(--line-strong); }
 .btn.ghost:hover { background: var(--hover); border-color: var(--accent); filter: none; }
 .btn.sm, .btn.small { height: 28px; padding: 0 10px; }
-.btn svg, button.small svg { width: 14px; height: 14px; flex: none; }
+:where(.btn, button.small) svg { width: 14px; height: 14px; flex: none; }
 .row { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 form.row { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; margin: var(--s3) 0; }
 .fpill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; box-sizing: border-box; line-height: 1;
@@ -227,9 +227,9 @@ a.tile:hover { border-color: var(--accent); background: color-mix(in srgb, var(-
 .tb { display: flex; gap: var(--s2); align-items: center; margin: 0 0 var(--s3); flex-wrap: wrap; }
 .tb .spacer { flex: 1; }
 .tb input:not([type=checkbox]):not([type=radio]), .tb select { height: 34px; margin: 0; font-size: var(--site-font-small); }
-.tb button:not(.fpill) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px;
+.tb > :where(button:not(.fpill)), .tb :where(form, .joined) > :where(button:not(.fpill)) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px;
   box-sizing: border-box; white-space: nowrap; line-height: 1; font-size: var(--site-font-small); margin: 0; }
-.tb button svg, .seg svg { width: 15px; height: 15px; flex: none; }
+:where(.tb button, .seg) svg { width: 15px; height: 15px; flex: none; }
 .joined { display: flex; flex: 1 1 320px; min-width: 0; }
 .joined input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .joined button { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }

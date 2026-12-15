@@ -298,7 +298,7 @@ pub fn InfoView(
     let current = store.read().clone();
     if section == "theme" {
         return rsx! {
-            theme::ThemeView { on_flash }
+            theme::ThemeView {}
         };
     }
     let is_machine = current.layout == ViewLayout::Machine;

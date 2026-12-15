@@ -1047,7 +1047,7 @@ pub fn Header(
                                     mobile_open.set(false);
                                     on_tab.call(k.clone());
                                 },
-                                "{label}"
+                                span { class: "label", "{label}" }
                             }
                         }
                     }

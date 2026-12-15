@@ -99,7 +99,7 @@
 
 .id-app-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 12px;
   margin-bottom: var(--s5);
 }
@@ -140,11 +140,13 @@
 /* KPI strip, boxes, tables, and two-column sidebar layout */
 .id-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
   gap: var(--s3);
   margin-bottom: var(--s4);
 }
 .id-kpi {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: var(--id-radius);
   background: var(--raised);

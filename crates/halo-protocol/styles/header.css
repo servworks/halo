@@ -45,6 +45,9 @@ header > a {
 header nav {
   display: flex;
   gap: var(--site-header-gap);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 header nav:empty {
   display: none;
@@ -100,11 +103,6 @@ header .site-account summary:hover, header .site-account[open] summary { backgro
 header .site-account > div { position: absolute; z-index: 120; inset: calc(100% + 4px) 0 auto auto;
   min-width: 224px; padding: 6px; border: 1px solid var(--line); border-radius: var(--site-radius); background: var(--raised); box-shadow: var(--popup-shadow); }
 header .site-account > div hr.acct-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-header .acct-prefs { padding: 6px 8px; display: grid; gap: 8px; }
-header .acct-prefs .acct-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--site-font-tiny); color: var(--mute); }
-header .acct-prefs .seg { height: 26px; }
-header .acct-prefs .seg button { height: 24px; padding: 0 7px; font-size: var(--site-font-tiny); line-height: 1; }
-header .acct-prefs .acct-hue-btn { padding: 0 8px; height: 24px; font-size: var(--site-font-tiny); line-height: 1; }
 header .site-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--page) 60%, transparent); color: var(--mute); font-size: var(--site-font-tiny); cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease; }
 header .site-search-btn:hover { color: var(--fg); border-color: var(--accent); filter: none; }
 header .site-search-btn svg { width: 13px; height: 13px; flex: none; }

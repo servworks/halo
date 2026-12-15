@@ -190,6 +190,14 @@ fn command_palette_prefs_and_mock_transport_work() {
     assert_eq!(prefs.accent_hue, 40);
     prefs.zoom_in();
     assert_eq!(prefs.zoom_pct, 105);
+    prefs.set_zoom(75);
+    prefs.zoom_out();
+    prefs.zoom_out();
+    assert_eq!(prefs.zoom_pct, 70);
+    prefs.set_zoom(195);
+    prefs.zoom_in();
+    prefs.zoom_in();
+    assert_eq!(prefs.zoom_pct, 200);
     prefs.reset_zoom();
     assert_eq!(prefs.zoom_pct, 100);
 

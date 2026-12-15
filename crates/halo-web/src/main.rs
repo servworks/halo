@@ -40,55 +40,31 @@ fn detect_app() -> String {
 }
 
 fn load_prefs() -> UiPrefs {
-    let mut prefs = web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item("halo_prefs").ok().flatten())
-        .and_then(|raw| serde_json::from_str::<UiPrefs>(&raw).ok())
-        .unwrap_or_default();
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        if let Ok(Some(t)) = storage.get_item("site-theme") {
-            prefs.theme = match t.as_str() {
-                "light" => ThemeMode::Light,
-                "dark" => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            };
-        }
-        if let Ok(Some(s)) = storage.get_item("site-style")
-            && let Some(parsed) = StylePreset::parse(&s)
-        {
-            prefs.style = parsed;
-        }
-        if let Ok(Some(h)) = storage.get_item("accent-hue")
-            && let Ok(hue) = h.parse::<u16>()
-        {
-            prefs.set_hue(hue);
-        }
-        if let Ok(Some(hl)) = storage.get_item("site-hue-lock") {
-            prefs.hue_locked = hl == "1";
-        }
-        if let Ok(Some(z)) = storage.get_item("site-zoom")
-            && let Ok(zf) = z.parse::<f64>()
-        {
-            let pct = (zf * 100.0).round() as u16;
-            prefs.zoom_pct = pct.clamp(70, 200);
-        }
-    }
-    if let Some(root) = web_sys::window()
+    let mut prefs = UiPrefs::default();
+    let Some(root) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.document_element())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return prefs;
+    };
+    prefs.style = root
+        .get_attribute("data-style")
+        .and_then(|s| StylePreset::parse(&s))
+        .unwrap_or_default();
+    prefs.theme = match root.get_attribute("data-theme").as_deref() {
+        Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        _ => ThemeMode::System,
+    };
+    if let Some(hue) = root.get_attribute("data-hue").and_then(|h| h.parse().ok()) {
+        prefs.set_hue(hue);
+    }
+    prefs.hue_locked = root.get_attribute("data-hue-lock").as_deref() == Some("1");
+    if let Ok(zoom) = root.style().get_property_value("zoom")
+        && let Ok(scale) = zoom.parse::<f64>()
     {
-        if let Some(attr) = root.get_attribute("data-style")
-            && let Some(parsed) = StylePreset::parse(&attr)
-        {
-            prefs.style = parsed;
-        }
-        if let Some(attr) = root.get_attribute("data-theme") {
-            prefs.theme = match attr.as_str() {
-                "light" => ThemeMode::Light,
-                "dark" => ThemeMode::Dark,
-                _ => prefs.theme,
-            };
-        }
+        prefs.set_zoom((scale * 100.0).round() as u16);
     }
     prefs
 }
@@ -151,6 +127,8 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()
         {
+            let _ = root.set_attribute("data-hue", &hue_str);
+            let _ = root.set_attribute("data-hue-lock", hue_lock_str);
             match prefs.theme {
                 ThemeMode::Light => {
                     let _ = root.set_attribute("data-theme", "light");
@@ -287,6 +265,14 @@ fn App() -> Element {
         let Some(win) = web_sys::window() else {
             return;
         };
+        let sync = Closure::<dyn FnMut()>::new(move || {
+            let next = load_prefs();
+            if *prefs.peek() != next {
+                prefs.set(next);
+            }
+        });
+        let _ = win.add_event_listener_with_callback("halo-prefs", sync.as_ref().unchecked_ref());
+        sync.forget();
         let closure =
             Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
                 let key = ev.key();

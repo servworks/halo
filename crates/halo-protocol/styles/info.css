@@ -52,28 +52,86 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
 .disk-row.in-use { opacity: 0.65; background: var(--panel); }
 .disk-row.in-use input { cursor: not-allowed; }
 
-/* Global appearance settings (applies across all *.bresilla.com sites) */
-.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--s4); }
-.theme-card { display: flex; flex-direction: column; align-items: stretch; gap: var(--s3); padding: var(--s4); text-align: left;
-  border: 1px solid var(--line); border-radius: var(--site-radius-large); background: var(--panel); color: var(--fg); cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease; }
+/* Appearance settings */
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr)); gap: var(--s3); }
+.theme-card {
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+  gap: var(--s1); padding: 10px 10px 16px; text-align: left; min-width: 0;
+  border: 1px solid var(--line); border-radius: var(--site-radius-large);
+  background: var(--panel); color: var(--fg);
+}
 .theme-card:hover { border-color: var(--line-strong); background: var(--raised); filter: none; }
-.theme-card.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--raised)); }
-.theme-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); width: 100%; }
-.theme-card-head b { font-size: 15px; font-weight: 600; color: var(--fg); }
-.theme-card-desc { font-size: var(--site-font-small); color: var(--mute); line-height: 1.45; }
-.theme-swatch-row { display: flex; gap: 6px; align-items: center; padding: 10px; border: 1px solid var(--line); background: var(--page); width: 100%; box-sizing: border-box; }
-.theme-swatch-row.sw-halo { border-radius: 8px; }
-.theme-swatch-row.sw-halo i { height: 14px; border-radius: 5px; }
-.theme-swatch-row.sw-tsugumori { border-radius: 0; border-color: var(--accent); box-shadow: 2px 2px 0 color-mix(in srgb, var(--accent) 28%, transparent); }
-.theme-swatch-row.sw-tsugumori i { height: 14px; border-radius: 0; }
-.theme-swatch-row.sw-tsugumori i.sw-bar { background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--page) 30%, transparent) 0 2px, transparent 2px 6px); }
-.theme-swatch-row.sw-material { border-radius: 14px; border-color: transparent; box-shadow: 0 2px 8px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 35%)); }
-.theme-swatch-row.sw-material i { height: 14px; border-radius: 999px; }
-.theme-swatch-row i { display: block; flex: 1; background: var(--panel); border: 1px solid var(--line); }
-.theme-swatch-row i.sw-bar { flex: 1.6; background: var(--accent); border-color: var(--accent); }
+.theme-card.on { border-color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 10%, var(--raised)); }
+.theme-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: 6px; }
+.theme-card-head b { font-size: 16px; font-weight: 600; }
+.theme-card-head svg { color: var(--accent-ink); }
+.theme-card-desc { font-size: var(--site-font-small); color: var(--mute); line-height: 1.4; margin-inline: 6px; }
+.theme-sample {
+  display: grid; gap: 8px; padding: 16px; box-sizing: border-box;
+  background: light-dark(#fafafc, #111316); color: var(--fg);
+  font: 13px/1.35 var(--site-code-font);
+  --sample-primary: light-dark(oklch(from var(--accent) .46 .11 h), oklch(from var(--accent) .81 .093 h));
+  --sample-ink: light-dark(white, oklch(from var(--accent) .23 .07 h));
+}
+.sample-nav, .sample-panel { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+.sample-nav { justify-self: start; color: var(--accent-ink); background: var(--hover); }
+.sample-panel { display: grid; grid-template-columns: auto 1fr auto; background: light-dark(#e9ebef, #22252a); }
+.sample-panel svg { color: var(--sample-primary); }
+.sample-panel i {
+  grid-column: 1/-1; height: 5px;
+  background: linear-gradient(90deg, var(--sample-primary) 68%, var(--line-strong) 68%);
+}
+.sw-halo, .sw-halo > span { border: 1px solid var(--line); border-radius: 8px; }
+.sw-halo { font-family: "Goku", monospace; background: color-mix(in srgb, var(--accent) 6%, light-dark(white, #1e1f20)); }
+.sw-halo i { border-radius: 4px; }
+.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase; }
+.sw-tsugumori .sample-nav { background: var(--sample-primary); color: var(--sample-ink); font-weight: 600; }
+.sw-tsugumori .sample-panel {
+  --mark: linear-gradient(var(--sample-primary) 0 0);
+  border: 1px solid var(--line);
+  background-image: var(--mark), var(--mark), var(--mark), var(--mark);
+  background-position: top left, top left, bottom right, bottom right;
+  background-repeat: no-repeat;
+  background-size: 10px 1px, 1px 10px, 10px 1px, 1px 10px;
+}
+.sw-tsugumori i { mask-image: repeating-linear-gradient(90deg, black 0 6px, transparent 6px 8px); }
+.sw-material { font-family: "Halo Rubik", system-ui, sans-serif; font-size: 14px; border-radius: 16px; }
+.sw-material .sample-nav {
+  border-radius: 24px; color: var(--sample-primary);
+  background: color-mix(in srgb, var(--sample-primary) 14%, transparent);
+}
+.sw-material .sample-panel, .sw-material i { border-radius: 16px; }
+.theme-fields { gap: var(--s4) var(--s5); grid-template-columns: max-content minmax(0, 1fr); }
+.theme-fields > .row { min-width: 0; gap: 12px; }
+.theme-fields > label { color: var(--fg); }
 .hue-swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.hue-swatch { width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid transparent; cursor: pointer; flex: none; }
+.hue-swatch { width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid transparent; flex: none; }
 .hue-swatch.on { border-color: var(--fg); box-shadow: 0 0 0 2px var(--page) inset; }
-.hue-slider { flex: 1; min-width: 180px; accent-color: var(--accent); cursor: pointer; }
+.theme-fields .hue-slider {
+  --track: linear-gradient(to right, var(--accent-ink) var(--level), var(--line) var(--level));
+  --track-height: 8px;
+  flex: 1 1 160px; min-width: min(120px, 100%); height: 28px; padding: 0;
+  background: transparent; appearance: none; border: 0; box-shadow: none; cursor: pointer;
+}
+.hue-slider::-webkit-slider-runnable-track { height: var(--track-height); border-radius: var(--site-radius); background: var(--track); }
+.hue-slider::-moz-range-track { height: var(--track-height); border-radius: var(--site-radius); background: var(--track); }
+.hue-slider::-webkit-slider-thumb {
+  appearance: none; width: 6px; height: 26px; margin-top: calc(var(--track-height) / 2 - 13px);
+  background: var(--accent-ink); border-radius: var(--site-radius); box-shadow: 0 0 0 2px var(--raised);
+}
+.hue-slider::-moz-range-thumb { width: 6px; height: 26px; border: 0; background: var(--accent-ink); border-radius: var(--site-radius); }
+[data-style="tsugumori"] .theme-fields .hue-slider {
+  --track-height: 14px;
+  --track: linear-gradient(to right, transparent var(--level), var(--field) var(--level)),
+    repeating-linear-gradient(-45deg, var(--primary) 0 2px, var(--field) 2px 5px);
+  background: var(--ts-ruler) bottom / 100% 3px no-repeat;
+}
+[data-style="material"] .theme-fields .hue-slider {
+  --track-height: 20px;
+  --track: linear-gradient(to right, var(--primary) var(--level), var(--field) var(--level));
+}
 .theme-preview-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+@media (max-width: 720px) {
+  .theme-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .theme-fields > label:not(:first-child) { margin-top: 12px; }
+}
