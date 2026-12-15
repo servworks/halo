@@ -108,6 +108,13 @@
   & :is(.toast, .flash).fail { --tone: var(--bad); }
 }
 
+@font-face {
+  font-family: "Halo Register";
+  src: url("/assets/HaloRegisterJP.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
 /* Tsugumori: numbered navigation and frame. */
 :root[data-style="tsugumori"] {
   --site-font: var(--site-code-font);
@@ -125,6 +132,64 @@
                 var(--ts-tick) right bottom, var(--ts-tick) right bottom;
   --ts-ease: cubic-bezier(.33, 1, .68, 1);
   --ts-snap: cubic-bezier(.25, 1.4, .45, 1);
+  --ts-jp: "Halo Register", "IBM Plex Sans JP", "Noto Sans CJK JP", sans-serif;
+  &:has(meta[name=halo-app][content=info]) { --ts-site: "情報"; }
+  &:has(meta[name=halo-app][content=veco]) { --ts-site: "版管理"; }
+  &:has(meta[name=halo-app][content=gate]) { --ts-site: "認証"; }
+  &:has(meta[name=halo-app][content=cast]) { --ts-site: "構築"; }
+  &:has(meta[name=halo-app][content=warp]) { --ts-site: "通信"; }
+  &:has(meta[name=halo-app][content=bank]) { --ts-site: "保管"; }
+  &:has(meta[name=halo-app][content=silo]) { --ts-site: "格納"; }
+
+  & header > a {
+    position: relative;
+    top: -4px;
+    &::after {
+      content: var(--ts-site, "案内") / "";
+      position: absolute;
+      inset: 100% auto auto 0;
+      margin-top: -3px;
+      font: 500 10px/1 var(--ts-jp);
+      letter-spacing: 2px;
+      white-space: nowrap;
+    }
+  }
+  & :is(.site-palette-group, .account-caption, .cast-tree h3, .symbol-outline-head, .sm-head,
+         .tree-head, .ns-tree-title, section.set:has(.theme-grid, .theme-fields, .theme-preview-bar) > h3) {
+    color: var(--primary);
+    text-transform: uppercase;
+    &::after {
+      content: var(--ts-caption, "目次") / "";
+      float: right;
+      font: 500 11px/1.35 var(--ts-jp);
+      letter-spacing: 2px;
+    }
+    &:not(.ns-tree-title)::after {
+      text-indent: 23px;
+      background: repeating-linear-gradient(-55deg, var(--ts-mark) 0 2px, transparent 2px 4px) left center / 15px 7px no-repeat;
+    }
+  }
+  & .tree-head::after { margin-left: auto; flex: none; }
+  & section.set:has(.theme-grid) { --ts-caption: "設定"; }
+  & section.set:has(.theme-fields) { --ts-caption: "表示"; }
+  & section.set:has(.theme-preview-bar) { --ts-caption: "操作"; }
+  @media (max-width: 420px) {
+    & section.set:has(.theme-preview-bar) > h3::after { display: none; }
+  }
+  & .ns-tree-title::after { color: var(--mute); }
+  & :is(.account-caption, .sm-head) { --ts-caption: "設定"; }
+  & .site-palette-group { --ts-caption: "選択"; }
+  & .site-account:not(.nav-create) > div > .mute::before {
+    content: "■" / "";
+    margin-right: .65em;
+    font-size: .75em;
+    color: var(--primary);
+  }
+  & .site-account .account-choice[aria-pressed=true] {
+    color: var(--on-primary);
+    background-color: var(--primary);
+    & .account-sample { border-color: transparent; }
+  }
 
   & header {
     border-bottom-color: var(--line);
@@ -526,7 +591,9 @@
       overflow: hidden;
       animation: ts-caption 340ms var(--ts-ease);
       &::after {
-        content: "/ / / / / / / / / / / / / / / /" / "";
+        content: var(--ts-site, "案内") "  /  シラヌイ  /  ライデン" / "";
+        font: 500 12px/1.35 var(--ts-jp);
+        letter-spacing: 1.5px;
         position: absolute;
         inset: 0;
         color: var(--caption-ink);
@@ -538,6 +605,92 @@
     & :is(.bar, .meter, .rad-seeds-bar) > i { animation: meter-fill 440ms steps(15); }
     & :is(.set, .gbox, .id-box, .theme-card.on, .site-palette, .modal-card)::after { animation: ts-engage 380ms var(--ts-snap); }
     & :is(.btn, .gbtn, .id-btn, .fpill, button.primary):active:not(:disabled)::after { animation: ts-scan 240ms var(--ts-ease); }
+  }
+  /* EVA units enter covered. The accent edge clears to the right in 220 ms. */
+  :root[data-style="tsugumori"] {
+    & :is(.id-drawer, .ns-drawer, .settings-menu, .repo-home-sidebar-top, .topo-inspector, .repo-book-index, .sw-tsugumori,
+           details.reveal > .panel:not(.cli-panel)) { position: relative; }
+    & .profile-rail > .ns-tree-panel { position: relative; top: auto; }
+    @media (max-width: 960px) {
+      & .ns-tree-panel { position: relative; top: auto; }
+    }
+    @media (max-width: 900px) {
+      & .tree-sidebar { position: relative; top: auto; }
+    }
+    @media (max-width: 760px) {
+      & .cast-tree { position: relative; top: auto; }
+    }
+    @media (max-width: 720px) {
+      & details.cli-popover > .cli-panel { position: relative; inset: auto; }
+    }
+    & :is(.site-palette, .modal-card, .site-account[open] > div,
+           .site-nav-toggle[aria-expanded=true] + nav, .id-drawer, .ns-drawer,
+           .settings-menu, .repo-home-sidebar-top, .tree-sidebar, .ns-tree-panel,
+           .repo-book-index, .addfile-drawer, .theme-card.on > .sw-tsugumori,
+           .topo-inspector, .symbol-outline, .cast-tree, details.reveal[open] > .panel) {
+      --ts-unit: "カゲロウ";
+      --ts-code: "004  /  KAGEROU";
+      --ts-hold: 140ms;
+      --ts-size: 24px;
+      --ts-bracket: linear-gradient(currentColor 0 0);
+      animation: ts-arrive var(--ts-hold) var(--ts-ease);
+      &:is(.site-palette, .modal-card) { --ts-hold: 185ms; --ts-size: 32px; }
+      &:is(.site-palette) { --ts-unit: "ハガネ"; --ts-code: "006  /  HAGANE"; }
+      &:is(.site-palette:has(#site-results[aria-label=Websites]), nav#site-sections, .sw-tsugumori) {
+        --ts-unit: "ツクヨミ"; --ts-code: "001  /  TSUKUYOMI";
+      }
+      &:is(.tree-sidebar, .cast-tree, .settings-menu, .repo-book-index, .ns-tree-panel) {
+        --ts-unit: "シラヌイ"; --ts-code: "003  /  SHIRANUI";
+      }
+      &:is(.repo-home-sidebar-top, .topo-inspector, .symbol-outline) {
+        --ts-unit: "ライデン"; --ts-code: "002  /  RAIDEN";
+      }
+      &:is(.modal-card, .id-drawer) { --ts-unit: "コンゴウ"; --ts-code: "009  /  KONGOU"; }
+      &:is(.site-account > div) { --ts-unit: "アマテラス"; --ts-code: "007  /  AMATERASU"; }
+      &:is(.nav-create > div) { --ts-unit: "ハヤブサ"; --ts-code: "005  /  HAYABUSA"; --ts-size: 18px; }
+
+      &::before, &::after {
+        position: absolute;
+        inset: 0;
+        z-index: 20;
+        box-sizing: border-box;
+        pointer-events: none;
+        user-select: none;
+        overflow: hidden;
+        visibility: hidden;
+        align-content: center;
+        white-space: pre;
+        text-align: center;
+        color: var(--on-primary);
+        animation: ts-uncover 220ms cubic-bezier(.16, 1, .3, 1) var(--ts-hold) backwards;
+      }
+      &::before {
+        content: var(--ts-unit) / "";
+        padding-bottom: 16px;
+        font: 500 var(--ts-size)/1 var(--ts-jp);
+        letter-spacing: 3px;
+        background:
+          var(--ts-bracket) left 8px top 8px / 10px 2px,
+          var(--ts-bracket) left 8px top 8px / 2px 10px,
+          var(--ts-bracket) right 8px top 8px / 10px 2px,
+          var(--ts-bracket) right 8px top 8px / 2px 10px,
+          var(--ts-bracket) left 8px bottom 8px / 10px 2px,
+          var(--ts-bracket) left 8px bottom 8px / 2px 10px,
+          var(--ts-bracket) right 8px bottom 8px / 10px 2px,
+          var(--ts-bracket) right 8px bottom 8px / 2px 10px,
+          var(--primary);
+        background-repeat: no-repeat;
+      }
+      &::after {
+        content: "TS / " var(--ts-code) / "";
+        padding-top: calc(var(--ts-size) + 10px);
+        font: 600 10px/1 var(--site-code-font);
+        letter-spacing: 1.5px;
+        background: linear-gradient(var(--fg) 0 0) -4px 0 / 4px 100% no-repeat;
+        animation-name: ts-uncover, ts-edge;
+        animation-fill-mode: backwards, none;
+      }
+    }
   }
   [data-style="material"] {
     & .toast { animation: var(--popup); }
@@ -578,6 +731,18 @@
 @keyframes halo-tab { from { box-shadow: inset 0 -3px var(--accent); } }
 @keyframes select-in { from { opacity: .45; } }
 @keyframes checked { from { scale: .5; rotate: -20deg; } }
+@keyframes ts-arrive {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+@keyframes ts-uncover {
+  from { visibility: visible; clip-path: inset(0); text-indent: 0; }
+  to { visibility: visible; clip-path: inset(0 0 0 100%); text-indent: 100%; }
+}
+@keyframes ts-edge {
+  from { background-position: left; }
+  to { background-position: right; }
+}
 @keyframes ts-index { from { translate: 0 -4px; opacity: .35; } }
 @keyframes ts-tab { from { box-shadow: inset 0 -5px var(--primary); } }
 @keyframes ts-read { from { opacity: .4; translate: -5px 0; } }

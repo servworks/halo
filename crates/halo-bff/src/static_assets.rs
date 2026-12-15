@@ -73,6 +73,10 @@ impl StaticAssets {
                 "IBMPlexSans-SemiBold.woff2",
                 include_bytes!("../fonts/IBMPlexSans-SemiBold.woff2"),
             ),
+            (
+                "HaloRegisterJP.woff2",
+                include_bytes!("../fonts/HaloRegisterJP.woff2"),
+            ),
             ("OFL.txt", include_bytes!("../fonts/OFL.txt")),
         ];
         for &(name, data) in FONTS {

@@ -3,7 +3,8 @@
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{
-    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, UiPrefs,
+    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, StylePreset, ThemeMode,
+    UiPrefs,
     format::{bar_state, format_relative_time},
 };
 use halo_protocol::{
@@ -26,7 +27,7 @@ pub struct ShortcutHint {
 #[derive(Clone, Copy)]
 pub struct PluginShortcutsCtx(pub Signal<Vec<ShortcutHint>>);
 
-/// Context exposing global UI preferences (style, theme, accent hue, zoom) to `info`.
+/// Shared appearance preferences for the header and Info settings.
 #[derive(Clone, Copy)]
 pub struct UiPrefsCtx {
     pub prefs: Signal<UiPrefs>,
@@ -1141,6 +1142,49 @@ pub fn ConfirmButton(
 }
 
 #[component]
+fn AccountAppearance() -> Element {
+    let Some(ctx) = try_consume_context::<UiPrefsCtx>() else {
+        return rsx! {};
+    };
+    let current = ctx.prefs.read();
+    rsx! {
+        hr { class: "acct-sep" }
+        div { class: "account-appearance",
+            div { class: "account-caption", "Theme" }
+            div { class: "account-styles", role: "group", aria_label: "Theme",
+                for style in [StylePreset::Halo, StylePreset::Tsugumori, StylePreset::Material] {
+                    button {
+                        r#type: "button", class: "account-choice",
+                        aria_pressed: current.style == style,
+                        onclick: move |_| {
+                            let mut prefs = ctx.prefs.peek().clone();
+                            prefs.style = style;
+                            ctx.on_change.call(prefs);
+                        },
+                        span { class: "account-sample {style.as_str()}", aria_hidden: "true" }
+                        "{style.label()}"
+                    }
+                }
+            }
+            div { class: "account-modes", role: "group", aria_label: "Color mode",
+                for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+                    button {
+                        r#type: "button", class: "account-choice",
+                        aria_pressed: current.theme == mode,
+                        onclick: move |_| {
+                            let mut prefs = ctx.prefs.peek().clone();
+                            prefs.theme = mode;
+                            ctx.on_change.call(prefs);
+                        },
+                        "{mode.as_str()}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn Header(
     title: String,
     #[allow(unused_variables)] icon: String,
@@ -1291,6 +1335,7 @@ pub fn Header(
                                     }
                                 }
                             }
+                            AccountAppearance {}
                             hr { class: "acct-sep" }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }
