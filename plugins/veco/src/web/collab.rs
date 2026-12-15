@@ -104,16 +104,11 @@ fn IssuesSection(
 
     rsx! {
         div { class: "toolbar",
-            div { class: "joined",
-                input {
-                    placeholder: "Search...",
+            halo_plugin::kit::FilterField {
+                    placeholder: "Search…",
                     value: "{query}",
-                    oninput: move |e| query.set(e.value()),
+                    on_filter: move |value| query.set(value),
                 }
-                button { r#type: "button", class: "ghost", aria_label: "Search",
-                    Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
             if signed_in {
                 button {
                     r#type: "button",

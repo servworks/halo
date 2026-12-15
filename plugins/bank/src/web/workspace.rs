@@ -711,11 +711,9 @@ fn CachePathsTab(
             }
         }
         if let Some((qp_sp, qp_cache)) = quick_pin_target() {
-            div {
-                class: "modal-backdrop",
-                role: "dialog",
-                aria_modal: "true",
-                onclick: move |_| quick_pin_target.set(None),
+            halo_plugin::kit::ModalLayer {
+                label: "Quick pin",
+                on_close: move |_| quick_pin_target.set(None),
                 div {
                     class: "modal-card",
                     onclick: move |e| e.stop_propagation(),

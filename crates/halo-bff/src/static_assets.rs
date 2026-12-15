@@ -375,7 +375,23 @@ const INIT_JS: &str = r#"(function(){
     writeCookie(ZCOOKIE,value,31536000);
     refreshPrefs();
   }
+  document.addEventListener("pointerdown",function(e){
+    if(root.dataset.style!=="material"||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    var button=e.target.closest("button,.btn,.gbtn,.id-btn,.fpill");
+    if(!button)return;
+    var box=button.getBoundingClientRect();
+    button.style.setProperty("--ink-x",100*(e.clientX-box.left)/box.width+"%");
+    button.style.setProperty("--ink-y",100*(e.clientY-box.top)/box.height+"%");
+  },{passive:true});
+  function dismissNav(target){
+    var toggle=document.querySelector('.site-nav-toggle[aria-expanded="true"]');
+    if(toggle&&(!target||!target.closest(".site-nav-toggle,#site-sections"))){
+      toggle.click();
+      if(!target)toggle.focus();
+    }
+  }
   document.addEventListener("click",function(e){
+    dismissNav(e.target);
     var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
     for(var i=0;i<pops.length;i++){
       if(!pops[i].contains(e.target))pops[i].removeAttribute("open");
@@ -411,17 +427,20 @@ const INIT_JS: &str = r#"(function(){
       var el=id&&document.getElementById(id);
       if(el){
         e.preventDefault();
-        el.scrollIntoView({behavior:"smooth",block:"start"});
+        el.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"start"});
         if(history.replaceState)try{history.replaceState(null,"",rawHash);}catch(_){}
       }
     }
   });
   document.addEventListener("keydown",function(e){
     if(e.key==="Escape"){
+      if(document.querySelector("dialog[open]"))return;
+      dismissNav(null);
       var pops=document.querySelectorAll("details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]");
       for(var i=0;i<pops.length;i++)pops[i].removeAttribute("open");
       return;
     }
+    if(document.querySelector("dialog[open]"))return;
     if(e.ctrlKey||e.metaKey){
       var zoom=validZoom(root.style.zoom)||1;
       if(e.key==="="||e.key==="+"){e.preventDefault();setZoom(zoom+0.1);}

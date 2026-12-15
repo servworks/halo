@@ -177,11 +177,35 @@ pub struct ToastItem {
     pub flash: Flash,
 }
 
-pub fn copy_to_clipboard(text: &str) {
-    if let Some(win) = web_sys::window() {
-        let nav = win.navigator();
-        let _ = nav.clipboard().write_text(text);
+fn write_clipboard(text: &str) -> impl Future<Output = bool> + use<> {
+    let write = web_sys::window()
+        .map(|w| w.navigator().clipboard())
+        .filter(|clip| !clip.is_undefined())
+        .map(|clip| clip.write_text(text));
+    async move {
+        match write {
+            Some(promise) => promise.await.is_ok(),
+            None => false,
+        }
     }
+}
+
+pub fn copy_to_clipboard(text: &str) {
+    let write = write_clipboard(text);
+    spawn(async move {
+        write.await;
+    });
+}
+
+pub fn copy_with_feedback(text: &str, on_flash: EventHandler<Flash>, message: &'static str) {
+    let write = write_clipboard(text);
+    spawn(async move {
+        on_flash.call(if write.await {
+            Flash::success(message)
+        } else {
+            Flash::error("Copy failed. Check clipboard access in your browser.")
+        });
+    });
 }
 
 /// Scrolls the viewport to an element ID, or to the top if omitted or absent.
@@ -373,7 +397,7 @@ pub fn PageBand(
                                 button {
                                     r#type: "button",
                                     class: "{cls}",
-                                    aria_current: if t.active { "page" } else { "" },
+                                    aria_current: if t.active { "page" },
                                     onclick: move |_| {
                                         if let Some(handler) = on_tab {
                                             handler.call(tid.clone());
@@ -415,30 +439,28 @@ pub fn page_now_secs() -> i64 {
 
 #[component]
 pub fn CopyButton(text: String, #[props(default = "Copy".to_owned())] title: String) -> Element {
-    let mut copied = use_signal(|| false);
-    let cls = if copied() { "iconbtn done" } else { "iconbtn" };
+    let mut result = use_signal(|| None::<bool>);
+    let (cls, icon, label) = match result() {
+        Some(true) => ("iconbtn done", "check", "Copied"),
+        Some(false) => ("iconbtn failed", "x", "Copy failed"),
+        None => ("iconbtn", "copy", title.as_str()),
+    };
     rsx! {
         button {
             r#type: "button",
             class: "{cls}",
-            title: "{title}",
-            aria_label: "{title}",
+            title: "{label}",
+            aria_label: "{label}",
+            aria_live: "polite",
             onclick: move |_| {
-                if let Some(win) = web_sys::window() {
-                    let clip = win.navigator().clipboard();
-                    let _ = clip.write_text(&text);
-                    copied.set(true);
-                    use wasm_bindgen::JsCast;
-                    let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-                        copied.set(false);
-                    });
-                    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-                        cb.as_ref().unchecked_ref(),
-                        1200,
-                    );
-                }
+                let write = write_clipboard(&text);
+                spawn(async move {
+                    result.set(Some(write.await));
+                    sleep_ms(1400).await;
+                    result.set(None);
+                });
             },
-            Icon { name: if copied() { "check".to_owned() } else { "copy".to_owned() }, size: 15 }
+            Icon { name: icon.to_owned(), size: 15 }
         }
     }
 }
@@ -715,6 +737,22 @@ pub fn RelativeTime(ts: Option<i64>, #[props(default)] title: String) -> Element
 }
 
 #[component]
+pub fn FilterField(placeholder: String, value: String, on_filter: EventHandler<String>) -> Element {
+    rsx! {
+        label { class: "filter-field",
+            Icon { name: "search".to_owned(), size: 15 }
+            input {
+                r#type: "search",
+                placeholder: "{placeholder}",
+                aria_label: "{placeholder}",
+                value: "{value}",
+                oninput: move |e| on_filter.call(e.value()),
+            }
+        }
+    }
+}
+
+#[component]
 pub fn EmptyState(icon: String, title: String, #[props(default)] hint: String) -> Element {
     rsx! {
         div { class: "empty-state",
@@ -770,18 +808,55 @@ pub fn LiveStatusPill(
                 button {
                     r#type: "button",
                     title: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
+                    aria_label: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
                     onclick: move |_| toggle.call(()),
-                    if active { "pause" } else { "resume" }
+                    if active { "Pause" } else { "Resume" }
                 }
             }
             if let Some(refresh) = on_refresh {
                 button {
                     r#type: "button",
                     title: "Refresh now",
+                    aria_label: "Refresh now",
                     onclick: move |_| refresh.call(()),
-                    Icon { name: "refresh".to_owned(), size: 12 }
+                    Icon { name: "refresh".to_owned(), size: 14 }
                 }
             }
+        }
+    }
+}
+
+#[component]
+pub fn ModalLayer(
+    label: String,
+    #[props(default = "modal-backdrop".to_owned())] class: String,
+    on_close: EventHandler<()>,
+    children: Element,
+) -> Element {
+    use wasm_bindgen::JsCast;
+    let layer =
+        use_hook(|| std::rc::Rc::new(std::cell::OnceCell::<web_sys::HtmlDialogElement>::new()));
+    let mounted = layer.clone();
+    use_drop(move || {
+        if let Some(dialog) = layer.get() {
+            dialog.close();
+        }
+    });
+    rsx! {
+        dialog {
+            class: "{class}",
+            aria_label: "{label}",
+            aria_modal: "true",
+            onmounted: move |event| {
+                if let Some(dialog) = event.data.downcast::<web_sys::Element>()
+                    .and_then(|el| el.dyn_ref::<web_sys::HtmlDialogElement>()) {
+                    let _ = mounted.set(dialog.clone());
+                    let _ = dialog.show_modal();
+                }
+            },
+            oncancel: move |_| on_close.call(()),
+            onclick: move |_| on_close.call(()),
+            {children}
         }
     }
 }
@@ -804,11 +879,9 @@ pub fn ConfirmDialog(
         .as_ref()
         .is_none_or(|p| typed().trim() == p.trim());
     rsx! {
-        div {
-            class: "modal-backdrop",
-            role: "dialog",
-            aria_modal: "true",
-            onclick: move |_| {
+        ModalLayer {
+            label: title.clone(),
+            on_close: move |_| {
                 typed.set(String::new());
                 on_cancel.call(());
             },
@@ -823,6 +896,8 @@ pub fn ConfirmDialog(
                         input {
                             value: "{typed}",
                             placeholder: "{phrase}",
+                            aria_label: "Type {phrase}",
+                            autofocus: true,
                             oninput: move |e| typed.set(e.value()),
                         }
                     }
@@ -872,12 +947,9 @@ pub fn ShortcutsModal(
         ("Esc", "Close active modal, palette, or popover"),
     ];
     rsx! {
-        div {
-            class: "modal-backdrop",
-            role: "dialog",
-            aria_modal: "true",
-            aria_label: "Keyboard shortcuts",
-            onclick: move |_| on_close.call(()),
+        ModalLayer {
+            label: "Keyboard shortcuts",
+            on_close: move |_| on_close.call(()),
             div {
                 class: "modal-card",
                 onclick: move |e| e.stop_propagation(),
@@ -955,25 +1027,38 @@ pub fn ConfirmButton(
     let mut armed = use_signal(|| false);
     if armed() {
         rsx! {
-            span { class: "row",
+            span { class: "row confirm-actions", role: "group", aria_label: "Confirm {label}",
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        armed.set(false);
+                    }
+                },
                 button {
+                    r#type: "button",
                     class: "danger small",
                     onclick: move |_| {
                         armed.set(false);
                         on_confirm.call(());
                     },
-                    "confirm {label}"
+                    "Confirm {label}"
                 }
                 button {
+                    r#type: "button",
                     class: "ghost small",
+                    onmounted: move |event| async move {
+                        let _ = event.set_focus(true).await;
+                    },
                     onclick: move |_| armed.set(false),
-                    "cancel"
+                    "Cancel"
                 }
             }
         }
     } else {
         rsx! {
             button {
+                r#type: "button",
                 class: "{class}",
                 onclick: move |_| armed.set(true),
                 "{label}"
@@ -991,6 +1076,7 @@ pub fn Header(
     #[props(default)] create_tabs: Vec<(String, String, String)>,
     #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
+    active_section: String,
     on_tab: EventHandler<String>,
     on_open_services: EventHandler<()>,
     on_open_palette: EventHandler<()>,
@@ -1033,16 +1119,25 @@ pub fn Header(
                 },
                 "{title}"
             }
+            button {
+                r#type: "button",
+                class: "site-nav-toggle",
+                aria_label: "Main navigation",
+                aria_controls: "site-sections",
+                aria_expanded: if mobile_open() { "true" } else { "false" },
+                onclick: move |_| mobile_open.set(!mobile_open()),
+                "☰"
+            }
             nav { id: "site-sections", aria_label: "Main navigation",
                 for (key, label) in nav_tabs {
                     {
                         let k = key.clone();
-                        let cls = if active_tab == key { "on" } else { "" };
+                        let cls = if active_section == key { "on" } else { "" };
                         rsx! {
                             button {
                                 r#type: "button",
                                 class: "{cls}",
-                                aria_current: if active_tab == key { "location" } else { "" },
+                                aria_current: if active_section == key { "location" },
                                 onclick: move |_| {
                                     mobile_open.set(false);
                                     on_tab.call(k.clone());
@@ -1062,7 +1157,7 @@ pub fn Header(
                     onclick: move |_| on_open_palette.call(()),
                     Icon { name: "search".to_owned(), size: 13 }
                     span { "Search" }
-                    kbd { "⌘K" }
+                    kbd { "Ctrl K" }
                 }
                 if !user_label.is_empty() {
                     if !create_tabs.is_empty() {
@@ -1078,6 +1173,7 @@ pub fn Header(
                                             button {
                                                 r#type: "button",
                                                 class: "item",
+                                                aria_current: if active_tab == k { "page" },
                                                 onclick: move |_| on_tab.call(k.clone()),
                                                 Icon { name: cicon.clone(), size: 14 }
                                                 span { "{clabel}" }
@@ -1103,8 +1199,17 @@ pub fn Header(
                                             button {
                                                 r#type: "button",
                                                 class: "item",
+                                                aria_current: if active_tab == k { "page" },
                                                 onclick: move |_| on_tab.call(k.clone()),
-                                                "{alabel}"
+                                                Icon { name: match akey.as_str() {
+                                                    "ssh" | "sshkeys" | "tokens" | "keys" => "key",
+                                                    "stars" => "star",
+                                                    "search" => "search",
+                                                    "admin" | "ops" | "inspector" => "shield",
+                                                    "mirrors" | "radicle" => "repo",
+                                                    _ => "settings",
+                                                }.to_owned(), size: 14 }
+                                                span { "{alabel}" }
                                             }
                                         }
                                     }
@@ -1118,15 +1223,6 @@ pub fn Header(
                     a { class: "item", href: "{login_url}", "Sign in" }
                 }
             }
-            button {
-                r#type: "button",
-                class: "site-nav-toggle",
-                aria_label: "Main navigation",
-                aria_controls: "site-sections",
-                aria_expanded: if mobile_open() { "true" } else { "false" },
-                onclick: move |_| mobile_open.set(!mobile_open()),
-                "☰"
-            }
         }
     }
 }
@@ -1139,11 +1235,31 @@ pub fn CommandPalette(
     #[props(default)] on_action: Option<EventHandler<String>>,
 ) -> Element {
     let state = palette();
+    use_effect(use_reactive(
+        (&state.open, &state.selected, &state.query),
+        |(open, _, _)| {
+            if open
+                && let Some(item) =
+                    web_sys::window()
+                        .and_then(|win| win.document())
+                        .and_then(|doc| {
+                            doc.query_selector(".site-palette-item.active")
+                                .ok()
+                                .flatten()
+                        })
+            {
+                let options = web_sys::ScrollIntoViewOptions::new();
+                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                item.scroll_into_view_with_scroll_into_view_options(&options);
+            }
+        },
+    ));
     if !state.open {
         return rsx! {};
     }
     let filtered: Vec<_> = state.filtered().into_iter().cloned().collect();
     let selected = state.selected;
+    let has_selection = selected < filtered.len();
     let services_only = state.mode == PaletteMode::Services;
     let group_label = |k: PaletteKind| -> &'static str {
         match k {
@@ -1156,13 +1272,10 @@ pub fn CommandPalette(
     let mut last_group: Option<PaletteKind> = None;
 
     rsx! {
-        div {
+        ModalLayer {
             class: "site-palette-backdrop",
-            "open": "true",
-            role: "dialog",
-            aria_modal: "true",
-            aria_label: if services_only { "Switch website" } else { "Command palette" },
-            onclick: move |_| on_close.call(()),
+            label: if services_only { "Switch website" } else { "Command palette" },
+            on_close: on_close,
             div {
                 class: "site-palette",
                 onclick: move |e| e.stop_propagation(),
@@ -1170,8 +1283,13 @@ pub fn CommandPalette(
                     Icon { name: if services_only { "globe".to_owned() } else { "search".to_owned() }, size: 16 }
                     input {
                         class: "site-palette-input",
+                        role: "combobox",
+                        aria_label: if services_only { "Find a website" } else { "Find a command" },
+                        aria_expanded: "true",
+                        aria_controls: "site-results",
+                        aria_activedescendant: if has_selection { "site-result-{selected}" },
                         r#type: "search",
-                        placeholder: if services_only { "Switch website…" } else { "Jump to tab, item, service, or action…" },
+                        placeholder: if services_only { "Switch website…" } else { "Search commands and sites…" },
                         autofocus: true,
                         value: "{state.query}",
                         oninput: move |e| {
@@ -1211,9 +1329,9 @@ pub fn CommandPalette(
                             }
                         }
                     }
-                    span { class: "site-palette-kbd", "Esc" }
+                    button { r#type: "button", class: "site-palette-kbd", aria_label: "Close", onclick: move |_| on_close.call(()), "Esc" }
                 }
-                div { class: "site-palette-list", role: "listbox", aria_label: if services_only { "Websites" } else { "Commands" },
+                div { class: "site-palette-list", id: "site-results", role: "listbox", aria_label: if services_only { "Websites" } else { "Commands" },
                     if filtered.is_empty() {
                         div { class: "site-palette-empty",
                             if services_only {
@@ -1241,6 +1359,10 @@ pub fn CommandPalette(
                                                 button {
                                                     r#type: "button",
                                                     class: "{cls}",
+                                                    id: "site-result-{idx}",
+                                                    role: "option",
+                                                    tabindex: "-1",
+                                                    aria_selected: idx == selected,
                                                     onclick: move |_| {
                                                         on_navigate_tab.call(t.clone());
                                                         on_close.call(());
@@ -1258,6 +1380,10 @@ pub fn CommandPalette(
                                                 button {
                                                     r#type: "button",
                                                     class: "{cls}",
+                                                    id: "site-result-{idx}",
+                                                    role: "option",
+                                                    tabindex: "-1",
+                                                    aria_selected: idx == selected,
                                                     onclick: move |_| {
                                                         if let Some(handler) = on_action {
                                                             handler.call(a.clone());
@@ -1281,8 +1407,12 @@ pub fn CommandPalette(
                                             rsx! {
                                                 a {
                                                     class: "{cls}",
+                                                    id: "site-result-{idx}",
+                                                    role: "option",
+                                                    tabindex: "-1",
+                                                    aria_selected: idx == selected,
                                                     href: "{target}",
-                                                    aria_current: if item.is_current { "page" } else { "" },
+                                                    aria_current: if item.is_current { "page" },
                                                     Icon { name: item.icon.clone(), size: 16 }
                                                     span { class: "site-palette-name", "{item.label}" }
                                                     span { class: "site-palette-desc", "{item.description}" }

@@ -452,7 +452,7 @@ fn PqTokensPanel(
             div { class: "id-drawer",
                 div { class: "id-drawer-head",
                     span { "Mint Post-Quantum JWS Token" }
-                    button { r#type: "button", class: "iconbtn", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
+                    button { r#type: "button", class: "iconbtn", aria_label: "Close form", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
                 }
                 div { class: "id-form",
                     div { class: "id-form-grid",
@@ -1281,7 +1281,7 @@ fn PoliciesPanel(
             div { class: "id-drawer",
                 div { class: "id-drawer-head",
                     span { "Group Authorization Policy" }
-                    button { r#type: "button", class: "iconbtn", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
+                    button { r#type: "button", class: "iconbtn", aria_label: "Close form", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
                 }
                 div { class: "id-form",
                     div { class: "id-form-grid",

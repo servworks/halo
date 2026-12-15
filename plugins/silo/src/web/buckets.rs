@@ -125,14 +125,11 @@ pub fn BucketsOverviewView(
         }
 
         div { class: "tb",
-            div { class: "joined",
-                input {
+            halo_plugin::kit::FilterField {
                     placeholder: "Filter buckets…",
                     value: "{current.bucket_filter}",
-                    oninput: move |e| store.write().bucket_filter = e.value(),
+                    on_filter: move |value| store.write().bucket_filter = value,
                 }
-                button { r#type: "button", class: "ghost", "Filter" }
-            }
             div { class: "seg",
                 for (col, label) in [("name", "Name"), ("size", "Size"), ("objects", "Objects")] {
                     {
@@ -141,6 +138,7 @@ pub fn BucketsOverviewView(
                         rsx! {
                             button {
                                 r#type: "button",
+                                aria_pressed: active,
                                 class: if active { "on" } else { "" },
                                 onclick: move |_| store.write().toggle_bucket_sort(col),
                                 "{label}{ind}"
@@ -149,9 +147,7 @@ pub fn BucketsOverviewView(
                     }
                 }
             }
-        }
-
-        if is_admin {
+            if is_admin {
             details { class: "reveal", open: auto_open_create,
                 summary {
                     Icon { name: "plus".to_owned(), size: 16 }
@@ -250,6 +246,7 @@ pub fn BucketsOverviewView(
             }
         }
 
+        }
         match &current.overview {
             LoadState::Error(e) => rsx! { div { class: "flash fail", "{e}" } },
             LoadState::Idle | LoadState::Loading => rsx! { SkeletonTiles { count: 4 } },

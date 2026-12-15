@@ -23,6 +23,7 @@ use halo_protocol::{Flash, StatusTone};
 
 #[component]
 pub fn MeshesOverview(
+    open_create: bool,
     transport: BrowserTransport,
     mut store: Signal<WarpStore>,
     snap: WarpSnapshot,
@@ -122,6 +123,7 @@ pub fn MeshesOverview(
             title: "Meshes".to_owned(),
             icon: "globe".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{central_count} central · {p2p_count} P2P · {ctrl_url}" }
             }),
         }
@@ -189,18 +191,13 @@ pub fn MeshesOverview(
         KpiStrip { snap: snap.clone() }
 
         div { class: "toolbar",
-            div { class: "joined",
-                input {
+            halo_plugin::kit::FilterField {
                     placeholder: "Filter meshes by name or CIDR…",
                     value: "{query}",
-                    oninput: move |e| query.set(e.value()),
+                    on_filter: move |value| query.set(value),
                 }
-                button { r#type: "button", class: "ghost", aria_label: "Filter",
-                    Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
 
-            details { class: "reveal",
+            details { class: "reveal", open: open_create,
                 summary {
                     Icon { name: "plus".to_owned(), size: 15 }
                     "New managed mesh"
@@ -456,7 +453,11 @@ pub fn MeshesOverview(
         }
 
         if managed_shown.is_empty() && p2p_shown.is_empty() {
-            div { class: "card empty", "No meshes match this filter." }
+            halo_plugin::kit::EmptyState {
+                icon: "globe",
+                title: if total_meshes == 0 { "No meshes yet" } else { "No matching meshes" },
+                hint: if total_meshes == 0 { "Create a managed mesh or join a P2P mesh." } else { "Try another name, CIDR or mesh type." },
+            }
         } else {
             div { class: "mesh-grid",
                 for net in managed_shown {
@@ -845,6 +846,7 @@ pub fn ManagedMeshWorkspace(
             icon: "globe".to_owned(),
             crumbs: vec![("root".to_owned(), "Meshes".to_owned())],
             summary: Some(rsx! {
+                super::RefreshControls {}
                 Badge { label: "central", tone: StatusTone::None }
                 Badge {
                     label: def_action.clone(),
@@ -1932,6 +1934,7 @@ pub fn P2pMeshWorkspace(
             icon: "globe".to_owned(),
             crumbs: vec![("root".to_owned(), "Meshes".to_owned())],
             summary: Some(rsx! {
+                super::RefreshControls {}
                 Badge { label: format!("p2p · {}", mesh.role), tone: StatusTone::Ok }
                 Badge { label: if mesh.data_plane_up { "up" } else { "down" }, tone: if mesh.data_plane_up { StatusTone::Ok } else { StatusTone::None } }
                 span { "{mesh.cidr} · local {local_ip} · {join_lbl}" }

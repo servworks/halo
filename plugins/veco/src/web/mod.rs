@@ -37,6 +37,13 @@ impl HaloWebPlugin for VecoWebPlugin {
             .collect()
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab.split(':').next().unwrap_or(tab) {
+            "new-repo" | "new-org" => "profile",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         let signed_in = session
             .and_then(|s| s.identity.user.as_deref())

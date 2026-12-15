@@ -26,13 +26,14 @@ pub fn ExposeView(
     on_navigate: EventHandler<WarpRoute>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut tab = use_signal(move || {
-        if initial_tab.is_empty() {
-            "tunnels".to_owned()
-        } else {
-            initial_tab.clone()
-        }
-    });
+    let open_create = initial_tab == "create";
+    let mut tab = use_signal(|| "tunnels".to_owned());
+    use_effect(use_reactive((&initial_tab,), move |(target,)| {
+        tab.set(match target.as_str() {
+            "" | "create" => "tunnels".to_owned(),
+            _ => target,
+        });
+    }));
 
     let enrolled_devs: Vec<_> = snap
         .devices
@@ -170,6 +171,7 @@ pub fn ExposeView(
             title: "Expose".to_owned(),
             icon: "public".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{snap.stats.tunnels_active} public tunnels · {snap.tunnel_rules.len()} proxy rules · {snap.serves.len()} serves · {active_ssh} SSH · {snap.transfers.len()} transfers" }
             }),
             tabs,
@@ -185,7 +187,7 @@ pub fn ExposeView(
 
         if cur_tab == "tunnels" {
             div { class: "toolbar",
-                details { class: "reveal",
+                details { class: "reveal", open: open_create,
                     summary {
                         Icon { name: "plus".to_owned(), size: 15 }
                         "Open public tunnel"

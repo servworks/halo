@@ -128,6 +128,7 @@ pub fn TopologyView(snap: WarpSnapshot, on_navigate: EventHandler<WarpRoute>) ->
             title: "Topology".to_owned(),
             icon: "globe".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{snap.networks.len()} managed · {snap.devices.len()} devices · {snap.direct_meshes.len()} direct P2P · {snap.edges.len()} edges" }
             }),
         }

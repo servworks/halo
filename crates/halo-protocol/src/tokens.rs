@@ -30,11 +30,11 @@ pub const TOKENS: &[(&str, &str)] = &[
     ("accent-hue", "210"),
     ("accent-saturation", "65%"),
     ("accent-lightness", "50%"),
-    ("light-bg", "#ffffff"),
+    ("light-bg", "#eff1f4"),
     ("light-fg", "#1a1a1a"),
     ("light-mute", "#56616f"),
     ("light-tint", "5%"),
-    ("dark-bg", "#1e1f20"),
+    ("dark-bg", "#101114"),
     ("dark-fg", "#f2f2f2"),
     ("dark-mute", "#9ca3af"),
     ("dark-tint", "8%"),
@@ -527,7 +527,7 @@ pub fn generate_tokens_css() -> String {
 }
 :root, [data-theme="light"], [data-theme="dark"], [data-bs-theme="light"], [data-bs-theme="dark"], .theme_light, .theme_dark, .light, .dark {
   --page: color-mix(in srgb, var(--accent) var(--tint), var(--bg));
-  --raised: color-mix(in srgb, var(--accent) var(--tint), light-dark(#fff, #161718));
+  --raised: color-mix(in srgb, var(--accent) var(--tint), light-dark(#fff, #1d1e21));
   --field: color-mix(in srgb, var(--accent) var(--tint), light-dark(#fff, #191a1c));
   --menu-surface: color-mix(in srgb, var(--accent) var(--tint), light-dark(#f8f9fb, #191a1c));
   --menu-selected: color-mix(in srgb, var(--accent) 14%, var(--menu-surface));

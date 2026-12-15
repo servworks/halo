@@ -14,7 +14,7 @@ use crate::web::{
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, copy_to_clipboard},
+    kit::{Badge, ConfirmButton, Icon, copy_with_feedback},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -395,8 +395,7 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                             class: "clone-copy-btn",
                             title: "Copy",
                             onclick: move |_| {
-                                copy_to_clipboard(&copy_val);
-                                on_flash.call(Flash::success("Copied clone URL"));
+                                copy_with_feedback(&copy_val, on_flash, "Copied clone URL");
                             },
                             Icon { name: "copy".to_owned(), size: 14 }
                         }
@@ -418,8 +417,7 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                                                 r#type: "button",
                                                 class: "clone-copy-btn",
                                                 onclick: move |_| {
-                                                    copy_to_clipboard(&sc1);
-                                                    on_flash.call(Flash::success("Copied seed command"));
+                                                    copy_with_feedback(&sc1, on_flash, "Copied seed command");
                                                 },
                                                 Icon { name: "copy".to_owned(), size: 14 }
                                             }
@@ -433,8 +431,7 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                                                 r#type: "button",
                                                 class: "clone-copy-btn",
                                                 onclick: move |_| {
-                                                    copy_to_clipboard(&sc2);
-                                                    on_flash.call(Flash::success("Copied sync command"));
+                                                    copy_with_feedback(&sc2, on_flash, "Copied sync command");
                                                 },
                                                 Icon { name: "copy".to_owned(), size: 14 }
                                             }
@@ -610,8 +607,7 @@ fn RepoRightSidebar(
                                         r#type: "button",
                                         class: "sidebar-copy",
                                         onclick: move |_| {
-                                            copy_to_clipboard(&rid_copy);
-                                            on_flash.call(Flash::success("RID copied"));
+                                            copy_with_feedback(&rid_copy, on_flash, "RID copied");
                                         },
                                         span { "{short_rid(rid)}" }
                                         Icon { name: "copy".to_owned(), size: 12 }
@@ -640,8 +636,7 @@ fn RepoRightSidebar(
                                         r#type: "button",
                                         class: "sidebar-copy",
                                         onclick: move |_| {
-                                            copy_to_clipboard(&clone_copy);
-                                            on_flash.call(Flash::success("Clone command copied"));
+                                            copy_with_feedback(&clone_copy, on_flash, "Clone command copied");
                                         },
                                         span { "rad clone" }
                                         Icon { name: "copy".to_owned(), size: 12 }
@@ -792,8 +787,7 @@ fn RepoRightSidebar(
                                             class: "blob-icon-btn",
                                             title: "Copy Markdown badge",
                                             onclick: move |_| {
-                                                copy_to_clipboard(&md_copy);
-                                                on_flash.call(Flash::success("Badge Markdown copied"));
+                                                copy_with_feedback(&md_copy, on_flash, "Badge Markdown copied");
                                             },
                                             span { style: "font-size:10px", "MD" }
                                         }
@@ -802,8 +796,7 @@ fn RepoRightSidebar(
                                             class: "blob-icon-btn",
                                             title: "Copy SVG URL",
                                             onclick: move |_| {
-                                                copy_to_clipboard(&url_copy);
-                                                on_flash.call(Flash::success("Badge URL copied"));
+                                                copy_with_feedback(&url_copy, on_flash, "Badge URL copied");
                                             },
                                             Icon { name: "copy".to_owned(), size: 12 }
                                         }
@@ -1300,8 +1293,7 @@ fn TreeView(
                                     class: "blob-icon-btn",
                                     title: "Copy path",
                                     onclick: move |_| {
-                                        copy_to_clipboard(&cp);
-                                        on_flash.call(Flash::success("Path copied"));
+                                        copy_with_feedback(&cp, on_flash, "Path copied");
                                     },
                                     Icon { name: "copy".to_owned(), size: 13 }
                                 }
@@ -1858,8 +1850,7 @@ fn BlobView(
                             class: "blob-icon-btn",
                             title: "Copy path",
                             onclick: move |_| {
-                                copy_to_clipboard(&copy_path);
-                                on_flash.call(Flash::success("Path copied"));
+                                copy_with_feedback(&copy_path, on_flash, "Path copied");
                             },
                             Icon { name: "copy".to_owned(), size: 13 }
                         }
@@ -2089,8 +2080,7 @@ fn BlobView(
                                                     })
                                                     .unwrap_or_default();
                                                 let perm = format!("{rname}/-/blob/{rref}/{path}{anchor}");
-                                                copy_to_clipboard(&perm);
-                                                on_flash.call(Flash::success("Permalink copied"));
+                                                copy_with_feedback(&perm, on_flash, "Permalink copied");
                                                 spawn(async move {
                                                     let mut st = store.read().clone();
                                                     st.active_ref = Some(rref.clone());
@@ -2169,8 +2159,7 @@ fn BlobView(
                                 class: "blob-icon-btn",
                                 title: "Copy file contents",
                                 onclick: move |_| {
-                                    copy_to_clipboard(&copy_raw);
-                                    on_flash.call(Flash::success("Copied file contents"));
+                                    copy_with_feedback(&copy_raw, on_flash, "Copied file contents");
                                 },
                                 Icon { name: "copy".to_owned(), size: 14 }
                             }
@@ -2765,8 +2754,7 @@ fn CommitsListView(
                                                             class: "blob-icon-btn",
                                                             title: "Copy SHA",
                                                             onclick: move |_| {
-                                                                copy_to_clipboard(&sha_copy);
-                                                                on_flash.call(Flash::success("SHA copied"));
+                                                                copy_with_feedback(&sha_copy, on_flash, "SHA copied");
                                                             },
                                                             Icon { name: "copy".to_owned(), size: 13 }
                                                         }
@@ -3041,8 +3029,7 @@ fn CommitDetailView(
                         class: "blob-icon-btn",
                         title: "Copy full SHA",
                         onclick: move |_| {
-                            copy_to_clipboard(&sha_copy);
-                            on_flash.call(Flash::success("SHA copied"));
+                            copy_with_feedback(&sha_copy, on_flash, "SHA copied");
                         },
                         Icon { name: "copy".to_owned(), size: 13 }
                     }
@@ -3207,8 +3194,7 @@ fn CommitDetailView(
                                                 r#type: "button",
                                                 class: "blob-icon-btn",
                                                 onclick: move |_| {
-                                                    copy_to_clipboard(&p_copy);
-                                                    on_flash.call(Flash::success("Path copied"));
+                                                    copy_with_feedback(&p_copy, on_flash, "Path copied");
                                                 },
                                                 Icon { name: "copy".to_owned(), size: 13 }
                                             }
@@ -3357,8 +3343,7 @@ fn BranchesView(
                                         class: "blob-icon-btn",
                                         title: "Copy branch name",
                                         onclick: move |_| {
-                                            copy_to_clipboard(&b_copy);
-                                            on_flash.call(Flash::success("Branch name copied"));
+                                            copy_with_feedback(&b_copy, on_flash, "Branch name copied");
                                         },
                                         Icon { name: "copy".to_owned(), size: 12 }
                                     }
@@ -3498,8 +3483,7 @@ fn BranchesView(
                                                 class: "blob-icon-btn",
                                                 title: "Copy branch name",
                                                 onclick: move |_| {
-                                                    copy_to_clipboard(&b_copy);
-                                                    on_flash.call(Flash::success("Branch name copied"));
+                                                    copy_with_feedback(&b_copy, on_flash, "Branch name copied");
                                                 },
                                                 Icon { name: "copy".to_owned(), size: 12 }
                                             }

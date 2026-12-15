@@ -275,6 +275,18 @@ fn App() -> Element {
         sync.forget();
         let closure =
             Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+                if web_sys::window()
+                    .and_then(|w| w.document())
+                    .is_some_and(|doc| {
+                        doc.query_selector("dialog.modal-backdrop[open]")
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    })
+                    && !shortcuts_open()
+                {
+                    return;
+                }
                 let key = ev.key();
                 if (ev.ctrl_key() || ev.meta_key()) && key.eq_ignore_ascii_case("k") {
                     ev.prevent_default();
@@ -557,6 +569,13 @@ fn App() -> Element {
         _ => {}
     };
 
+    let current_tab = active_tab();
+    let active_section = registry
+        .get(&app_id)
+        .map_or(current_tab.as_str(), |plugin| {
+            plugin.nav_section(&current_tab)
+        })
+        .to_owned();
     rsx! {
         Header {
             title: header_title,
@@ -565,7 +584,8 @@ fn App() -> Element {
             nav_tabs: nav_tabs,
             create_tabs: create_tabs,
             account_tabs: account_tabs,
-            active_tab: active_tab(),
+            active_tab: current_tab,
+            active_section,
             on_tab: navigate_tab,
             on_open_services: move |_| palette.write().open_services(),
             on_open_palette: move |_| palette.write().open_palette(),
@@ -586,6 +606,7 @@ fn App() -> Element {
             on_dismiss: move |id: u64| toasts.write().retain(|t| t.id != id),
         }
         main {
+            "data-view": nav_seq() % 2,
             if let Some(plugin) = registry.get(&app_id) {
                 {plugin.render(web_host, on_flash)}
             } else if active_manifest.is_some() {

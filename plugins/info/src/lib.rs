@@ -13,10 +13,10 @@ use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavIt
 
 pub fn manifest() -> PluginManifest {
     let tabs = [
-        ("hive", "hive"),
-        ("nest", "nest"),
-        ("dump", "dump"),
-        ("theme", "theme"),
+        ("hive", "Hive"),
+        ("nest", "Nest"),
+        ("dump", "Dump"),
+        ("theme", "Theme"),
     ];
     let nav = tabs
         .iter()

@@ -40,6 +40,13 @@ impl HaloWebPlugin for SiloWebPlugin {
             .collect()
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab.split(':').next().unwrap_or(tab) {
+            "new-bucket" | "bucket" => "buckets",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         crate::nav_tabs_for_session(session)
     }

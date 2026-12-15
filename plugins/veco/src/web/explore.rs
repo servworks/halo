@@ -11,7 +11,7 @@ use crate::web::{
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, EmptyState, Icon, LiveStatusPill, copy_to_clipboard},
+    kit::{Badge, ConfirmButton, EmptyState, Icon, LiveStatusPill, PageBand, copy_with_feedback},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -468,8 +468,7 @@ fn NamespaceMainPane(
                         class: "blob-icon-btn",
                         title: "Copy path {copy_path}",
                         onclick: move |_| {
-                            copy_to_clipboard(&copy_path);
-                            on_flash.call(Flash::success("Path copied"));
+                            copy_with_feedback(&copy_path, on_flash, "Path copied");
                         },
                         Icon { name: "copy".to_owned(), size: 12 }
                     }
@@ -578,6 +577,7 @@ fn NamespaceMainPane(
                     button {
                         r#type: "button",
                         class: "ns-icon-btn",
+                        aria_label: "Close form",
                         onclick: move |_| open_drawer.set(None),
                         Icon { name: "x".to_owned(), size: 14 }
                     }
@@ -638,6 +638,7 @@ fn NamespaceMainPane(
                     button {
                         r#type: "button",
                         class: "ns-icon-btn",
+                        aria_label: "Close form",
                         onclick: move |_| open_drawer.set(None),
                         Icon { name: "x".to_owned(), size: 14 }
                     }
@@ -768,6 +769,7 @@ fn NamespaceMainPane(
                     button {
                         r#type: "button",
                         class: "ns-icon-btn",
+                        aria_label: "Close form",
                         onclick: move |_| open_drawer.set(None),
                         Icon { name: "x".to_owned(), size: 14 }
                     }
@@ -860,16 +862,11 @@ fn NamespaceMainPane(
 
         // Filter & Sort Toolbar
         div { class: "toolbar ns-toolbar",
-            div { class: "joined",
-                input {
+            halo_plugin::kit::FilterField {
                     placeholder: "Filter repositories in {full_display}…",
                     value: "{query}",
-                    oninput: move |e| query.set(e.value()),
+                    on_filter: move |value| query.set(value),
                 }
-                button { r#type: "button", class: "ghost", aria_label: "Search",
-                    Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
             div { class: "inline ghost-selects",
                 select {
                     aria_label: "Sort repositories",
@@ -884,14 +881,10 @@ fn NamespaceMainPane(
 
         if shown.is_empty() {
             div { class: "gbox",
-                div { class: "gbox-body empty",
-                    if !q_low.is_empty() {
-                        "No repositories matching \"{query}\"."
-                    } else if !clean_active.is_empty() {
-                        "No repositories in {full_display} yet."
-                    } else {
-                        "No visible repositories."
-                    }
+                EmptyState {
+                    icon: "repo",
+                    title: if !q_low.is_empty() { "No matching repositories" } else { "No visible repositories" },
+                    hint: if !q_low.is_empty() { "Try a different search in {full_display}." } else { "There are no repositories to show in {full_display} yet." },
                 }
             }
         } else {
@@ -1009,11 +1002,11 @@ pub fn ProfilePage(
                         if !user.bio.is_empty() {
                             p { class: "profile-bio", "{user.bio}" }
                         }
-                        div { class: "profile-follow-row mute",
-                            Icon { name: "user".to_owned(), size: 13 }
-                            span { "0 Followers · 0 Following" }
-                            span { class: "spacer" }
-                            Icon { name: "rss".to_owned(), size: 13 }
+                        div { class: "profile-counts mute",
+                            Icon { name: "repo".to_owned(), size: 13 }
+                            span { if user_repos.len() == 1 { "1 repository" } else { "{user_repos.len()} repositories" } }
+                            Icon { name: "folder".to_owned(), size: 13 }
+                            span { if total_folders == 1 { "1 folder" } else { "{total_folders} folders" } }
                         }
                     }
                     div { class: "profile-divider-list",
@@ -1039,8 +1032,7 @@ pub fn ProfilePage(
                                             class: "profile-copy-row",
                                             title: "Copy {did}",
                                             onclick: move |_| {
-                                                copy_to_clipboard(&did_copy);
-                                                on_flash.call(Flash::success("Radicle DID copied"));
+                                                copy_with_feedback(&did_copy, on_flash, "Radicle DID copied");
                                             },
                                             Icon { name: "broadcast".to_owned(), size: 14 }
                                             span { "Radicle {short_did(did)}" }
@@ -1172,7 +1164,7 @@ pub fn ProfilePage(
 
                 if tab() == "stars" {
                     if starred_repos.is_empty() {
-                        div { class: "gbox", div { class: "gbox-body empty", "No starred repositories yet." } }
+                        div { class: "gbox", EmptyState { icon: "star", title: "No starred repositories yet", hint: "Star a repository to find it here." } }
                     } else {
                         div { class: "gbox ns-repo-box",
                             div { class: "flex-list",
@@ -1455,15 +1447,10 @@ pub fn ExplorePage(
             LiveActivityFeed { transport: transport.clone(), store }
         } else if sub() == "orgs" {
             div { class: "toolbar",
-                div { class: "joined",
-                    input {
-                        placeholder: "Search orgs...",
-                        value: "{query}",
-                        oninput: move |e| query.set(e.value()),
-                    }
-                    button { r#type: "button", class: "ghost", aria_label: "Search",
-                        Icon { name: "search".to_owned(), size: 15 }
-                    }
+                halo_plugin::kit::FilterField {
+                    placeholder: "Search orgs…",
+                    value: "{query}",
+                    on_filter: move |value| query.set(value),
                 }
                 if signed_in {
                     button {
@@ -1480,7 +1467,7 @@ pub fn ExplorePage(
                 div { class: "ns-drawer",
                     div { class: "ns-drawer-head",
                         span { Icon { name: "org".to_owned(), size: 14 } " New organization" }
-                        button { r#type: "button", class: "ns-icon-btn", onclick: move |_| show_new_org.set(false),
+                        button { r#type: "button", class: "ns-icon-btn", aria_label: "Close form", onclick: move |_| show_new_org.set(false),
                             Icon { name: "x".to_owned(), size: 14 }
                         }
                     }
@@ -1531,7 +1518,7 @@ pub fn ExplorePage(
             }
 
             if filtered_orgs.is_empty() {
-                div { class: "gbox", div { class: "gbox-body empty", "No organizations match this filter." } }
+                div { class: "gbox", EmptyState { icon: "org", title: "No matching organizations" } }
             } else {
                 div { class: "flex-list",
                     for o in filtered_orgs {
@@ -1690,16 +1677,11 @@ pub fn ExplorePage(
 
                 div { class: "ns-browser-main",
                     div { class: "toolbar",
-                        div { class: "joined",
-                            input {
-                                placeholder: "Search repos...",
-                                value: "{query}",
-                                oninput: move |e| query.set(e.value()),
-                            }
-                            button { r#type: "button", class: "ghost", aria_label: "Search",
-                                Icon { name: "search".to_owned(), size: 15 }
-                            }
-                        }
+                        halo_plugin::kit::FilterField {
+                    placeholder: "Search repos…",
+                    value: "{query}",
+                    on_filter: move |value| query.set(value),
+                }
                         div { class: "inline ghost-selects",
                             select {
                                 aria_label: "Filter repositories",
@@ -1736,7 +1718,7 @@ pub fn ExplorePage(
                         div { class: "ns-drawer",
                             div { class: "ns-drawer-head",
                                 span { Icon { name: "plus".to_owned(), size: 14 } " New repository" }
-                                button { r#type: "button", class: "ns-icon-btn", onclick: move |_| show_new_repo.set(false),
+                                button { r#type: "button", class: "ns-icon-btn", aria_label: "Close form", onclick: move |_| show_new_repo.set(false),
                                     Icon { name: "x".to_owned(), size: 14 }
                                 }
                             }
@@ -1830,7 +1812,7 @@ pub fn ExplorePage(
                     }
 
                     if filtered_repos.is_empty() {
-                        div { class: "gbox", div { class: "gbox-body empty", "No repositories match this filter." } }
+                        div { class: "gbox", EmptyState { icon: "repo", title: "No matching repositories" } }
                     } else {
                         div { class: "gbox ns-repo-box",
                             div { class: "flex-list",
@@ -2122,6 +2104,7 @@ pub fn OrgDetailPage(
                                 button {
                                     r#type: "button",
                                     class: "ns-icon-btn",
+                                    aria_label: "New folder",
                                     onclick: move |_| open_drawer.set(Some("folder".to_owned())),
                                     Icon { name: "plus".to_owned(), size: 14 }
                                 }
@@ -2231,22 +2214,17 @@ pub fn GlobalWorkPage(
             .collect();
 
         return rsx! {
-            div { class: "toolbar",
-                div { class: "joined",
-                    input {
-                        placeholder: "Filter issues across repositories…",
-                        value: "{query}",
-                        oninput: move |e| query.set(e.value()),
-                    }
-                    button { r#type: "button", class: "ghost", aria_label: "Search",
-                        Icon { name: "search".to_owned(), size: 15 }
-                    }
+            PageBand { title: "Issues", icon: "issue", small: "Across repositories".to_owned() }
+            div { class: "toolbar work-filter",
+                halo_plugin::kit::FilterField {
+                    placeholder: "Filter issues across repositories…",
+                    value: "{query}",
+                    on_filter: move |value| query.set(value),
                 }
-            }
-            div { class: "issue-filter-bar",
                 div { class: "seg", role: "group",
                     button {
                         r#type: "button",
+                        aria_pressed: state_filter() != "closed",
                         class: if state_filter() != "closed" { "on" } else { "" },
                         onclick: move |_| state_filter.set("open".to_owned()),
                         Icon { name: "issue".to_owned(), size: 14 }
@@ -2254,6 +2232,7 @@ pub fn GlobalWorkPage(
                     }
                     button {
                         r#type: "button",
+                        aria_pressed: state_filter() == "closed",
                         class: if state_filter() == "closed" { "on" } else { "" },
                         onclick: move |_| state_filter.set("closed".to_owned()),
                         Icon { name: "issue-closed".to_owned(), size: 14 }
@@ -2263,7 +2242,11 @@ pub fn GlobalWorkPage(
             }
             div { class: "issue-box",
                 if shown.is_empty() {
-                    div { class: "gbox-body empty", "No matching issues across visible repositories." }
+                    EmptyState {
+                        icon: "issue",
+                        title: "No matching issues",
+                        hint: if q_low.is_empty() { "No issues in this state across your repositories." } else { "Try another repository, title or author." },
+                    }
                 } else {
                     for item in shown {
                         {
@@ -2342,37 +2325,34 @@ pub fn GlobalWorkPage(
         .collect();
 
     rsx! {
-        div { class: "toolbar",
-            div { class: "joined",
-                input {
+        PageBand { title: "Patches", icon: "pr", small: "Across repositories".to_owned() }
+            div { class: "toolbar work-filter",
+                halo_plugin::kit::FilterField {
                     placeholder: "Filter patches across repositories…",
                     value: "{query}",
-                    oninput: move |e| query.set(e.value()),
+                    on_filter: move |value| query.set(value),
                 }
-                button { r#type: "button", class: "ghost", aria_label: "Search",
-                    Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
-        }
-        div { class: "issue-filter-bar",
             div { class: "seg", role: "group",
                 button {
                     r#type: "button",
-                    class: if state_filter() == "open" { "on" } else { "" },
+                    aria_pressed: state_filter() == "open",
+                        class: if state_filter() == "open" { "on" } else { "" },
                     onclick: move |_| state_filter.set("open".to_owned()),
                     Icon { name: "pr".to_owned(), size: 14 }
                     span { " {open_n} Open" }
                 }
                 button {
                     r#type: "button",
-                    class: if state_filter() == "merged" { "on" } else { "" },
+                    aria_pressed: state_filter() == "merged",
+                        class: if state_filter() == "merged" { "on" } else { "" },
                     onclick: move |_| state_filter.set("merged".to_owned()),
                     Icon { name: "pr-merged".to_owned(), size: 14 }
                     span { " {merged_n} Merged" }
                 }
                 button {
                     r#type: "button",
-                    class: if state_filter() == "closed" { "on" } else { "" },
+                    aria_pressed: state_filter() == "closed",
+                        class: if state_filter() == "closed" { "on" } else { "" },
                     onclick: move |_| state_filter.set("closed".to_owned()),
                     Icon { name: "pr-closed".to_owned(), size: 14 }
                     span { " {closed_n} Closed" }
@@ -2381,7 +2361,11 @@ pub fn GlobalWorkPage(
         }
         div { class: "issue-box",
             if shown.is_empty() {
-                div { class: "gbox-body empty", "No matching patches across visible repositories." }
+                EmptyState {
+                        icon: "pr",
+                        title: "No matching patches",
+                        hint: if q_low.is_empty() { "No patches in this state across your repositories." } else { "Try another repository, title or author." },
+                    }
             } else {
                 for item in shown {
                     {
@@ -3184,6 +3168,7 @@ pub fn GlobalSearchPage(
                 button {
                     r#type: "button",
                     class: "ghost",
+                    aria_label: "Search code",
                     onclick: move |_| run_search(),
                     Icon { name: "search".to_owned(), size: 15 }
                 }

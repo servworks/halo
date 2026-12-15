@@ -40,6 +40,14 @@ impl HaloWebPlugin for BankWebPlugin {
         crate::nav_tabs_for_session(None)
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab.split(':').next().unwrap_or(tab) {
+            "new-cache" | "cache" => "caches",
+            "new-pin" => "pins",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         crate::nav_tabs_for_session(session)
     }
@@ -175,7 +183,7 @@ pub fn BankView(
     });
 
     let t_tok = transport.clone();
-    use_effect(move || {
+    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
         if is_admin && !tokens_loaded() {
             tokens_loaded.set(true);
             let c = t_tok.clone();
@@ -185,10 +193,10 @@ pub fn BankView(
                 store.write().tokens = st.tokens;
             });
         }
-    });
+    }));
 
     let t_pin_tok = transport.clone();
-    use_effect(move || {
+    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
         if is_admin && !pin_token_loaded() {
             pin_token_loaded.set(true);
             let c = t_pin_tok.clone();
@@ -198,7 +206,7 @@ pub fn BankView(
                 store.write().pin_token = st.pin_token;
             });
         }
-    });
+    }));
 
     // Sync dynamic command palette items with loaded caches and top pins.
     use_effect(move || {
@@ -459,7 +467,9 @@ pub fn BankView(
                     div { class: "global-search-bar",
                         div { class: "joined",
                             input {
-                                placeholder: "Search store paths across ALL caches (e.g. halo, glibc, or hash prefix)…",
+                                r#type: "search",
+                                aria_label: "Search store paths in all caches",
+                                placeholder: "Path or hash prefix…",
                                 value: "{global_q}",
                                 oninput: move |e| global_q.set(e.value()),
                                 onkeydown: move |e| {
@@ -581,14 +591,11 @@ pub fn BankView(
                         LoadState::Idle => rsx! {},
                     }
                     div { class: "toolbar",
-                        div { class: "joined",
-                            input {
-                                placeholder: "Filter caches…",
-                                value: "{filter_q}",
-                                oninput: move |e| filter_q.set(e.value()),
-                            }
-                            button { r#type: "button", class: "ghost", Icon { name: "search".to_owned(), size: 15 } }
-                        }
+                        halo_plugin::kit::FilterField {
+                    placeholder: "Filter caches…",
+                    value: "{filter_q}",
+                    on_filter: move |value| filter_q.set(value),
+                }
                         if is_admin {
                             details { class: "reveal", open: active_tab == "new-cache",
                                 summary {
@@ -684,7 +691,11 @@ pub fn BankView(
                         }
                     }
                     if shown.is_empty() {
-                        div { class: "card empty", "No caches match this filter." }
+                        if ov.caches.is_empty() {
+                            halo_plugin::kit::EmptyState { icon: "database", title: "No caches yet", hint: if is_admin { "Create a cache to start storing build outputs." } else { "No caches are visible to your account." } }
+                        } else {
+                            halo_plugin::kit::EmptyState { icon: "search", title: "No matching caches", hint: "Try a different name or visibility filter." }
+                        }
                     } else {
                         div { class: "cache-grid",
                             for c_item in shown {

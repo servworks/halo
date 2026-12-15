@@ -47,6 +47,15 @@ impl HaloWebPlugin for CastWebPlugin {
             .collect()
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab.split(':').next().unwrap_or(tab) {
+            "new-repo" | "repo" | "build" => "repos",
+            "new-builder" => "builders",
+            "new-secret" => "settings",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         crate::nav_tabs_for_session(session)
     }
@@ -614,13 +623,7 @@ pub fn CastView(
         }
     }
 
-    let effective_tab = match active_tab.as_str() {
-        "new-repo" => "repos".to_owned(),
-        "new-builder" => "builders".to_owned(),
-        "new-secret" => "settings".to_owned(),
-        t if t.starts_with("repo:") || t.starts_with("build:") => "repos".to_owned(),
-        other => other.to_owned(),
-    };
+    let effective_tab = CastWebPlugin.nav_section(&active_tab).to_owned();
 
     // Register plugin shortcuts & initial overview load.
     let t_init = transport.clone();

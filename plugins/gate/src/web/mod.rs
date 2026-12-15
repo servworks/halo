@@ -39,6 +39,21 @@ impl HaloWebPlugin for GateWebPlugin {
             .collect()
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab
+            .strip_prefix("new:")
+            .unwrap_or(tab)
+            .split(':')
+            .next()
+            .unwrap_or(tab)
+        {
+            "person" => "persons",
+            "group" => "groups",
+            "token" => "system",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         let is_admin = session.is_some_and(|s| s.is_admin);
         if is_admin {

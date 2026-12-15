@@ -191,7 +191,7 @@ pub fn QueuesPage(
                 if active_entries.is_empty() {
                     div { class: "empty", "no active builds" }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "repository" }
@@ -403,7 +403,7 @@ pub fn QueuesPage(
                 if pending_pubs.is_empty() {
                     div { class: "empty", "no pending cache uploads" }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "repository" }
@@ -551,7 +551,7 @@ pub fn QueuesPage(
                 if active_jobs.is_empty() {
                     div { class: "empty", "no active jobs" }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "repository" }

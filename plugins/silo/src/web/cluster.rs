@@ -138,7 +138,7 @@ pub fn ClusterView(
                                 if info.servers.is_empty() {
                                     div { class: "empty", "No server nodes reported." }
                                 } else {
-                                    table {
+                                    table { class: "record-table",
                                         thead { tr { th { "endpoint" } th { "state" } th { "version" } th { "uptime" } th { "drives" } } }
                                         tbody {
                                             for s in &info.servers {
@@ -146,11 +146,11 @@ pub fn ClusterView(
                                                     let tone = if s.state == "online" { StatusTone::Ok } else { StatusTone::Fail };
                                                     rsx! {
                                                         tr {
-                                                            td { StatusDot { tone } code { "{s.endpoint}" } }
-                                                            td { Badge { label: s.state.clone(), tone } }
-                                                            td { "{s.version}" }
-                                                            td { "{s.uptime}" }
-                                                            td { "{s.drives_online} online / {s.drives_offline} offline" }
+                                                            td { "data-label": "Endpoint", StatusDot { tone } code { "{s.endpoint}" } }
+                                                            td { "data-label": "State", Badge { label: s.state.clone(), tone } }
+                                                            td { "data-label": "Version", "{s.version}" }
+                                                            td { "data-label": "Uptime", "{s.uptime}" }
+                                                            td { "data-label": "Drives", "{s.drives_online} online / {s.drives_offline} offline" }
                                                         }
                                                     }
                                                 }
@@ -184,7 +184,7 @@ pub fn ClusterView(
                             section { class: "set",
                                 h3 { "Storage Pools" }
                                 div {
-                                    table {
+                                    table { class: "record-table",
                                         thead {
                                             tr {
                                                 th { "pool" }
@@ -202,12 +202,12 @@ pub fn ClusterView(
                                                     let p_tone = if p.status == "active" && p.availability == "online" { StatusTone::Ok } else { StatusTone::Warn };
                                                     rsx! {
                                                         tr {
-                                                            td { "#{p.id}" }
-                                                            td { code { "{p.cmdline}" } }
-                                                            td { Badge { label: format!("{} · {}", p.status, p.availability), tone: p_tone } }
-                                                            td { "{p.rebalance_status} / {p.decommission_status}" }
-                                                            td { "{format_bytes(p.used_bytes)} / {format_bytes(p.total_bytes)}" }
-                                                            td { UsageBar { ratio: p_ratio } }
+                                                            td { "data-label": "Pool", "#{p.id}" }
+                                                            td { "data-label": "Volume", code { "{p.cmdline}" } }
+                                                            td { "data-label": "Status", Badge { label: format!("{} · {}", p.status, p.availability), tone: p_tone } }
+                                                            td { "data-label": "Rebalance / decommission", "{p.rebalance_status} / {p.decommission_status}" }
+                                                            td { "data-label": "Used / total", "{format_bytes(p.used_bytes)} / {format_bytes(p.total_bytes)}" }
+                                                            td { "data-label": "Usage", UsageBar { ratio: p_ratio } }
                                                         }
                                                     }
                                                 }
@@ -224,7 +224,7 @@ pub fn ClusterView(
                                 if info.disks.is_empty() {
                                     div { class: "empty", "No storage volumes reported." }
                                 } else {
-                                    table {
+                                    table { class: "record-table",
                                         thead { tr { th { "path" } th { "server" } th { "state" } th { "used" } th { "usage" } } }
                                         tbody {
                                             for d in &info.disks {
@@ -234,17 +234,17 @@ pub fn ClusterView(
                                                     let state_label = if d.healing { "healing".to_owned() } else { d.state.clone() };
                                                     rsx! {
                                                         tr {
-                                                            td { StatusDot { tone: d_tone } code { "{d.path}" } }
-                                                            td { code { "{d.endpoint}" } }
-                                                            td { Badge { label: state_label, tone: d_tone } }
-                                                            td {
+                                                            td { "data-label": "Path", StatusDot { tone: d_tone } code { "{d.path}" } }
+                                                            td { "data-label": "Server", code { "{d.endpoint}" } }
+                                                            td { "data-label": "State", Badge { label: state_label, tone: d_tone } }
+                                                            td { "data-label": "Used",
                                                                 if d.total_bytes > 0 {
                                                                     "{format_bytes(d.used_bytes)} / {format_bytes(d.total_bytes)}"
                                                                 } else {
                                                                     "{format_bytes(d.used_bytes)}"
                                                                 }
                                                             }
-                                                            td {
+                                                            td { "data-label": "Usage",
                                                                 if d.total_bytes > 0 {
                                                                     UsageBar { ratio: d_ratio }
                                                                 } else {
@@ -318,7 +318,7 @@ pub fn ClusterView(
                                     if info.idp_providers.is_empty() {
                                         div { class: "empty", "UI authentication handled via OIDC → gate.bresilla.com" }
                                     } else {
-                                        table {
+                                        table { class: "record-table",
                                             thead { tr { th { "provider" } th { "type" } th { "status" } th { "endpoint" } } }
                                             tbody {
                                                 for p in &info.idp_providers {
@@ -326,15 +326,15 @@ pub fn ClusterView(
                                                         let ep = if p.endpoint.is_empty() { "—" } else { p.endpoint.as_str() };
                                                         rsx! {
                                                             tr {
-                                                                td { code { "{p.name}" } }
-                                                                td { "{p.r#type}" }
-                                                                td {
+                                                                td { "data-label": "Provider", code { "{p.name}" } }
+                                                                td { "data-label": "Type", "{p.r#type}" }
+                                                                td { "data-label": "Status",
                                                                     Badge {
                                                                         label: if p.enabled { "enabled" } else { "disabled" },
                                                                         tone: if p.enabled { StatusTone::Ok } else { StatusTone::None }
                                                                     }
                                                                 }
-                                                                td { code { "{ep}" } }
+                                                                td { "data-label": "Endpoint", code { "{ep}" } }
                                                             }
                                                         }
                                                     }

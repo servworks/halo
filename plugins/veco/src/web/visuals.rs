@@ -10,7 +10,7 @@ use crate::web::{rel_time, render_jj_badges, short_rid};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, Icon, SparkPoint, Sparkline, copy_to_clipboard},
+    kit::{Badge, Icon, SparkPoint, Sparkline, copy_with_feedback},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -948,8 +948,7 @@ pub fn EcosystemSidebarCards(
                                     class: "sidebar-copy",
                                     title: "{nix_run_cmd}",
                                     onclick: move |_| {
-                                        copy_to_clipboard(&cmd_copy);
-                                        on_flash.call(Flash::success("Copied nix run command"));
+                                        copy_with_feedback(&cmd_copy, on_flash, "Copied nix run command");
                                     },
                                     span { "nix run" }
                                     Icon { name: "copy".to_owned(), size: 12 }
@@ -1050,8 +1049,7 @@ pub fn EcosystemSidebarCards(
                                             class: "sidebar-copy",
                                             title: "{pin.store_path}",
                                             onclick: move |_| {
-                                                copy_to_clipboard(&sp_copy);
-                                                on_flash.call(Flash::success("Copied Nix store path"));
+                                                copy_with_feedback(&sp_copy, on_flash, "Copied Nix store path");
                                             },
                                             span { "store path" }
                                             Icon { name: "copy".to_owned(), size: 12 }

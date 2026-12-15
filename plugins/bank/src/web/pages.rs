@@ -238,7 +238,11 @@ pub(crate) fn GlobalPinsPage(
             h3 { "All pins" }
             div {
                 if filtered_pins.is_empty() {
-                    div { class: "empty", "No pins match this filter." }
+                    EmptyState {
+                        icon: "pin",
+                        title: "No matching pins",
+                        hint: "Select a different cache or source, or pin a store path to keep it available.",
+                    }
                 } else {
                     table {
                         thead {
@@ -597,7 +601,7 @@ pub(crate) fn GlobalTokensPage(
                         if tokens.is_empty() {
                             p { class: "mute", "No tokens minted yet." }
                         } else {
-                            table {
+                            table { class: "record-table",
                                 thead {
                                     tr {
                                         th { "scope" }
@@ -627,15 +631,15 @@ pub(crate) fn GlobalTokensPage(
                                             };
                                             rsx! {
                                                 tr {
-                                                    td { code { "{t.cache}" } }
-                                                    td { b { "{t.sub}" } }
-                                                    td { Badge { label: t.access.clone(), tone: acc_tone } }
-                                                    td { "{val_text}" }
-                                                    td { class: "mute", "{fmt_when(Some(&t.created_at))}" }
-                                                    td { class: "mute", "{fmt_when(t.expires_at.as_deref())}" }
-                                                    td { class: "mute", "{by_text}" }
-                                                    td { Badge { label: if t.revoked { "revoked" } else { "active" }, tone: if t.revoked { StatusTone::Fail } else { StatusTone::Ok } } }
-                                                    td { class: "num",
+                                                    td { "data-label": "Scope", code { "{t.cache}" } }
+                                                    td { "data-label": "Subject", b { "{t.sub}" } }
+                                                    td { "data-label": "Access", Badge { label: t.access.clone(), tone: acc_tone } }
+                                                    td { "data-label": "Validity", "{val_text}" }
+                                                    td { "data-label": "Issued", class: "mute", "{fmt_when(Some(&t.created_at))}" }
+                                                    td { "data-label": "Expires", class: "mute", "{fmt_when(t.expires_at.as_deref())}" }
+                                                    td { "data-label": "By", class: "mute", "{by_text}" }
+                                                    td { "data-label": "Status", Badge { label: if t.revoked { "revoked" } else { "active" }, tone: if t.revoked { StatusTone::Fail } else { StatusTone::Ok } } }
+                                                    td { "data-label": "", class: "num",
                                                         if !t.id.is_empty() && !t.revoked {
                                                             ConfirmButton {
                                                                 label: "Revoke".to_owned(),
@@ -767,7 +771,11 @@ pub(crate) fn MaintenancePage(
                 None
             };
 
-            let (summary_label, summary_tone) = if ov.storage.gc_running {
+            let readyz_ok = ov.readyz.status.eq_ignore_ascii_case("ready")
+                || ov.readyz.status.eq_ignore_ascii_case("ok");
+            let (summary_label, summary_tone) = if !readyz_ok {
+                ("not ready", StatusTone::Fail)
+            } else if ov.storage.gc_running {
                 ("GC running", StatusTone::Warn)
             } else if ov.storage.deleted_chunks > 0 {
                 ("chunks pending", del_tone)
@@ -826,8 +834,6 @@ pub(crate) fn MaintenancePage(
             })
             .collect();
 
-            let readyz_ok = ov.readyz.status.eq_ignore_ascii_case("ready")
-                || ov.readyz.status.eq_ignore_ascii_case("ok");
             let db_chk = ov
                 .readyz
                 .checks

@@ -65,15 +65,16 @@ pub(crate) fn PersonsListView(
                 span { "People ({shown.len()})" }
             }
             div { class: "id-actions",
-                input {
+                halo_plugin::kit::FilterField {
                     placeholder: "Filter people…",
                     value: "{person_q}",
-                    oninput: move |e| person_q.set(e.value()),
+                    on_filter: move |value| person_q.set(value),
                 }
                 div { class: "seg",
                     for (id, lbl) in [("all", "All"), ("passkey", "Passkey"), ("unenrolled", "Unenrolled"), ("locked", "Locked")] {
                         button {
                             r#type: "button",
+                            aria_pressed: status_filter() == id,
                             class: if status_filter() == id { "on" } else { "" },
                             onclick: move |_| status_filter.set(id.to_owned()),
                             "{lbl}"
@@ -97,6 +98,7 @@ pub(crate) fn PersonsListView(
                     button {
                         r#type: "button",
                         class: "iconbtn",
+                        aria_label: "Close form",
                         onclick: move |_| show_drawer.set(false),
                         Icon { name: "x".to_owned(), size: 14 }
                     }
@@ -638,7 +640,11 @@ pub(crate) fn GroupsListView(
                 span { "Groups ({shown.len()})" }
             }
             div { class: "id-actions",
-                input { placeholder: "Filter groups…", value: "{group_q}", oninput: move |e| group_q.set(e.value()) }
+                halo_plugin::kit::FilterField {
+                    placeholder: "Filter groups…",
+                    value: "{group_q}",
+                    on_filter: move |value| group_q.set(value),
+                }
                 div { class: "seg",
                     for (id, lbl) in [("all", "All"), ("site", "Site"), ("custom", "Custom"), ("system", "System")] {
                         button {
@@ -663,7 +669,7 @@ pub(crate) fn GroupsListView(
             div { class: "id-drawer",
                 div { class: "id-drawer-head",
                     span { "Create Group" }
-                    button { r#type: "button", class: "iconbtn", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
+                    button { r#type: "button", class: "iconbtn", aria_label: "Close form", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
                 }
                 div { class: "id-form",
                     div { class: "id-form-grid",
@@ -785,6 +791,7 @@ pub(crate) fn GroupDetailView(
                                     button {
                                         r#type: "button",
                                         class: "iconbtn",
+                                        aria_label: "Remove {m} from group",
                                         onclick: move |_| {
                                             let client = c.clone();
                                             let g = grp_rm.clone();
@@ -967,7 +974,11 @@ pub(crate) fn OAuth2ListView(
                 span { "OAuth2 Clients ({shown.len()})" }
             }
             div { class: "id-actions",
-                input { placeholder: "Filter OAuth2 clients…", value: "{oauth_q}", oninput: move |e| oauth_q.set(e.value()) }
+                halo_plugin::kit::FilterField {
+                    placeholder: "Filter OAuth2 clients…",
+                    value: "{oauth_q}",
+                    on_filter: move |value| oauth_q.set(value),
+                }
                 button {
                     r#type: "button",
                     class: "id-btn primary",
@@ -982,7 +993,7 @@ pub(crate) fn OAuth2ListView(
             div { class: "id-drawer",
                 div { class: "id-drawer-head",
                     span { "Create OAuth2 Client" }
-                    button { r#type: "button", class: "iconbtn", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
+                    button { r#type: "button", class: "iconbtn", aria_label: "Close form", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
                 }
                 div { class: "id-form",
                     div { class: "id-form-grid",
@@ -1591,7 +1602,7 @@ pub(crate) fn ServiceAccountsView(
             div { class: "id-drawer",
                 div { class: "id-drawer-head",
                     span { "Create Service Account" }
-                    button { r#type: "button", class: "iconbtn", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
+                    button { r#type: "button", class: "iconbtn", aria_label: "Close form", onclick: move |_| show_drawer.set(false), Icon { name: "x".to_owned(), size: 14 } }
                 }
                 div { class: "id-form",
                     div { class: "id-form-grid",

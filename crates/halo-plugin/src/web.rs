@@ -204,6 +204,9 @@ pub trait HaloWebPlugin: 'static {
     fn id(&self) -> &'static str;
     fn manifest(&self) -> PluginManifest;
     fn nav_tabs(&self) -> Vec<(String, String)>;
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        tab.split(':').next().unwrap_or(tab)
+    }
     fn nav_tabs_for_session(&self, _session: Option<&SessionInfo>) -> Vec<(String, String)> {
         self.nav_tabs()
     }

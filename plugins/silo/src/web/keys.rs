@@ -630,7 +630,7 @@ pub fn KeysView(
                                 hint: "Create a long-lived access key or mint ephemeral STS credentials above.".to_owned(),
                             }
                         } else {
-                            table {
+                            table { class: "record-table",
                                 thead {
                                     tr {
                                         th { "access key" }
@@ -660,36 +660,36 @@ pub fn KeysView(
                                             let expires_ts = k.expires_at.as_deref().and_then(parse_iso_to_epoch);
                                             rsx! {
                                                 tr {
-                                                    td {
+                                                    td { "data-label": "Access key",
                                                         code { "{k.access_key_id}" }
                                                         " "
                                                         CopyButton { text: k.access_key_id.clone(), title: "Copy access key ID".to_owned() }
                                                     }
-                                                    td { "{owner}" }
-                                                    td { "{display_name}" }
-                                                    td { Badge { label: status_label, tone: status_tone } }
-                                                    td { class: "mute",
+                                                    td { "data-label": "Owner", "{owner}" }
+                                                    td { "data-label": "Name", "{display_name}" }
+                                                    td { "data-label": "Status", Badge { label: status_label, tone: status_tone } }
+                                                    td { "data-label": "Created", class: "mute",
                                                         if created_ts.is_some() {
                                                             RelativeTime { ts: created_ts, title: k.created_at.clone().unwrap_or_default() }
                                                         } else {
                                                             "{k.created_at.as_deref().unwrap_or(\"—\")}"
                                                         }
                                                     }
-                                                    td { class: "mute",
+                                                    td { "data-label": "Last used", class: "mute",
                                                         if used_ts.is_some() {
                                                             RelativeTime { ts: used_ts, title: k.last_used_at.clone().unwrap_or_default() }
                                                         } else {
                                                             "never"
                                                         }
                                                     }
-                                                    td { class: "mute",
+                                                    td { "data-label": "Expires", class: "mute",
                                                         if expires_ts.is_some() {
                                                             RelativeTime { ts: expires_ts, title: k.expires_at.clone().unwrap_or_default() }
                                                         } else {
                                                             "{k.expires_at.as_deref().unwrap_or(\"never\")}"
                                                         }
                                                     }
-                                                    td { class: "num",
+                                                    td { "data-label": "", class: "num",
                                                         span { class: "actions",
                                                             if !k.revoked {
                                                                 ConfirmButton {

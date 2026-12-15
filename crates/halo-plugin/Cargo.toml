@@ -44,4 +44,4 @@ gloo-net = { version = "0.6", features = ["http"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "EventTarget", "EventSource", "MessageEvent", "KeyboardEvent", "Location", "History", "Navigator", "Clipboard", "FormData", "Blob"], optional = true }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlDialogElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "EventTarget", "EventSource", "MessageEvent", "KeyboardEvent", "Location", "History", "Navigator", "Clipboard", "FormData", "Blob"], optional = true }

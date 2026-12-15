@@ -20,7 +20,7 @@ use halo_core::{
 use halo_plugin::{
     kit::{
         Badge, BandTab, Icon, LiveStatusPill, PageBand, ShortcutHint, SkeletonRows, SkeletonTiles,
-        copy_to_clipboard, set_palette_items, set_plugin_shortcuts,
+        copy_with_feedback, set_palette_items, set_plugin_shortcuts,
     },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
@@ -304,9 +304,9 @@ pub fn InfoView(
     let is_machine = current.layout == ViewLayout::Machine;
 
     let (band_title, band_icon) = match (is_machine, section.as_str()) {
-        (true, "nest") => ("nest", "drive"),
-        (true, "dump") => ("dump", "drive"),
-        (true, _) => ("hive", "server"),
+        (true, "nest") => ("Nest", "drive"),
+        (true, "dump") => ("Dump", "drive"),
+        (true, _) => ("Hive", "server"),
         (false, "nest" | "dump") => ("Storage", "drive"),
         (false, _) => ("Servers", "server"),
     };
@@ -558,6 +558,10 @@ pub fn InfoView(
     let diag_snap = current.snapshot.data().cloned();
     let diag_probes = current.probes.clone();
     let cur_win = window();
+    let show_history = matches!(
+        active_sub.as_str(),
+        "containers" | "cache" | "nix" | "disks" | "shares"
+    );
     let mut on_manual_refresh = trigger_refresh.clone();
 
     rsx! {
@@ -568,13 +572,14 @@ pub fn InfoView(
             tabs: band_tabs,
             on_tab: move |t: String| subtab.set(t),
             summary: rsx! {
-                Badge {
-                    label: format!("{fail_count} failed"),
-                    tone: if fail_count > 0 { StatusTone::Fail } else { StatusTone::Ok },
+                if fail_count == 0 && warn_count == 0 && current.snapshot.data().is_some() {
+                    Badge { label: "Healthy".to_owned(), tone: StatusTone::Ok }
                 }
-                Badge {
-                    label: format!("{warn_count} to look at"),
-                    tone: if warn_count > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                if fail_count > 0 {
+                    Badge { label: format!("{fail_count} failed"), tone: StatusTone::Fail }
+                }
+                if warn_count > 0 {
+                    Badge { label: format!("{warn_count} to review"), tone: StatusTone::Warn }
                 }
                 LiveStatusPill {
                     label: live_label,
@@ -583,28 +588,33 @@ pub fn InfoView(
                     on_toggle: move |_| paused.set(!paused()),
                     on_refresh: move |_| on_manual_refresh(),
                 }
-                div { class: "seg", title: "History time window",
+                if show_history {
+                div { class: "seg", role: "group", aria_label: "History time window",
                     for w in TimeWindow::ALL {
                         button {
                             r#type: "button",
                             class: if cur_win == w { "on" } else { "" },
+                            aria_pressed: cur_win == w,
                             onclick: move |_| window.set(w),
                             "{w.label()}"
                         }
                     }
                 }
-                div { class: "seg",
+                }
+                div { class: "seg", role: "group", aria_label: "Group by",
                     button {
+                        aria_pressed: is_machine,
                         r#type: "button",
                         class: if is_machine { "on" } else { "" },
                         onclick: move |_| store.write().layout = ViewLayout::Machine,
-                        "by machine"
+                        "Machine"
                     }
                     button {
                         r#type: "button",
+                        aria_pressed: !is_machine,
                         class: if !is_machine { "on" } else { "" },
                         onclick: move |_| store.write().layout = ViewLayout::Function,
-                        "by function"
+                        "Function"
                     }
                 }
                 if let Some(snap_for_copy) = diag_snap {
@@ -612,10 +622,10 @@ pub fn InfoView(
                         r#type: "button",
                         class: "ghost small diag-btn",
                         title: "Copy Markdown diagnostics summary",
+                        aria_label: "Copy diagnostics",
                         onclick: move |_| {
                             let md = build_diagnostics_markdown(&snap_for_copy, &diag_probes);
-                            copy_to_clipboard(&md);
-                            on_flash.call(Flash::success("Diagnostics copied to clipboard"));
+                            copy_with_feedback(&md, on_flash, "Diagnostics copied to clipboard");
                         },
                         Icon { name: "copy".to_owned(), size: 13 }
                         span { "Copy diagnostics" }

@@ -153,6 +153,7 @@ pub fn OpsView(
             title: "Admin".to_owned(),
             icon: "settings".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{snap.organizations.len()} org(s) · {snap.users.len()} users · {active_keys} API keys · {snap.ops.migrations_applied}/{snap.ops.migrations_total} migrations" }
             }),
             tabs,
@@ -939,16 +940,11 @@ pub fn OpsView(
                     .collect();
                 rsx! {
                     div { class: "toolbar",
-                        div { class: "joined",
-                            input {
-                                placeholder: "Filter actor, action, resource…",
-                                value: "{log_query}",
-                                oninput: move |e| log_query.set(e.value()),
-                            }
-                            button { r#type: "button", class: "ghost", aria_label: "Filter",
-                                Icon { name: "search".to_owned(), size: 15 }
-                            }
-                        }
+                        halo_plugin::kit::FilterField {
+                    placeholder: "Filter actor, action, resource…",
+                    value: "{log_query}",
+                    on_filter: move |value| log_query.set(value),
+                }
                         form {
                             class: "inline",
                             onsubmit: {

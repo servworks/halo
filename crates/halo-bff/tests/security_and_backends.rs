@@ -859,8 +859,25 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
 #[tokio::test]
 async fn theme_bundles_share_local_fonts_and_load_presets_last() {
     let themes = include_str!("../../halo-protocol/styles/themes.css");
+    for token in [
+        "space",
+        "page-width",
+        "header-height",
+        "context-height",
+        "tab-height",
+        "header-gap",
+        "header-padding",
+        "nav-height",
+        "nav-pad",
+        "account-gap",
+    ] {
+        let declaration = format!("--site-{token}:");
+        assert!(!themes.contains(&declaration), "preset overrides {token}");
+    }
     for service in halo_protocol::tokens::SERVICES {
         let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);
+        assert!(assets.css_body.contains(".record-table"));
+        assert!(assets.css_body.contains(".filter-field"));
         assert!(assets.css_body.ends_with(themes), "{}", service.id);
         let shell = assets.spa_shell(service.id, service.name);
         let init = shell.find(r#"src="/assets/init.js?"#).unwrap();

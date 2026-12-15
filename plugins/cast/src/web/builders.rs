@@ -234,15 +234,16 @@ fn SystemRow(
 
     rsx! {
         tr {
-            td {
+            td { "data-label": "System",
                 span { class: "nowrap",
                     StatusDot { tone: ver_tone }
                     code { "{system}" }
                 }
             }
-            td {
+            td { "data-label": "Builds on",
                 form { class: "row inline", onsubmit: on_set,
                     select {
+                        aria_label: "Builder for {system}",
                         value: "{selected}",
                         onchange: move |e| selected.set(e.value()),
                         option { value: "", selected: selected().is_empty(), "nobody" }
@@ -253,7 +254,7 @@ fn SystemRow(
                     button { r#type: "submit", class: "ghost small", "Set" }
                 }
             }
-            td {
+            td { "data-label": "Verification",
                 Badge { label: ver_status, tone: ver_tone }
                 if let Some(err) = ver_error {
                     div { class: "reason", "{err}" }
@@ -304,8 +305,8 @@ fn SystemRow(
                     }
                 }
             }
-            td { CheckBadge { entry: check_entry } }
-            td { class: "num",
+            td { "data-label": "Last test", CheckBadge { entry: check_entry } }
+            td { "data-label": "", class: "num",
                 button {
                     r#type: "button",
                     class: "ghost small",
@@ -928,13 +929,13 @@ pub fn BuildersPage(
                 }
             },
         }
-        section { class: "set",
+        section { class: "set cast-systems",
             h3 {
                 "Systems"
                 span { class: "note", "Assigned systems are verified after a settings change." }
             }
             div {
-                table {
+                table { class: "record-table",
                     thead {
                         tr {
                             th { "system" }
@@ -1039,7 +1040,7 @@ pub fn BuildersPage(
                     " on NixOS."
                 }
                 if machine_names.is_empty() {
-                    div { class: "empty", "no machines yet" }
+                    halo_plugin::kit::EmptyState { icon: "cpu", title: "No machines yet", hint: "Add a machine and assign a system to verify the builder." }
                 } else {
                     div { class: "grid machines",
                         for mname in &machine_names {

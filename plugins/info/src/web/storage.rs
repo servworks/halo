@@ -21,6 +21,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[component]
 pub fn NixView(snap: StatusSnapshot, hosts: Vec<String>, window: TimeWindow) -> Element {
+    if !hosts.iter().any(|name| {
+        snap.hosts
+            .get(name)
+            .is_some_and(|h| h.as_ref().is_some_and(|report| report.nix_store.is_some()))
+    }) {
+        return rsx! { EmptyState { icon: "database", title: "No Nix store reports available", hint: "Store size and garbage collection history will appear when a host reports them." } };
+    }
     let filtered_hist = filter_history(&snap.history, snap.now, window);
     let win_lbl = window.label();
 
@@ -98,6 +105,12 @@ pub fn NixView(snap: StatusSnapshot, hosts: Vec<String>, window: TimeWindow) -> 
 
 #[component]
 pub fn DisksView(snap: StatusSnapshot, hosts: Vec<String>, window: TimeWindow) -> Element {
+    if !hosts
+        .iter()
+        .any(|name| matches!(snap.hosts.get(name), Some(Some(_))))
+    {
+        return rsx! { EmptyState { icon: "drive", title: "No disk reports available", hint: "Filesystem usage will appear when a host reports its mounts." } };
+    }
     let filtered_hist = filter_history(&snap.history, snap.now, window);
     let win_lbl = window.label();
 

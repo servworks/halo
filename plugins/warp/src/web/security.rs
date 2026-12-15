@@ -158,6 +158,7 @@ pub fn SecurityView(
             title: "Security".to_owned(),
             icon: "private".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{snap.policies.len()} ACL rules · {snap.posture_definitions.len()} posture checks ({snap.ops.posture_enforcement}) · {snap.tags.len()} tags · {snap.node_groups.len()} groups" }
             }),
             tabs,

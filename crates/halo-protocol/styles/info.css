@@ -1,5 +1,4 @@
-.band .seg a, .band .seg button { height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
-.band .diag-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: var(--site-font-tiny); }
+.band .diag-btn { height: 34px; }
 form:has(input[name=kind][value=btrbk]:checked) .for-restic,
 form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 .key-box { display: flex; gap: var(--s2); align-items: flex-start; }
@@ -82,11 +81,9 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
   background: linear-gradient(90deg, var(--sample-primary) 68%, var(--line-strong) 68%);
 }
 .sw-halo, .sw-halo > span { border: 1px solid var(--line); border-radius: 8px; }
-.sw-halo { font-family: "Goku", monospace; background: color-mix(in srgb, var(--accent) 6%, light-dark(white, #1e1f20)); }
+.sw-halo { font-family: "Goku", monospace; background: color-mix(in srgb, var(--accent) var(--tint), var(--bg)); }
 .sw-halo i { border-radius: 4px; }
-.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase;
-  background-image: radial-gradient(color-mix(in srgb, var(--sample-primary) 14%, transparent) 1px, transparent 1px);
-  background-size: 16px 16px; }
+.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase; }
 .sw-tsugumori .sample-nav { background: var(--sample-primary); color: var(--sample-ink); font-weight: 600; }
 .sw-tsugumori .sample-panel {
   --mark: linear-gradient(var(--sample-primary) 0 0);

@@ -71,11 +71,9 @@ pub(crate) fn PathDetailModal(
     let current = store.read().clone();
 
     rsx! {
-        div {
-            class: "modal-backdrop",
-            role: "dialog",
-            aria_modal: "true",
-            onclick: move |_| inspect_path.set(None),
+        halo_plugin::kit::ModalLayer {
+                label: "Store path details",
+                on_close: move |_| inspect_path.set(None),
             div {
                 class: "modal-card modal-wide",
                 onclick: move |e| e.stop_propagation(),
@@ -548,11 +546,9 @@ pub(crate) fn CacheOciTab(
             }
         }
         if let Some((insp_repo, insp_ref)) = inspect_modal() {
-            div {
-                class: "modal-backdrop",
-                role: "dialog",
-                aria_modal: "true",
-                onclick: move |_| inspect_modal.set(None),
+            halo_plugin::kit::ModalLayer {
+                label: "Image details",
+                on_close: move |_| inspect_modal.set(None),
                 div {
                     class: "modal-card modal-wide",
                     onclick: move |e| e.stop_propagation(),

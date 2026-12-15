@@ -66,6 +66,7 @@ pub fn DevicesView(
             title: "Devices".to_owned(),
             icon: "server".to_owned(),
             summary: Some(rsx! {
+                super::RefreshControls {}
                 span { "{cnt_online} online · {cnt_all} total · {snap.stats.enrollment_tokens_active} active tokens" }
             }),
         }
@@ -78,13 +79,13 @@ pub fn DevicesView(
         }
 
         div { class: "toolbar",
-            div { class: "joined",
-                input {
+            halo_plugin::kit::FilterField {
                     placeholder: "Filter hostname, IP, endpoint ID, tag…",
                     value: "{current.search_query}",
-                    oninput: move |e| store.write().search_query = e.value(),
+                    on_filter: move |value| store.write().search_query = value,
                 }
-                select {
+            select {
+                    aria_label: "Network",
                     value: "{current.device_network}",
                     onchange: move |e| store.write().device_network = e.value(),
                     option { value: "", "All networks" }
@@ -92,10 +93,6 @@ pub fn DevicesView(
                         option { value: "{n.id}", "{n.name}" }
                     }
                 }
-                button { r#type: "button", class: "ghost", aria_label: "Search",
-                    Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
 
             details { class: "reveal", open: open_wizard,
                 summary {
@@ -140,9 +137,13 @@ pub fn DevicesView(
             h3 { "Enrolled Devices ({filtered.len()})" }
             div {
                 if filtered.is_empty() {
-                    div { class: "empty", "No devices match this filter." }
+                    halo_plugin::kit::EmptyState {
+                        icon: "server",
+                        title: if cnt_all == 0 { "No devices enrolled" } else { "No matching devices" },
+                        hint: if cnt_all == 0 { "Use Quick-Enroll to connect a device." } else { "Check the network and status filters." },
+                    }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "device" }
@@ -175,7 +176,7 @@ pub fn DevicesView(
                                     let net_link_name = net.map(|n| n.name.clone());
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Device",
                                                 a {
                                                     class: "peer-link",
                                                     href: "#",
@@ -191,7 +192,7 @@ pub fn DevicesView(
                                                 }
                                                 span { class: "sub", code { "{short_id(&d.endpoint_id, 16)}" } }
                                             }
-                                            td {
+                                            td { "data-label": "Network",
                                                 if let (Some(nid), Some(nname)) = (net_link_id, net_link_name) {
                                                     a {
                                                         href: "#",
@@ -208,13 +209,13 @@ pub fn DevicesView(
                                                     span { class: "mute", "—" }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Addresses",
                                                 code { "{d.assigned_ip.as_deref().unwrap_or(\"—\")}" }
                                                 span { class: "sub", code { "{d.tenant_ipv6}" } }
                                             }
-                                            td { Badge { label: st_label, tone: st_tone } }
-                                            td { PathBadge { path: d.path.clone(), latency_ms: d.latency_ms } }
-                                            td {
+                                            td { "data-label": "Status", Badge { label: st_label, tone: st_tone } }
+                                            td { "data-label": "Path", PathBadge { path: d.path.clone(), latency_ms: d.latency_ms } }
+                                            td { "data-label": "Posture",
                                                 if let Some(ev) = eval {
                                                     Badge {
                                                         label: format!("{}%", ev.score),
@@ -224,7 +225,7 @@ pub fn DevicesView(
                                                     span { class: "mute", "—" }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Tags",
                                                 span { class: "tag-list",
                                                     if d.tags.is_empty() {
                                                         span { class: "mute", "—" }
@@ -235,7 +236,7 @@ pub fn DevicesView(
                                                     }
                                                 }
                                             }
-                                            td { class: "num",
+                                            td { "data-label": "", class: "num",
                                                 details { class: "menu",
                                                     summary { "Manage" }
                                                     div {
@@ -318,7 +319,7 @@ pub fn DevicesView(
                 if snap.enrollment_tokens.is_empty() {
                     div { class: "empty", "No enrollment tokens issued." }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead { tr { th { "hash" } th { "network" } th { "tags" } th { "expires" } th { "state" } th { "" } } }
                         tbody {
                             for t in &snap.enrollment_tokens {
@@ -333,9 +334,9 @@ pub fn DevicesView(
                                     let c = transport.clone();
                                     rsx! {
                                         tr {
-                                            td { code { "{short_id(&t.token_hash, 16)}" } }
-                                            td { code { "{net_name}" } }
-                                            td {
+                                            td { "data-label": "Hash", code { "{short_id(&t.token_hash, 16)}" } }
+                                            td { "data-label": "Network", code { "{net_name}" } }
+                                            td { "data-label": "Tags",
                                                 span { class: "tag-list",
                                                     if t.tags.is_empty() {
                                                         span { class: "mute", "—" }
@@ -346,9 +347,9 @@ pub fn DevicesView(
                                                     }
                                                 }
                                             }
-                                            td { class: "mute", "{fmt_when(Some(&t.expires_at))}" }
-                                            td { Badge { label: if t.used_at.is_some() { "used" } else { "active" }, tone: if t.used_at.is_some() { StatusTone::None } else { StatusTone::Ok } } }
-                                            td { class: "num",
+                                            td { "data-label": "Expires", class: "mute", "{fmt_when(Some(&t.expires_at))}" }
+                                            td { "data-label": "State", Badge { label: if t.used_at.is_some() { "used" } else { "active" }, tone: if t.used_at.is_some() { StatusTone::None } else { StatusTone::Ok } } }
+                                            td { "data-label": "", class: "num",
                                                 ConfirmButton {
                                                     label: "Revoke".to_owned(),
                                                     on_confirm: move |_| {
@@ -497,6 +498,7 @@ pub fn DeviceDetailView(
                 ("devices".to_owned(), "Devices".to_owned()),
             ],
             summary: Some(rsx! {
+                super::RefreshControls {}
                 Badge { label: st_label, tone: st_tone }
                 PathBadge { path: device.path.clone(), latency_ms: device.latency_ms }
                 div { class: "inline-actions",

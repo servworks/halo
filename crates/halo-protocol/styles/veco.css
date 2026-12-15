@@ -2011,7 +2011,7 @@ main button.addfile-item:hover,
   font-size: var(--site-font-tiny);
   font-weight: 600;
 }
-.profile-follow-row {
+.profile-counts {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2019,7 +2019,7 @@ main button.addfile-item:hover,
   margin-top: 4px;
   font-size: var(--site-font-tiny);
 }
-.profile-follow-row svg { width: 13px; height: 13px; flex: none; }
+.profile-counts svg { width: 13px; height: 13px; flex: none; }
 
 /* Branches ahead/behind bar and Release 2-column timeline */
 .branch-diverge {
@@ -2313,6 +2313,7 @@ form.inline.ghost-selects .pick .pick-button:hover,
 .profile-main > .tabs { margin: 0; }
 
 /* Issues and Patches box list, filter bar, timeline, subtabs, and CI checks */
+.work-filter .seg { flex-wrap: nowrap; }
 .issue-filter-bar {
   display: flex;
   justify-content: space-between;
@@ -2701,26 +2702,7 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
 .prose th, .prose td { padding: 6px 10px; border: 1px solid var(--line); text-align: left; }
 .prose th { background: var(--panel); }
 
-/* Forms and KPI strip */
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: var(--s3);
-  margin-bottom: var(--s4);
-}
-.kpi {
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius);
-  background: var(--raised);
-  padding: var(--s3) var(--s4);
-  display: grid;
-  gap: 4px;
-  align-content: start;
-}
-.kpi .label { font-size: var(--site-font-tiny); color: var(--mute); text-transform: uppercase; letter-spacing: 0.05em; }
-.kpi .val { font-size: 22px; line-height: 1.25; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: var(--s2); font-variant-numeric: tabular-nums; }
-.kpi .sub { font-size: var(--site-font-tiny); color: var(--mute); }
-
+/* Forms */
 form.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); max-width: 740px; margin: 0; }
 form.inline { display: inline-flex; gap: var(--s2); align-items: center; margin: 0; }
 textarea { width: 100%; min-height: 120px; box-sizing: border-box; font-family: var(--site-code-font); font-size: var(--site-font-small); }
@@ -3482,11 +3464,28 @@ main button.ns-icon-btn:hover {
 }
 @media (max-width: 820px) {
   .profile-layout { grid-template-columns: minmax(0, 1fr); }
-  .profile-avatar { max-width: 120px; font-size: 36px; }
+  .profile-card { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+  .profile-avatar-wrap { padding: var(--s3); }
+  .profile-avatar { width: 58px; font-size: 26px; }
+  .profile-identity { padding: var(--s3) var(--s3) var(--s3) 0; align-items: start; text-align: left; border: 0; overflow-wrap: anywhere; }
+  .profile-identity .profile-counts { flex-wrap: wrap; }
+  .profile-divider-list { grid-column: 1 / -1; }
+  .profile-divider-list:empty { display: none; }
 }
 @media (max-width: 780px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
-  .settings-menu { border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: var(--s2); }
+  .settings-menu { flex-flow: row wrap; gap: var(--s1); border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: var(--s2); }
+  .settings-menu .sm-head { flex-basis: 100%; padding: 0 0 var(--s1); }
+  .settings-menu .sm-item, .settings-menu .sm-group > summary {
+    border: 0;
+    border-radius: var(--site-radius-small);
+    margin: 0;
+    padding-inline: var(--s2);
+    font-size: var(--site-font-small);
+  }
+  .settings-menu .sm-item.active { background: var(--hover); color: var(--accent-ink); }
+  .settings-menu .sm-group[open] { flex-basis: 100%; }
+  .settings-menu .sm-group-items { flex-flow: row wrap; }
   .repo-book { grid-template-columns: minmax(0, 1fr); }
   .release-entry { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   .release-meta-col { align-items: flex-start; text-align: left; }

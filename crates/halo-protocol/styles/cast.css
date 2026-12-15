@@ -90,20 +90,13 @@ main > .actions { margin: 0 0 var(--s4); }
 .fields label.check { display: flex; align-items: center; gap: var(--s2); color: var(--fg); }
 .fields label.check input { width: auto; margin: 0; }
 @media (max-width: 640px) {
-  section.set:not(.cast-queue) > div > table { min-width: 620px; }
+  section.set > div > table:not(.record-table) { min-width: 620px; }
   td code { overflow-wrap: normal; white-space: nowrap; }
 }
 @media (max-width: 820px) {
-  .cast-queue table, .cast-queue tbody, .cast-queue tr { display: block; }
-  .cast-queue thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .cast-queue tr { padding: var(--s3); }
-  .cast-queue tr + tr { border-top: 1px solid var(--line); }
-  .cast-queue td[data-label] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; border: 0; min-width: 0; }
-  .cast-queue td[data-label]:not([data-label=""])::before { content: attr(data-label); color: var(--mute); font-size: var(--site-font-tiny); flex: 0 0 82px; }
-  .cast-queue td[data-label=""] { justify-content: flex-end; }
-  .cast-queue td[data-label=""]:empty { display: none; }
-  .cast-queue td > * { min-width: 0; max-width: 100%; }
-  .cast-queue td code { white-space: normal; overflow-wrap: anywhere; }
+  .cast-systems td .nowrap { white-space: normal; }
+  .cast-systems td form.row.inline { flex-wrap: wrap; }
+  .cast-systems select { min-width: 0; max-width: 100%; }
   .cast-queue .prio-seg .prio-btn { min-height: 30px; padding-inline: 6px; }
 }
 td .actions { justify-content: flex-end; flex-wrap: nowrap; }
@@ -131,11 +124,6 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .tile.warn { border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
 .tile.fail { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
 
-/* Filter pills */
-.fpill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; box-sizing: border-box; line-height: 1; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); color: var(--mute); text-decoration: none; font-size: var(--site-font-tiny); white-space: nowrap; cursor: pointer; }
-.fpill:hover { border-color: var(--line-strong); color: var(--fg); filter: none; }
-.fpill.on { border-color: var(--accent); color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.fpill b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Status badges & separator */
 .cast-badge-img { height: 20px; vertical-align: middle; border-radius: 3px; }

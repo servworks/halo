@@ -45,6 +45,15 @@ impl HaloWebPlugin for WarpWebPlugin {
             .collect()
     }
 
+    fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
+        match tab.split(':').next().unwrap_or(tab) {
+            "create-mesh" | "mesh" => "overview",
+            "create-enroll" | "device" => "devices",
+            "create-tunnel" => "tunnels",
+            section => section,
+        }
+    }
+
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
         let is_admin = session.is_some_and(|s| s.is_admin || s.identity.is_admin_for("warp"));
         if is_admin {
@@ -523,6 +532,104 @@ fn sync_warp_palette(snap: &WarpSnapshot) {
     set_palette_items(items);
 }
 
+#[derive(Clone)]
+struct LiveContext {
+    store: Signal<WarpStore>,
+    refresh_secs: Signal<u64>,
+    previous: Signal<u64>,
+    transport: BrowserTransport,
+    on_flash: EventHandler<Flash>,
+}
+
+#[component]
+fn RefreshControls() -> Element {
+    let LiveContext {
+        mut store,
+        mut refresh_secs,
+        mut previous,
+        transport,
+        on_flash,
+    } = use_context();
+    let mut busy = use_signal(|| false);
+    let current = store.read();
+    let Some(snap) = current.snapshot.data() else {
+        return rsx! {};
+    };
+    let secs_now = refresh_secs();
+    let live_label = match secs_now {
+        0 => "Paused".to_owned(),
+        s => format!("Live · {s}s"),
+    };
+    let ws_up = snap
+        .ops
+        .live_health
+        .as_ref()
+        .is_some_and(|h| h.ready || h.status == "ok");
+    let ready_ok = snap.ops.readyz.status == "ready" || snap.ops.readyz.status == "ok";
+    let live_tone = if secs_now == 0 {
+        StatusTone::None
+    } else if ws_up || ready_ok {
+        StatusTone::Ok
+    } else {
+        StatusTone::Warn
+    };
+
+    let (label, tone) = if busy() {
+        ("Refreshing…".to_owned(), StatusTone::None)
+    } else if current.refresh_failed {
+        ("Stale".to_owned(), StatusTone::Warn)
+    } else {
+        (live_label, live_tone)
+    };
+    rsx! {
+        div { class: "live-bar",
+            div { class: "seg", role: "group", aria_label: "Refresh interval",
+                for secs in [5u64, 15] {
+                    button {
+                        r#type: "button",
+                        class: if secs_now == secs { "on" } else { "" },
+                        aria_pressed: secs_now == secs,
+                        onclick: move |_| {
+                            refresh_secs.set(secs);
+                            previous.set(secs);
+                        },
+                        "{secs}s"
+                    }
+                }
+            }
+            LiveStatusPill {
+                label,
+                active: secs_now > 0,
+                tone,
+                on_toggle: move |_| {
+                    let next = if refresh_secs() == 0 { previous() } else { 0 };
+                    refresh_secs.set(next);
+                },
+                on_refresh: move |_| {
+                    if busy() { return; }
+                    busy.set(true);
+                    let c = transport.clone();
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        st.refresh(&c).await;
+                        if st.refresh_failed {
+                            on_flash.call(Flash::warn("Refresh failed. Showing the last snapshot."));
+                        } else if let Some(s) = st.snapshot.data() {
+                            sync_warp_palette(s);
+                            on_flash.call(Flash::info("Warp snapshot refreshed"));
+                        }
+                        store.with_mut(|current| {
+                            current.snapshot = st.snapshot;
+                            current.refresh_failed = st.refresh_failed;
+                        });
+                        busy.set(false);
+                    });
+                },
+            }
+        }
+    }
+}
+
 #[component]
 pub fn WarpView(
     transport: BrowserTransport,
@@ -534,14 +641,22 @@ pub fn WarpView(
     let mut store = use_signal(WarpStore::default);
     let mut loaded = use_signal(|| false);
     let mut route = use_signal(WarpRoute::default);
-    let mut last_seq = use_signal(|| nav_seq);
+    let mut last_seq = use_signal(|| None);
     let mut local_tab_override = use_signal(|| Option::<(String, String)>::None);
-    let mut refresh_secs = use_signal(|| 15u64);
+    let refresh_secs = use_signal(|| 15u64);
+    let previous = use_signal(|| 15u64);
     let mut poll_gen = use_signal(|| 0u64);
 
+    use_context_provider(|| LiveContext {
+        store,
+        refresh_secs,
+        previous,
+        transport: transport.clone(),
+        on_flash,
+    });
     let is_admin = session
         .as_ref()
-        .is_none_or(|s| s.is_admin || s.identity.is_admin_for("warp"));
+        .is_some_and(|s| s.is_admin || s.identity.is_admin_for("warp"));
 
     let resolve_tab_jump = |tab_str: &str| -> (WarpRoute, Option<(String, String)>) {
         if let Some(id) = tab_str.strip_prefix("mesh:") {
@@ -562,25 +677,27 @@ pub fn WarpView(
         } else if tab_str == "create-tunnel" {
             (
                 WarpRoute::Root,
-                Some(("tunnels".to_owned(), "tunnels".to_owned())),
+                Some(("tunnels".to_owned(), "create".to_owned())),
             )
         } else if tab_str == "create-mesh" {
-            (WarpRoute::Root, Some(("meshes".to_owned(), String::new())))
+            (
+                WarpRoute::Root,
+                Some(("overview".to_owned(), "create".to_owned())),
+            )
         } else {
             (WarpRoute::Root, None)
         }
     };
 
-    if nav_seq != last_seq() {
-        last_seq.set(nav_seq);
+    if Some(nav_seq) != last_seq() {
+        last_seq.set(Some(nav_seq));
         let (next_route, next_override) = resolve_tab_jump(&active_tab);
         route.set(next_route);
         local_tab_override.set(next_override);
     }
 
     let t_init = transport.clone();
-    let admin_for_effect = is_admin;
-    use_effect(move || {
+    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
         set_plugin_shortcuts(vec![
             ShortcutHint {
                 keys: "Ctrl+K".to_owned(),
@@ -591,7 +708,7 @@ pub fn WarpView(
                 label: "Switch Warp navigation tab".to_owned(),
             },
         ]);
-        if admin_for_effect && !loaded() {
+        if is_admin && !loaded() {
             loaded.set(true);
             let c = t_init.clone();
             spawn(async move {
@@ -600,16 +717,20 @@ pub fn WarpView(
                 if let Some(snap) = st.snapshot.data() {
                     sync_warp_palette(snap);
                 }
-                store.set(st);
+                store.with_mut(|current| {
+                    current.snapshot = st.snapshot;
+                    current.refresh_failed = st.refresh_failed;
+                });
             });
         }
-    });
+    }));
 
     let t_poll = transport.clone();
-    use_effect(move || {
+    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
         let secs = refresh_secs();
-        let generation = poll_gen();
-        if !admin_for_effect || secs == 0 {
+        let generation = poll_gen.peek().wrapping_add(1);
+        poll_gen.set(generation);
+        if !is_admin || secs == 0 {
             return;
         }
         let c = t_poll.clone();
@@ -617,7 +738,7 @@ pub fn WarpView(
             let ms = secs * 1000;
             loop {
                 halo_plugin::kit::sleep_ms(ms as u32).await;
-                if poll_gen() != generation || refresh_secs() != secs {
+                if poll_gen() != generation {
                     break;
                 }
                 let mut st = store.read().clone();
@@ -625,10 +746,13 @@ pub fn WarpView(
                 if let Some(snap) = st.snapshot.data() {
                     sync_warp_palette(snap);
                 }
-                store.set(st);
+                store.with_mut(|current| {
+                    current.snapshot = st.snapshot;
+                    current.refresh_failed = st.refresh_failed;
+                });
             }
         });
-    });
+    }));
 
     if let Some(s) = &session
         && !(s.is_admin || s.identity.is_admin_for("warp"))
@@ -663,13 +787,6 @@ pub fn WarpView(
         }
     };
 
-    let secs_now = refresh_secs();
-    let live_label = match secs_now {
-        0 => "Paused".to_owned(),
-        s => format!("Live · {s}s"),
-    };
-    let t_manual = transport.clone();
-
     match &current.snapshot {
         LoadState::Idle | LoadState::Loading => rsx! {
             PageBand { title: "Meshes".to_owned(), icon: "globe".to_owned() }
@@ -683,21 +800,7 @@ pub fn WarpView(
             let snap_owned = snap.clone();
             let minted_opt = current.last_minted.clone();
             let cur_route = route();
-            let ws_up = snap
-                .ops
-                .live_health
-                .as_ref()
-                .is_some_and(|h| h.ready || h.status == "ok");
-            let ready_ok = snap.ops.readyz.status == "ready" || snap.ops.readyz.status == "ok";
-            let live_tone = if secs_now == 0 {
-                StatusTone::None
-            } else if ws_up || ready_ok {
-                StatusTone::Ok
-            } else {
-                StatusTone::Warn
-            };
-
-            let body = match cur_route {
+            match cur_route {
                 WarpRoute::ManagedMesh { id, tab } => {
                     rsx! {
                         meshes::ManagedMeshWorkspace {
@@ -807,6 +910,7 @@ pub fn WarpView(
                     },
                     _ => rsx! {
                         meshes::MeshesOverview {
+                            open_create: initial_sub.as_deref() == Some("create"),
                             transport,
                             store,
                             snap: snap_owned,
@@ -816,45 +920,6 @@ pub fn WarpView(
                         }
                     },
                 },
-            };
-
-            rsx! {
-                div { class: "live-bar",
-                    for (secs, lbl) in [(5u64, "5s"), (15u64, "15s")] {
-                        button {
-                            r#type: "button",
-                            class: if secs_now == secs { "fpill on" } else { "fpill" },
-                            onclick: move |_| {
-                                refresh_secs.set(secs);
-                                poll_gen.set(poll_gen().wrapping_add(1));
-                            },
-                            "{lbl}"
-                        }
-                    }
-                    LiveStatusPill {
-                        label: live_label,
-                        active: secs_now > 0,
-                        tone: live_tone,
-                        on_toggle: Some(EventHandler::new(move |_| {
-                            let next = if refresh_secs() == 0 { 15 } else { 0 };
-                            refresh_secs.set(next);
-                            poll_gen.set(poll_gen().wrapping_add(1));
-                        })),
-                        on_refresh: Some(EventHandler::new(move |_| {
-                            let c = t_manual.clone();
-                            spawn(async move {
-                                let mut st = store.read().clone();
-                                st.refresh(&c).await;
-                                if let Some(s) = st.snapshot.data() {
-                                    sync_warp_palette(s);
-                                }
-                                store.set(st);
-                                on_flash.call(Flash::info("Warp snapshot refreshed"));
-                            });
-                        })),
-                    }
-                }
-                {body}
             }
         }
     }

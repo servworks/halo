@@ -32,7 +32,16 @@ td .actions { justify-content: flex-end; flex-wrap: nowrap; gap: var(--s2); disp
 .cred-row { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); flex-wrap: wrap; }
 .cred-row code { padding: 4px 8px; background: var(--bg); border-radius: var(--site-radius-small); user-select: all; }
 .endpoint-strip { display: flex; gap: var(--s3); flex-wrap: wrap; align-items: center; font-size: var(--site-font-small); color: var(--mute); margin: 0 0 var(--s4); }
-.endpoint-strip code { color: var(--fg); }
+.endpoint-strip code { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
+.endpoint-strip .cli-popover { margin-inline-start: auto; }
+.tb > details.reveal { margin: 0; }
+.tb > details.reveal[open] { flex: 1 0 100%; }
+.tb > details.reveal > summary { box-sizing: border-box; min-height: 34px; padding-block: 0; font-size: var(--site-font-small); }
+@media (max-width: 540px) {
+  .endpoint-strip { gap: var(--s2); }
+  .endpoint-strip .cli-popover { margin-left: 0; }
+  .tb > .filter-field { flex-basis: 100%; }
+}
 .warn-note { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--raised)); border-radius: var(--site-radius); padding: var(--s3) var(--s4); margin-bottom: var(--s4); font-size: var(--site-font-small); }
 .storage-breakdown { padding: var(--s3) var(--s4); margin-bottom: var(--s4); }
 details.cli-popover { position: relative; margin: 0; }

@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use halo_core::format::{format_bytes, parse_iso_to_epoch};
 use halo_plugin::{
     kit::{
-        Badge, ConfirmButton, CopyButton, LiveStatusPill, PageBand, StatusDot, copy_to_clipboard,
+        Badge, ConfirmButton, CopyButton, LiveStatusPill, PageBand, StatusDot, copy_with_feedback,
     },
     web::BrowserTransport,
 };
@@ -1345,8 +1345,7 @@ pub fn LogView(
                     r#type: "button",
                     class: "ghost small",
                     onclick: move |_| {
-                        copy_to_clipboard(&text_copy);
-                        on_flash.call(Flash::info("plain log copied to clipboard"));
+                        copy_with_feedback(&text_copy, on_flash, "plain log copied to clipboard");
                     },
                     "Copy"
                 }

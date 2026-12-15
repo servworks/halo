@@ -194,14 +194,11 @@ pub fn BucketObjectsView(
         }
 
         div { class: "tb",
-            div { class: "joined",
-                input {
+            halo_plugin::kit::FilterField {
                     placeholder: "Filter objects…",
                     value: "{current.object_filter}",
-                    oninput: move |e| store.write().object_filter = e.value(),
+                    on_filter: move |value| store.write().object_filter = value,
                 }
-                button { r#type: "button", class: "ghost", "Filter" }
-            }
             div { class: "seg",
                 button {
                     r#type: "button",

@@ -37,6 +37,7 @@ impl<T> LoadState<T> {
 #[derive(Debug, Clone, Default)]
 pub struct WarpStore {
     pub snapshot: LoadState<WarpSnapshot>,
+    pub refresh_failed: bool,
     pub device_filter: String,
     pub device_network: String,
     pub search_query: String,
@@ -95,7 +96,9 @@ impl WarpStore {
         if !had_data {
             self.snapshot = LoadState::Loading;
         }
-        match api.get_json::<WarpSnapshot>("/bff/v1/warp/snapshot").await {
+        let result = api.get_json::<WarpSnapshot>("/bff/v1/warp/snapshot").await;
+        self.refresh_failed = result.is_err();
+        match result {
             Ok(snap) => self.snapshot = LoadState::Ready(snap),
             Err(err) => {
                 if !had_data {
@@ -1058,12 +1061,17 @@ mod tests {
                 UiError::upstream("transient error"),
             );
 
+            api.push_json("GET", "/bff/v1/warp/snapshot", &snap);
             let mut store = WarpStore::default();
             store.refresh(&api).await;
+            assert!(!store.refresh_failed);
             assert!(matches!(store.snapshot, LoadState::Ready(ref s) if s.stats.networks == 2));
 
             store.refresh(&api).await;
             assert!(matches!(store.snapshot, LoadState::Ready(ref s) if s.stats.networks == 2));
+            assert!(store.refresh_failed);
+            store.refresh(&api).await;
+            assert!(!store.refresh_failed);
         });
     }
 }
