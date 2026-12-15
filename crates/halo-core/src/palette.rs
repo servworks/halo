@@ -146,7 +146,7 @@ impl PaletteState {
             (
                 "act:style-pixel",
                 "Style: Pixel",
-                "Pixel type, stepped edges and mosaic motion",
+                "Flat controls, pixel type and mosaic motion",
                 "palette",
                 "action:style:pixel",
             ),

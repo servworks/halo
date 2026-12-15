@@ -57,9 +57,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if (target !== button) {
       dismiss();
       target = button;
-      reticle.className = root.dataset.style === "tsugumori" ? "ts-reticle" : "pixel-feedback";
+      const pixel = root.dataset.style !== "tsugumori";
+      reticle.className = pixel ? "pixel-feedback" : "ts-reticle";
+      reticle.style.borderRadius = pixel ? getComputedStyle(button).borderRadius : "";
       reticle.classList.toggle("danger", button.matches(".danger"));
-      reticle.classList.toggle("solid", button.matches(".primary, .clone-pop > summary, header nav .on, .account-choice[aria-pressed=true], details.reveal:not(.ghost,.danger) > summary"));
+      const solid = button.matches(".primary, .clone-pop > summary, details.reveal:not(.ghost,.danger) > summary");
+      reticle.classList.toggle("solid", solid || (!pixel && button.matches("header nav .on, .account-choice[aria-pressed=true]")));
       (button.closest("dialog") || document.body).append(reticle);
       bounds.observe(button);
       state.observe(button, {attributes:true, attributeFilter:["disabled", "aria-disabled", "inert"]});

@@ -57,7 +57,7 @@ pub fn ThemeView() -> Element {
         (
             StylePreset::Pixel,
             "sw-pixel",
-            "Pixel type, stepped edges and mosaic motion",
+            "Flat controls, pixel type and mosaic motion",
         ),
         (
             StylePreset::Tsugumori,
