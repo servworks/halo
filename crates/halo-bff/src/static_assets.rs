@@ -317,7 +317,8 @@ pub async fn serve_css(
     (StatusCode::OK, headers, state.assets.css_body.clone()).into_response()
 }
 
-const INIT_JS: &str = r#"(function(){
+const INIT_JS: &str = concat!(
+    r#"(function(){
   var COOKIE="bresilla_hue", KEY="accent-hue", ZCOOKIE="bresilla_zoom", ZKEY="site-zoom", TCOOKIE="bresilla_theme", TKEY="site-theme", SCOOKIE="bresilla_style", SKEY="site-style";
   var host=location.hostname||"";
   var shared=host==="bresilla.com"||host.endsWith(".bresilla.com");
@@ -335,24 +336,25 @@ const INIT_JS: &str = r#"(function(){
     var saved=validate(readStorage(key))??validate(fallback), common=validate(readCookie(cookie));
     return shared?(common??saved):(saved??common);
   }
-  function validLock(v){return v==="0"||v==="1"?v:null;}
   function syncPrefs(reload){
     var legacy={};
     try{legacy=JSON.parse(readStorage("halo_prefs"))||{};}catch(_){}
     var theme=preference(TCOOKIE,TKEY,validTheme,legacy.theme)||"system";
     var style=preference(SCOOKIE,SKEY,validStyle,legacy.style)||"halo";
-    var lock=preference("bresilla_hue_lock","site-hue-lock",validLock,legacy.hue_locked?"1":"0");
+    // Only an explicit Fixed selection persists across reloads.
+    var mode=shared?readCookie("bresilla_accent_mode"):readStorage("site-accent-mode");
+    var fixed=mode==="fixed";
     var hue=preference(COOKIE,KEY,valid,String(legacy.accent_hue));
     var zoom=preference(ZCOOKIE,ZKEY,validZoom,legacy.zoom_pct/100)||1;
-    if(hue===null||(reload&&lock==="0")){
+    if(hue===null||(reload&&!fixed)){
       hue=String(hue===null?Math.floor(Math.random()*360):(Number(hue)+72+Math.floor(Math.random()*217))%360);
-      writeCookie(COOKIE,hue,lock==="1"?31536000:0);
     }
+    if(valid(readCookie(COOKIE))!==hue)writeCookie(COOKIE,hue,fixed?31536000:0);
     if(theme==="system")root.removeAttribute("data-theme");
     else root.setAttribute("data-theme",theme);
     if(style==="halo")root.removeAttribute("data-style");
     else root.setAttribute("data-style",style);
-    root.dataset.hueLock=lock;
+    root.dataset.hueLock=fixed?"1":"0";
     root.dataset.hue=hue;
     root.style.setProperty("--accent","hsl("+hue+" 65% 50%)");
     if(zoom===1)root.style.removeProperty("zoom");
@@ -360,18 +362,19 @@ const INIT_JS: &str = r#"(function(){
     writeStorage(TKEY,theme);
     writeStorage(SKEY,style);
     writeStorage(KEY,hue);
-    writeStorage("site-hue-lock",lock);
+    writeStorage("site-accent-mode",fixed?"fixed":"shuffle");
     writeStorage(ZKEY,zoom.toFixed(2));
-    writeStorage("halo_prefs",JSON.stringify({theme:theme,style:style,accent_hue:Number(hue),hue_locked:lock==="1",zoom_pct:Math.round(zoom*100)}));
+    writeStorage("halo_prefs",JSON.stringify({theme:theme,style:style,accent_hue:Number(hue),hue_locked:fixed,zoom_pct:Math.round(zoom*100)}));
     window.dispatchEvent(new Event("halo-prefs"));
   }
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
-  syncPrefs(!nav||nav.type==="reload");
+  syncPrefs(nav?nav.type==="reload":performance.navigation?.type===1);
   function refreshPrefs(){syncPrefs(false);}
   if(shared&&window.cookieStore)window.cookieStore.addEventListener("change",refreshPrefs);
   window.addEventListener("focus",refreshPrefs);
+  window.addEventListener("pageshow",function(e){if(e.persisted)refreshPrefs();});
   window.addEventListener("storage",function(e){
-    if([TKEY,SKEY,KEY,ZKEY,"site-hue-lock"].includes(e.key))refreshPrefs();
+    if([TKEY,SKEY,KEY,ZKEY,"site-accent-mode"].includes(e.key))refreshPrefs();
   });
   function setZoom(z){
     var value=Math.min(2,Math.max(0.7,z)).toFixed(2);
@@ -524,7 +527,9 @@ const INIT_JS: &str = r#"(function(){
     }
   });
 })();
-"#;
+"#,
+    include_str!("tsugumori.js")
+);
 
 pub async fn serve_asset(
     State(state): State<Arc<AppState>>,

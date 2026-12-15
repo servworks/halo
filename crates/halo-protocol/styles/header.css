@@ -113,7 +113,7 @@ header .site-account > div:has(.account-appearance) {
   max-width: 94vw;
 }
 @container site-header (max-width: 330px) {
-  header .site-account > div:has(.account-appearance) { right: -32px; }
+  header nav:not(:empty) ~ .who .site-account > div:has(.account-appearance) { right: -32px; }
 }
 .account-appearance { display: grid; gap: var(--s2); padding: 6px; }
 .account-caption { color: var(--mute); font-size: var(--site-font-tiny); }

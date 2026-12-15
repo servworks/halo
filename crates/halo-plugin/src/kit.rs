@@ -1148,9 +1148,8 @@ fn AccountAppearance() -> Element {
     };
     let current = ctx.prefs.read();
     rsx! {
-        hr { class: "acct-sep" }
         div { class: "account-appearance",
-            div { class: "account-caption", "Theme" }
+            div { class: "account-caption", "Theme & style" }
             div { class: "account-styles", role: "group", aria_label: "Theme",
                 for style in [StylePreset::Halo, StylePreset::Tsugumori, StylePreset::Material] {
                     button {
@@ -1305,11 +1304,13 @@ pub fn Header(
                         }
                     }
                     details { class: "site-account",
-                        summary { aria_label: "{user_label} account",
+                        summary { aria_label: "{user_label} account", title: "Account, theme & style",
                             Icon { name: "user".to_owned(), size: 18 }
                         }
                         div {
                             span { class: "mute", "{user_label}" }
+                            hr { class: "acct-sep" }
+                            AccountAppearance {}
                             if !account_tabs.is_empty() {
                                 hr { class: "acct-sep" }
                                 for (akey, alabel) in account_tabs {
@@ -1335,13 +1336,18 @@ pub fn Header(
                                     }
                                 }
                             }
-                            AccountAppearance {}
                             hr { class: "acct-sep" }
                             a { class: "item", href: "{sign_out_url}", "Sign out" }
                         }
                     }
                 } else {
                     a { class: "item", href: "{login_url}", "Sign in" }
+                    details { class: "site-account",
+                        summary { aria_label: "Theme & style", title: "Theme & style",
+                            Icon { name: "palette".to_owned(), size: 18 }
+                        }
+                        div { AccountAppearance {} }
+                    }
                 }
             }
         }

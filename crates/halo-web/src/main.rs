@@ -103,6 +103,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         let zoom_f = (prefs.zoom_pct as f64) / 100.0;
         let zoom_str = format!("{zoom_f:.2}");
         let hue_str = prefs.accent_hue.to_string();
+        let accent_mode = if prefs.hue_locked { "fixed" } else { "shuffle" };
         let hue_lock_str = if prefs.hue_locked { "1" } else { "0" };
         if let Ok(Some(storage)) = win.local_storage() {
             if let Ok(json) = serde_json::to_string(prefs) {
@@ -111,7 +112,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             let _ = storage.set_item("site-theme", theme_str);
             let _ = storage.set_item("site-style", style_str);
             let _ = storage.set_item("accent-hue", &hue_str);
-            let _ = storage.set_item("site-hue-lock", hue_lock_str);
+            let _ = storage.set_item("site-accent-mode", accent_mode);
             let _ = storage.set_item("site-zoom", &zoom_str);
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
@@ -122,7 +123,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             &hue_str,
             if prefs.hue_locked { 31_536_000 } else { 0 },
         );
-        write_shared_cookie(&win, "bresilla_hue_lock", hue_lock_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_accent_mode", accent_mode, 31_536_000);
         write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()

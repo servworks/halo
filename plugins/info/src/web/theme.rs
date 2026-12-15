@@ -153,7 +153,7 @@ pub fn ThemeView() -> Element {
                             for (name, hue) in HUE_SWATCHES {
                                 {
                                     let h = *hue;
-                                    let active = cur.hue_locked && cur.accent_hue == h;
+                                    let active = cur.accent_hue == h;
                                     rsx! {
                                         button {
                                             r#type: "button",
@@ -162,7 +162,7 @@ pub fn ThemeView() -> Element {
                                             aria_label: "{name}",
                                             aria_pressed: "{active}",
                                             style: "background: hsl({h} 65% 50%);",
-                                            onclick: move |_| set_hue(h, true),
+                                            onclick: move |_| set_hue(h, cur.hue_locked),
                                         }
                                     }
                                 }
@@ -178,7 +178,7 @@ pub fn ThemeView() -> Element {
                             value: "{cur.accent_hue}",
                             oninput: move |e| {
                                 if let Ok(v) = e.value().parse::<u16>() {
-                                    set_hue(v, true);
+                                    set_hue(v, cur.hue_locked);
                                 }
                             },
                         }
