@@ -1,4 +1,3 @@
-.band .diag-btn { height: 34px; }
 form:has(input[name=kind][value=btrbk]:checked) .for-restic,
 form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 .key-box { display: flex; gap: var(--s2); align-items: flex-start; }
@@ -11,7 +10,6 @@ form:has(input[name=kind][value=restic]:checked) .for-btrbk { display: none; }
 /* Section header with inline filter chips */
 section.set > h3.set-head-flex { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .fpills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); }
 
 /* NixOS revision cell */
 .sys-rev { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -83,7 +81,7 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
 .sw-halo, .sw-halo > span { border: 1px solid var(--line); border-radius: 8px; }
 .sw-halo { font-family: "Goku", monospace; background: color-mix(in srgb, var(--accent) var(--tint), var(--bg)); }
 .sw-halo i { border-radius: 4px; }
-.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase; }
+.sw-tsugumori { font-family: "Victor Mono", "Halo Plex", monospace; text-transform: uppercase; }
 .sw-tsugumori .sample-nav { background: var(--sample-primary); color: var(--sample-ink); font-weight: 600; }
 .sw-tsugumori .sample-panel {
   --mark: linear-gradient(var(--sample-primary) 0 0);

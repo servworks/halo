@@ -106,7 +106,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   // One non-interactive reticle spans buttons, including those in scrolling tab strips.
   const control = "button, [role=button], .btn, .gbtn, .id-btn, .fpill, .iconbtn, .repo-rss-btn, " +
-    ".split-btn-act, .tabs > a, .seg > a, .site-account > summary, details.reveal > summary";
+    ".split-btn-act, .blob-icon-btn, .ns-icon-btn, .ns-subcard, .ns-tree-link, .cast-folder, .id-side-link, " +
+    ".branch-btn, .addfile-btn, .clone-pop > summary, .tabs > a, .seg > a, .site-account > summary, " +
+    "details.reveal > summary, details.menu > summary";
   const disabled = ":disabled, [aria-disabled=true], [inert]";
   const reticle = document.createElement("div");
   reticle.className = "ts-reticle";
@@ -149,7 +151,7 @@ document.addEventListener("DOMContentLoaded", () => {
       dismiss();
       target = button;
       reticle.classList.toggle("danger", button.matches(".danger"));
-      reticle.classList.toggle("solid", button.matches(".primary, header nav .on, .account-choice[aria-pressed=true], details.reveal:not(.ghost,.danger) > summary"));
+      reticle.classList.toggle("solid", button.matches(".primary, .clone-pop > summary, header nav .on, .account-choice[aria-pressed=true], details.reveal:not(.ghost,.danger) > summary"));
       (button.closest("dialog") || document.body).append(reticle);
       bounds.observe(button);
       state.observe(button, {attributes:true, attributeFilter:["disabled", "aria-disabled", "inert"]});

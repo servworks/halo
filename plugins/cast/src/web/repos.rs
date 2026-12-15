@@ -860,7 +860,7 @@ fn RepoDetailView(
             if is_admin && repo.enabled {
                 button {
                     r#type: "button",
-                    class: "small",
+                    class: "primary",
                     onclick: move |_| {
                         let client = c_trig.clone();
                         let req = TriggerRunReq {
@@ -1241,6 +1241,7 @@ fn RepoDetailView(
                                 button {
                                     r#type: "button",
                                     class: "{cls}",
+                                    aria_pressed: status_pill() == key,
                                     onclick: move |_| status_pill.set(k.clone()),
                                     "{lbl}"
                                     b { "{cnt}" }
@@ -1268,7 +1269,7 @@ fn RepoDetailView(
                             value: "{branch_filter}",
                             oninput: move |e| branch_filter.set(e.value()),
                         }
-                        button { r#type: "submit", class: "ghost small", "Fetch" }
+                        button { r#type: "submit", class: "ghost", "Fetch" }
                     }
                 }
                 if filtered_runs.is_empty() {
@@ -1280,7 +1281,7 @@ fn RepoDetailView(
                         }
                     }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "build" }
@@ -1307,7 +1308,7 @@ fn RepoDetailView(
                                     );
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Build",
                                                 a {
                                                     href: "#",
                                                     onclick: move |e| {
@@ -1323,11 +1324,13 @@ fn RepoDetailView(
                                                     "{run_label(b.number, &b.id)}"
                                                 }
                                             }
-                                            td { Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
-                                            td { "{target}" }
-                                            td { code { "{short_sha}" } }
-                                            td { span { class: "mute", "{fmt_when(&b.created_at)}" } }
-                                            td { class: "num", "{took}" }
+                                            td { "data-label": "Status", Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
+                                            td { "data-label": "Target", "{target}" }
+                                            td { "data-label": "Commit",
+                                                if short_sha.is_empty() { "—" } else { code { "{short_sha}" } }
+                                            }
+                                            td { "data-label": "Started", span { class: "mute", "{fmt_when(&b.created_at)}" } }
+                                            td { "data-label": "Took", class: "num", "{took}" }
                                         }
                                     }
                                 }

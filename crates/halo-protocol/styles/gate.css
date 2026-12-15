@@ -27,50 +27,14 @@
 .id-title a { color: var(--mute); text-decoration: none; font-weight: 500; }
 .id-title a:hover { color: var(--accent-ink); text-decoration: underline; }
 .id-sep { color: var(--mute); opacity: 0.55; }
-.id-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.id-actions > input:not([type=checkbox]):not([type=radio]),
-.id-actions select { height: 34px; padding: 0 10px; font-size: var(--site-font-small); }
-.id-actions .filter-field { min-width: min(220px, 100%); }
+.id-actions { display: inline-flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.id-actions:has(.filter-field) { flex: 1 1 560px; justify-content: flex-end; }
+.id-actions .filter-field { min-width: min(220px, 100%); max-width: 440px; }
 .id-actions .seg { max-width: 100%; }
 @media (max-width: 640px) {
-  .id-actions:has(.filter-field) { width: 100%; gap: var(--s2); }
-  .id-actions .filter-field { flex-basis: 100%; }
+  .id-actions:has(.filter-field) { width: 100%; justify-content: flex-start; }
+  .id-actions .filter-field { flex-basis: 100%; max-width: none; }
 }
-.id-actions .id-btn { height: 34px; }
-
-.id-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: var(--id-radius-sm);
-  background: var(--raised);
-  color: var(--fg);
-  font-size: var(--site-font-tiny);
-  font-weight: 500;
-  line-height: 1;
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
-}
-.id-btn svg { width: 13px; height: 13px; flex-shrink: 0; }
-.id-btn:hover { border-color: var(--line-strong); background: var(--id-hover); color: var(--fg); text-decoration: none; filter: none; }
-.id-btn.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.id-btn.primary:hover { background: var(--accent); color: var(--on-accent); filter: brightness(1.06); }
-.id-btn.ghost { background: transparent; border-color: transparent; color: var(--mute); }
-.id-btn.ghost:hover { background: var(--id-hover); border-color: var(--line); color: var(--fg); }
-.id-btn.danger {
-  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
-  background: color-mix(in srgb, var(--bad) 10%, var(--raised));
-  color: var(--bad);
-}
-.id-btn.danger:hover { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, var(--raised)); }
-
 /* Identity hero strip and SSO app launcher grid */
 .id-self-card {
   display: flex;
@@ -278,21 +242,7 @@
 .id-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .id-field.span2 { grid-column: 1 / -1; }
 .id-field label { font-size: var(--site-font-tiny); color: var(--mute); font-weight: 500; }
-.id-field input,
-.id-field select,
-.id-field textarea {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: var(--id-radius-sm);
-  background: var(--panel);
-  color: var(--fg);
-  font-size: var(--site-font-small);
-  padding: 7px 10px;
-}
-.id-field input:focus,
-.id-field select:focus,
-.id-field textarea:focus { outline: none; border-color: var(--accent); }
+.id-field :is(input, select, textarea) { width: 100%; min-width: 0; }
 
 .id-secret-banner {
   border: 1px solid color-mix(in srgb, var(--ok) 48%, var(--line));

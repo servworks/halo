@@ -126,48 +126,11 @@ a.row-link:hover { color: var(--accent-ink); text-decoration: underline; }
   background: color-mix(in srgb, var(--accent) 18%, var(--panel));
 }
 
-.gbtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
-  background: var(--raised);
-  color: var(--fg);
-  font-size: var(--site-font-small);
-  font-weight: 500;
-  line-height: 1;
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
-}
-.gbtn svg { width: 14px; height: 14px; flex-shrink: 0; }
-.gbtn:hover { border-color: var(--line-strong); background: var(--git-hover); color: var(--fg); filter: none; }
-.gbtn.sm { height: 30px; padding: 0 10px; font-size: var(--site-font-tiny); }
-.gbtn.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.gbtn.primary:hover { filter: brightness(1.06); color: var(--on-accent); background: var(--accent); }
-.gbtn.danger {
-  border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
-  background: color-mix(in srgb, var(--bad) 10%, var(--raised));
-  color: var(--bad);
-}
-.gbtn.danger:hover {
-  border-color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 18%, var(--raised));
-  filter: none;
-}
 .gbtn.on {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, var(--raised));
   color: var(--accent-ink);
 }
-.gbtn.ghost { background: transparent; border-color: transparent; color: var(--mute); }
-.gbtn.ghost:hover { background: var(--git-hover); border-color: var(--line); color: var(--fg); filter: none; }
 
 .token-banner {
   border: 1px solid var(--accent);
@@ -192,70 +155,12 @@ a.row-link:hover { color: var(--accent-ink); text-decoration: underline; }
   font-size: var(--site-font-small);
 }
 
-/* Toolbars, search bars, BresillaUI custom selects, and filter pills */
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-  align-items: center;
-  margin: 0 0 var(--s3);
-}
-.toolbar .joined { display: flex; flex: 1 1 260px; min-width: 0; margin: 0; align-items: stretch; }
-.toolbar .joined input {
-  flex: 1;
-  min-width: 0;
-  height: 34px;
-  padding: 0 11px;
-  margin: 0;
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  font-size: var(--site-font-small);
-}
-.toolbar .joined select,
-.toolbar .joined .pick .pick-button {
-  height: 34px;
-  padding: 0 10px;
-  margin: 0;
-  width: auto;
-  min-width: 120px;
-  border-radius: 0;
-  border-left: 0;
-  font-size: var(--site-font-small);
-  box-sizing: border-box;
-}
-.toolbar .joined .pick { display: flex; align-items: stretch; }
-.toolbar .joined > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  margin: 0;
-  box-sizing: border-box;
-  border-left: 0;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  font-size: var(--site-font-small);
-  line-height: 1;
-}
-.toolbar .joined > button svg { width: 15px; height: 15px; flex: none; }
-.toolbar > details.reveal { margin: 0; flex: 0 0 auto; }
-.toolbar > details.reveal > summary {
-  height: 34px;
-  padding: 0 12px;
-  box-sizing: border-box;
-  font-size: var(--site-font-small);
-  line-height: 1;
-  white-space: nowrap;
-}
-.toolbar > details.reveal[open] { flex: 1 0 100%; }
-
+/* Inline selects */
 form.inline select,
 .inline select,
 form.inline .pick .pick-button,
 .inline .pick .pick-button {
-  height: 30px;
+  height: var(--control-compact);
   padding: 0 10px;
   min-width: 110px;
   font-size: var(--site-font-small);
@@ -269,80 +174,19 @@ form.inline .pick .pick-button svg,
   height: 14px;
 }
 
-.filter-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--s4); align-items: center; }
-.fpill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  box-sizing: border-box;
-  line-height: 1;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--mute);
-  text-decoration: none;
-  font-size: var(--site-font-tiny);
-  white-space: nowrap;
-}
-.fpill svg { width: 13px; height: 13px; flex: none; }
-.fpill:hover { border-color: var(--line-strong); color: var(--fg); }
-.fpill.on {
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.fpill b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s4); }
 
-/* Edge-to-edge full-bleed page bands, repository header, and native site-ui tabs */
-.band .head { padding-block: 10px 6px; }
-.band:not(:has(.tabs)) .head { padding-block: 12px; }
-.band .title > svg { width: 19px; height: 19px; color: var(--accent-ink); }
-.band .tabs { margin: 0; border-bottom: 0; }
+/* Repository header */
 .band.band-center .tabs { justify-content: center; }
-.band .tabs a svg,
-.band .tabs button svg { width: 15px; height: 15px; flex: none; }
-.tabs a svg,
-.tabs button svg { width: 15px; height: 15px; flex: none; }
-.tabs a .count,
-.tabs button .count,
-.band .tabs a .count,
-.band .tabs button .count {
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
-  color: var(--mute);
-  border: 0;
-  font-weight: 500;
-}
-.tabs a.on .count,
-.tabs button.on .count,
-.band .tabs a.on .count,
-.band .tabs button.on .count {
-  background: color-mix(in srgb, var(--fg) 14%, transparent);
-  color: var(--fg);
-}
-.tabs a .count.warn,
-.tabs button .count.warn,
-.band .tabs a .count.warn,
-.band .tabs button .count.warn {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  color: var(--warn);
-}
-.seg a.on,
-.seg button.on {
-  background: var(--git-active);
-  color: var(--fg);
-  border-color: var(--line);
-}
-
 .repo-band .repo-title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--s3);
   flex-wrap: wrap;
-  padding: 12px 0 6px;
+  min-height: var(--site-context-height);
+  box-sizing: border-box;
+  padding-block: 4px;
 }
 .repo-title-main {
   display: flex;
@@ -423,11 +267,11 @@ form.inline .pick .pick-button svg,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: var(--control-compact);
+  height: var(--control-compact);
   box-sizing: border-box;
   border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
+  border-radius: var(--site-radius);
   background: var(--raised);
   color: var(--mute);
   text-decoration: none;
@@ -438,12 +282,12 @@ form.inline .pick .pick-button svg,
 .split-btn {
   display: inline-flex;
   align-items: stretch;
-  height: 30px;
+  height: var(--control-compact);
   box-sizing: border-box;
   border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
+  border-radius: var(--site-radius);
   background: var(--raised);
-  font-size: var(--site-font-tiny);
+  font-size: var(--site-font-small);
   line-height: 1;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
@@ -713,10 +557,10 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
   display: inline-flex;
   align-items: center;
   width: 210px;
-  height: 32px;
+  height: var(--control-height);
   box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--site-radius);
   background: var(--raised);
 }
 .goto-file-box:focus-within { border-color: var(--accent); }
@@ -788,26 +632,7 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
 /* Gitea-style Branch/Tag dropdown picker and Add File floating menu */
 .branch-pop,
 .addfile-pop { position: relative; display: inline-block; }
-.branch-btn,
-.addfile-btn {
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
-  background: var(--raised);
-  color: var(--fg);
-  font-size: var(--site-font-small);
-  font-weight: 500;
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
-  transition: border-color 120ms ease, background 120ms ease;
-}
+.branch-btn, .addfile-btn { list-style: none; user-select: none; white-space: nowrap; }
 .branch-btn::-webkit-details-marker,
 .addfile-btn::-webkit-details-marker { display: none; }
 .branch-btn:hover,
@@ -1053,8 +878,8 @@ main button.addfile-item:hover,
 .code-toolbar .pick { border: 0; padding: 0; background: transparent; }
 .code-toolbar select,
 .code-toolbar .pick .pick-button {
-  height: 32px;
-  padding: 0 9px;
+  height: var(--control-height);
+  padding: 0 var(--control-inset);
   min-width: 110px;
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
@@ -1063,12 +888,12 @@ main button.addfile-item:hover,
   font-size: var(--site-font-small);
   box-sizing: border-box;
 }
-.code-toolbar .gbtn.sm { height: 32px; padding: 0 9px; gap: 5px; font-size: var(--site-font-small); }
+.code-toolbar .gbtn.sm { height: var(--control-height); padding: 0 var(--control-inset); gap: 6px; font-size: var(--site-font-small); }
 .code-toolbar details.reveal { margin: 0; }
 .code-toolbar details.reveal > summary {
-  height: 32px;
-  padding: 0 9px;
-  gap: 5px;
+  height: var(--control-height);
+  padding: 0 var(--control-inset);
+  gap: 6px;
   box-sizing: border-box;
   border-radius: var(--git-radius-sm);
   font-size: var(--site-font-small);
@@ -1393,19 +1218,9 @@ main button.addfile-item:hover,
 .clone-pop { position: relative; display: inline-block; }
 .clone-pop > summary {
   list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  box-sizing: border-box;
-  border: 1px solid var(--accent);
-  border-radius: var(--git-radius-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--site-font-small);
-  font-weight: 500;
-  cursor: pointer;
+  border: 1px solid var(--action, var(--accent));
+  background: var(--action, var(--accent));
+  color: var(--action-ink, var(--on-accent));
   user-select: none;
   white-space: nowrap;
 }
@@ -1902,7 +1717,6 @@ main button.addfile-item:hover,
 .gbox:has(.branch-pop) > .gbox-head,
 .gbox:has(.pick.open) > .gbox-head { border-radius: calc(var(--git-radius) - 1px) calc(var(--git-radius) - 1px) 0 0; }
 .dash-side .filter-pills { gap: 4px; }
-.dash-side .fpill { padding: 3px 7px; font-size: 11px; }
 .gbox-head {
   display: flex;
   align-items: center;
@@ -1926,18 +1740,9 @@ main button.addfile-item:hover,
 .gbox-row details.reveal,
 .inline-actions > details.reveal,
 .code-head details.reveal { margin: 0; }
-.gbox-head details.reveal > summary {
-  height: 30px;
-  padding: 0 11px;
-  box-sizing: border-box;
-  border-radius: var(--git-radius-sm);
-  font-size: var(--site-font-small);
-  line-height: 1;
-}
 .gbox-head details.reveal[open] { flex: 1 0 100%; }
 .gbox-head-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .gbox-body > details.reveal { margin: 0; }
-.gbox-body > details.reveal > summary { height: 32px; padding: 0 12px; font-size: var(--site-font-small); }
 .gbox-row {
   display: flex;
   align-items: center;
@@ -2211,7 +2016,6 @@ main button.addfile-item:hover,
   border-bottom: 1px solid var(--line);
 }
 .release-switch-bar details.reveal { margin: 0; }
-.release-switch-bar details.reveal > summary { height: 32px; padding: 0 11px; font-size: var(--site-font-small); }
 .release-list { display: flex; flex-direction: column; gap: var(--s5); }
 .release-entry {
   display: grid;
@@ -2755,7 +2559,7 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
 }
 .code-head details.reveal > summary {
   width: 26px;
-  height: 26px;
+  min-height: 26px;
   padding: 0;
   gap: 0;
   justify-content: center;
@@ -3330,9 +3134,9 @@ main button.ns-icon-btn:hover {
 }
 .ns-tree-filter {
   width: 100%;
-  height: 30px;
+  height: var(--control-height);
   margin: 0 0 8px;
-  padding: 0 9px;
+  padding: 0 var(--control-inset);
   box-sizing: border-box;
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
@@ -3479,7 +3283,7 @@ main button.ns-icon-btn:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
+  height: calc(var(--control-compact) - 6px);
   padding: 0 9px;
   border-radius: calc(var(--git-radius-sm) - 2px);
   border: 0;

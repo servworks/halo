@@ -637,10 +637,9 @@ pub fn QueuesPage(
                                             td { "data-label": "Elapsed", class: "num", "{elapsed_disp}" }
                                             td { "data-label": "", class: "num",
                                                 span { class: "actions",
-                                                    a {
-                                                        href: "#",
-                                                        onclick: move |e| {
-                                                            e.prevent_default();
+                                                    button {
+                                                        r#type: "button", class: "ghost small",
+                                                        onclick: move |_| {
                                                             let id = jid_log.clone();
                                                             let rid = rid_log.clone();
                                                             on_section.call("repos".to_owned());
@@ -672,7 +671,7 @@ pub fn QueuesPage(
                                                                 });
                                                             }
                                                         },
-                                                        "log"
+                                                        "Log"
                                                     }
                                                     if is_admin {
                                                         ConfirmButton {

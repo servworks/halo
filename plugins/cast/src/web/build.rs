@@ -428,10 +428,9 @@ pub fn BuildDetailView(
                 span { "started {fmt_when(started_stamp)}" }
                 span { "took {run_took_disp}" }
                 if detail.run.eval_log_id.is_some() {
-                    a {
-                        href: "#",
-                        onclick: move |e| {
-                            e.prevent_default();
+                    button {
+                        r#type: "button", class: "ghost small",
+                        onclick: move |_| {
                             let id = rid_eval.clone();
                             route.set(RepoRoute::Log {
                                 forge: f_eval.clone(),
@@ -461,7 +460,7 @@ pub fn BuildDetailView(
                                 });
                             }
                         },
-                        "eval log"
+                        "Eval log"
                     }
                 }
             },
@@ -470,7 +469,7 @@ pub fn BuildDetailView(
             div { class: "actions",
                 button {
                     r#type: "button",
-                    class: "small",
+                    class: "primary",
                     onclick: move |_| {
                         let client = c_restart.clone();
                         let id = rid_restart.clone();
@@ -536,7 +535,7 @@ pub fn BuildDetailView(
                 if sorted_jobs.is_empty() {
                     div { class: "empty", "nothing evaluated yet" }
                 } else {
-                    table {
+                    table { class: "record-table",
                         thead {
                             tr {
                                 th { "attribute" }
@@ -607,7 +606,7 @@ pub fn BuildDetailView(
                                     let slot_re = log_stream.clone();
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Attribute",
                                                 StatusDot { tone: jtone }
                                                 code { "{job.attr}" }
                                                 if let Some(es) = err_short {
@@ -670,8 +669,8 @@ pub fn BuildDetailView(
                                                     }
                                                 }
                                             }
-                                            td { span { class: "nowrap", "{job.system}" } }
-                                            td {
+                                            td { "data-label": "System", span { class: "nowrap", "{job.system}" } }
+                                            td { "data-label": "Status",
                                                 Badge { label: job.status.clone(), tone: jtone }
                                                 if job.cached {
                                                     " "
@@ -782,13 +781,12 @@ pub fn BuildDetailView(
                                                     }
                                                 }
                                             }
-                                            td { class: "num", "{took}" }
-                                            td { class: "num",
+                                            td { "data-label": "Took", class: "num", "{took}" }
+                                            td { "data-label": "", class: "num",
                                                 span { class: "actions",
-                                                    a {
-                                                        href: "#",
-                                                        onclick: move |e| {
-                                                            e.prevent_default();
+                                                    button {
+                                                        r#type: "button", class: "ghost small",
+                                                        onclick: move |_| {
                                                             let id = jid_log.clone();
                                                             route.set(RepoRoute::Log {
                                                                 forge: f_l.clone(),
@@ -818,7 +816,7 @@ pub fn BuildDetailView(
                                                                 });
                                                             }
                                                         },
-                                                        "log"
+                                                        "Log"
                                                     }
                                                     button {
                                                         r#type: "button",
@@ -895,7 +893,7 @@ pub fn BuildDetailView(
                             if attempts_list.is_empty() {
                                 div { class: "empty", "no attempt records found for this job" }
                             } else {
-                                table { class: "obs-table",
+                                table { class: "record-table obs-table",
                                     thead {
                                         tr {
                                             th { "#" }
@@ -932,18 +930,18 @@ pub fn BuildDetailView(
                                                 let aid_load = aid.clone();
                                                 rsx! {
                                                     tr {
-                                                        td { code { "#{att.ordinal}" } }
-                                                        td {
+                                                        td { "data-label": "Attempt", code { "#{att.ordinal}" } }
+                                                        td { "data-label": "Mode",
                                                             if att.mode.is_empty() {
                                                                 span { class: "mute", "—" }
                                                             } else {
                                                                 Badge { label: att.mode.clone(), tone: StatusTone::None }
                                                             }
                                                         }
-                                                        td { Badge { label: att.status.clone(), tone: status_tone(&att.status) } }
-                                                        td { "{att.builder.as_deref().unwrap_or(\"—\")}" }
-                                                        td { class: "num", "{dur_disp}" }
-                                                        td {
+                                                        td { "data-label": "Status", Badge { label: att.status.clone(), tone: status_tone(&att.status) } }
+                                                        td { "data-label": "Builder", "{att.builder.as_deref().unwrap_or(\"—\")}" }
+                                                        td { "data-label": "Duration", class: "num", "{dur_disp}" }
+                                                        td { "data-label": "Observations",
                                                             if let Some(err) = &att.error {
                                                                 div { class: "reason", "{short_error(err, 220)}" }
                                                             }
@@ -1039,7 +1037,7 @@ pub fn BuildDetailView(
                                     }
                                 }
                                 if !m.jobs.is_empty() {
-                                    table {
+                                    table { class: "record-table",
                                         thead {
                                             tr {
                                                 th { "attribute" }
@@ -1052,23 +1050,23 @@ pub fn BuildDetailView(
                                         tbody {
                                             for mj in &m.jobs {
                                                 tr {
-                                                    td { code { "{mj.attr}" } }
-                                                    td { "{mj.system}" }
-                                                    td {
+                                                    td { "data-label": "Attribute", code { "{mj.attr}" } }
+                                                    td { "data-label": "System", "{mj.system}" }
+                                                    td { "data-label": "Blocked",
                                                         if let Some(br) = &mj.blocked_reason {
                                                             Badge { label: br.clone(), tone: StatusTone::Warn }
                                                         } else {
                                                             span { class: "mute", "—" }
                                                         }
                                                     }
-                                                    td {
+                                                    td { "data-label": "Candidates",
                                                         if mj.candidates.is_empty() {
                                                             span { class: "mute", "—" }
                                                         } else {
                                                             span { "{mj.candidates.join(\", \")}" }
                                                         }
                                                     }
-                                                    td {
+                                                    td { "data-label": "Alias of",
                                                         if let Some(al) = &mj.alias_of {
                                                             code { "{al}" }
                                                         } else {
@@ -1311,10 +1309,9 @@ pub fn LogView(
                 }
             },
             summary: rsx! {
-                a {
-                    href: "#",
-                    onclick: move |e| {
-                        e.prevent_default();
+                button {
+                    r#type: "button", class: "ghost small",
+                    onclick: move |_| {
                         close_log_stream(store, &slot_b);
                         route.set(RepoRoute::Build {
                             forge: f_b.clone(),
@@ -1323,7 +1320,7 @@ pub fn LogView(
                             run_id: r_b.clone(),
                         });
                     },
-                    "back to build {label}"
+                    "Back to build {label}"
                 }
                 if let Some(target_id) = stream_target {
                     button {
@@ -1374,6 +1371,7 @@ pub fn LogView(
                 r#type: "button",
                 class: if regex_on { "fpill on" } else { "fpill" },
                 title: "Toggle regular expression search",
+                aria_pressed: regex_on,
                 onclick: move |_| {
                     use_regex.set(!use_regex());
                     active_match_idx.set(0);
@@ -1434,6 +1432,7 @@ pub fn LogView(
             button {
                 r#type: "button",
                 class: if word_wrap() { "fpill on" } else { "fpill" },
+                aria_pressed: word_wrap(),
                 onclick: move |_| word_wrap.set(!word_wrap()),
                 if word_wrap() { "Wrap: on" } else { "Wrap: off" }
             }

@@ -81,6 +81,22 @@ impl StaticAssets {
                 "Roboto-Latin.woff2",
                 include_bytes!("../fonts/Roboto-Latin.woff2"),
             ),
+            ("Goku-400.woff2", include_bytes!("../fonts/Goku-400.woff2")),
+            ("Goku-500.woff2", include_bytes!("../fonts/Goku-500.woff2")),
+            ("Goku-600.woff2", include_bytes!("../fonts/Goku-600.woff2")),
+            ("Goku-700.woff2", include_bytes!("../fonts/Goku-700.woff2")),
+            (
+                "VictorMono-Latin.woff2",
+                include_bytes!("../fonts/VictorMono-Latin.woff2"),
+            ),
+            (
+                "VictorMono-LatinExt.woff2",
+                include_bytes!("../fonts/VictorMono-LatinExt.woff2"),
+            ),
+            (
+                "Goku-NOTICES.txt",
+                include_bytes!("../fonts/Goku-NOTICES.txt"),
+            ),
             ("OFL.txt", include_bytes!("../fonts/OFL.txt")),
         ];
         for &(name, data) in FONTS {

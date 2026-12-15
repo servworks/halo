@@ -1,6 +1,7 @@
 Copyright 2017 IBM Corp. All rights reserved. (IBM Plex Mono and IBM Plex Sans)
 Copyright 2018 IBM Corp. All rights reserved. (IBM Plex Sans JP, subset for HaloRegisterJP)
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+Copyright 2023 The Victor Mono Project Authors (https://github.com/rubjo/victor-mono-font)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

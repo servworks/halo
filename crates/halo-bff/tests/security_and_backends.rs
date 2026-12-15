@@ -891,10 +891,17 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
     let (other, material) = themes
         .split_once(":root[data-style=\"material\"] {")
         .unwrap();
-    assert!(!other.contains("--site-ui-font:"));
+    let (shared, tsugumori) = other
+        .split_once(":root[data-style=\"tsugumori\"] {")
+        .unwrap();
+    assert!(shared.contains("font-family: \"Goku\""));
+    assert!(!shared.contains("--site-ui-font:"));
+    assert!(tsugumori.contains("--site-code-font: \"Victor Mono\""));
+    assert!(tsugumori.contains("--site-font: var(--site-code-font)"));
+    assert!(tsugumori.contains("--site-ui-font: var(--site-font)"));
     assert!(material.contains("--site-font: \"Halo Roboto\""));
     assert!(material.contains("--site-ui-font: var(--site-font)"));
-    assert_eq!(themes.matches("--site-ui-font:").count(), 1);
+    assert_eq!(themes.matches("--site-ui-font:").count(), 2);
     for service in halo_protocol::tokens::SERVICES {
         let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);
         assert!(assets.css_body.contains(".record-table"));
@@ -908,7 +915,7 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
 
     let config = HaloConfig::default_for("info", "127.0.0.1:0".parse().unwrap());
     let router = build_router(AppState::build(config).unwrap()).unwrap();
-    let mut fonts = 0;
+    let mut fonts = Vec::new();
     for url in themes.split("url(\"").skip(1) {
         let path = url.split_once('"').unwrap().0;
         if !path.ends_with(".woff2") {
@@ -924,9 +931,21 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "font/woff2");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert!(body.starts_with(b"wOF2"), "{path}");
-        fonts += 1;
+        fonts.push(path);
     }
-    assert!(fonts >= 2);
+    for font in [
+        "Goku-400",
+        "Goku-500",
+        "Goku-600",
+        "Goku-700",
+        "VictorMono-Latin",
+        "VictorMono-LatinExt",
+        "Roboto-Latin",
+        "HaloRegisterJP",
+    ] {
+        let path = format!("/assets/{font}.woff2");
+        assert!(fonts.contains(&path.as_str()), "{path}");
+    }
 }
 
 #[tokio::test]

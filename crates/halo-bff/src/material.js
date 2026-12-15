@@ -6,6 +6,8 @@
     ".btn", ".gbtn", ".id-btn", ".fpill", ".iconbtn", ".theme-card", ".account-choice",
     ".cast-folder", ".ns-tree-row", ".id-side-link", ".site-account > summary",
     "button.primary", "button.ghost", "button.small", "button.danger", ".prio-btn",
+    ".branch-btn", ".addfile-btn", ".clone-pop > summary", ".blob-icon-btn", ".ns-icon-btn", ".split-btn-act",
+    "details.reveal > summary", "details.menu > summary", "button[type=submit]", ".actions > button",
     ".site-switch-btn", ".site-search-btn", ":is(header nav,.tabs,.seg,.cast-switch) > :is(button,a)"
   ].join(",");
 
