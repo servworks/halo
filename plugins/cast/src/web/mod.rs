@@ -89,6 +89,7 @@ impl HaloWebPlugin for CastWebPlugin {
             CastView {
                 transport: host.transport,
                 active_tab: host.active_tab,
+                on_section: host.on_section,
                 nav_seq: host.nav_seq,
                 is_admin,
                 on_flash,
@@ -147,22 +148,17 @@ pub fn status_tone(status: &str) -> StatusTone {
     }
 }
 
-pub fn worst_tone(tones: impl IntoIterator<Item = StatusTone>) -> StatusTone {
-    let mut best = StatusTone::Ok;
-    let mut best_rank = -1i8;
-    let rank = |t: StatusTone| match t {
-        StatusTone::Ok | StatusTone::None => 0,
-        StatusTone::Warn => 1,
-        StatusTone::Fail => 2,
-    };
-    for t in tones {
-        let r = rank(t);
-        if r > best_rank {
-            best_rank = r;
-            best = t;
+pub fn folder_crumbs(owner: &str) -> Vec<(String, String)> {
+    let mut crumbs = vec![("home".to_owned(), "Repositories".to_owned())];
+    let mut path = String::new();
+    for segment in owner.split('/').filter(|s| !s.is_empty()) {
+        if !path.is_empty() {
+            path.push('/');
         }
+        path.push_str(segment);
+        crumbs.push((format!("folder:{path}"), segment.to_owned()));
     }
-    if best_rank < 0 { StatusTone::Ok } else { best }
+    crumbs
 }
 
 pub fn run_label(number: Option<i64>, id: &str) -> String {
@@ -471,16 +467,6 @@ pub fn repo_runs_for<'a>(repo: &RepoSummary, all_runs: &'a [RunSummary]) -> Vec<
     list
 }
 
-pub fn repo_tone_for(repo: &RepoSummary, all_runs: &[RunSummary]) -> StatusTone {
-    if !repo.enabled {
-        return StatusTone::None;
-    }
-    repo_runs_for(repo, all_runs)
-        .first()
-        .map(|r| status_tone(&r.status))
-        .unwrap_or(StatusTone::None)
-}
-
 fn build_palette_items(repos: &[RepoSummary], runs: &[RunSummary]) -> Vec<PaletteItem> {
     let mut items = Vec::new();
     for r in repos.iter().take(40) {
@@ -527,6 +513,7 @@ fn build_palette_items(repos: &[RepoSummary], runs: &[RunSummary]) -> Vec<Palett
 pub fn CastView(
     transport: BrowserTransport,
     active_tab: String,
+    on_section: EventHandler<String>,
     nav_seq: u64,
     is_admin: bool,
     on_flash: EventHandler<Flash>,
@@ -542,12 +529,10 @@ pub fn CastView(
     });
 
     let mut loaded = use_signal(|| false);
-    let mut queues_loaded = use_signal(|| false);
     let mut admin_loaded = use_signal(|| false);
     let live_enabled = use_signal(|| true);
     let mut feed_tick = use_signal(|| 0u64);
     let mut route = use_signal(|| RepoRoute::Home);
-    let mut local_tab_override = use_signal(|| Option::<String>::None);
     let mut last_nav_seq = use_signal(|| nav_seq);
     let mut open_add_repo = use_signal(|| false);
     let mut open_add_builder = use_signal(|| false);
@@ -556,7 +541,6 @@ pub fn CastView(
     // Handle top-level nav / palette / header "+" create transitions.
     if last_nav_seq() != nav_seq {
         last_nav_seq.set(nav_seq);
-        local_tab_override.set(None);
         open_add_repo.set(false);
         open_add_builder.set(false);
         open_add_secret.set(false);
@@ -572,7 +556,7 @@ pub fn CastView(
             open_add_secret.set(true);
             route.set(RepoRoute::Home);
         } else if let Some(full_repo) = active_tab.strip_prefix("repo:") {
-            if let Some((owner, name)) = full_repo.split_once('/') {
+            if let Some((owner, name)) = crate::protocol::split_repo(full_repo) {
                 let forge = store
                     .read()
                     .overview
@@ -625,25 +609,18 @@ pub fn CastView(
                 name,
                 run_id: rid.clone(),
             });
-            let c = transport.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_run(&c, rid).await;
-                store.set(st);
-            });
         } else {
             route.set(RepoRoute::Home);
         }
     }
 
-    let mapped_tab = match active_tab.as_str() {
+    let effective_tab = match active_tab.as_str() {
         "new-repo" => "repos".to_owned(),
         "new-builder" => "builders".to_owned(),
         "new-secret" => "settings".to_owned(),
         t if t.starts_with("repo:") || t.starts_with("build:") => "repos".to_owned(),
         other => other.to_owned(),
     };
-    let effective_tab = local_tab_override().unwrap_or(mapped_tab);
 
     // Register plugin shortcuts & initial overview load.
     let t_init = transport.clone();
@@ -664,7 +641,7 @@ pub fn CastView(
             spawn(async move {
                 let mut st = store.read().clone();
                 st.load_overview(&c).await;
-                store.set(st);
+                store.write().overview = st.overview;
             });
         }
     });
@@ -734,26 +711,25 @@ pub fn CastView(
                 }
                 _ => {}
             }
-            store.set(st);
+            let mut current = store.write();
+            current.overview = st.overview;
+            if *route.peek() == cur_route {
+                match cur_route {
+                    RepoRoute::Build { .. } => current.active_run = st.active_run,
+                    RepoRoute::Repo { owner, name, .. } => {
+                        let full = format!("{owner}/{name}");
+                        if let Some(runs) = st.repo_runs.remove(&full) {
+                            current.repo_runs.insert(full, runs);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         });
     });
 
-    let t_q = transport.clone();
-    let eff_for_q = effective_tab.clone();
-    use_effect(move || {
-        if eff_for_q == "queues" && !queues_loaded() {
-            queues_loaded.set(true);
-            let c = t_q.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_queues(&c).await;
-                store.set(st);
-            });
-        }
-    });
-
     let t_adm = transport.clone();
-    use_effect(move || {
+    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
         if is_admin && !admin_loaded() {
             admin_loaded.set(true);
             let c = t_adm.clone();
@@ -764,10 +740,16 @@ pub fn CastView(
                 st.load_secrets(&c, None).await;
                 st.load_pins(&c).await;
                 st.load_metrics(&c).await;
-                store.set(st);
+                let mut current = store.write();
+                current.builders = st.builders;
+                current.daemon_secrets = st.daemon_secrets;
+                current.secrets = st.secrets;
+                current.secrets_scope = st.secrets_scope;
+                current.pins = st.pins;
+                current.metrics = st.metrics;
             });
         }
-    });
+    }));
 
     if effective_tab == "ssh" {
         return rsx! {
@@ -807,11 +789,12 @@ pub fn CastView(
     if effective_tab == "queues" {
         return rsx! {
             queues::QueuesPage {
+                feed_tick,
                 store,
                 transport: transport.clone(),
                 is_admin,
                 route,
-                local_tab_override,
+                on_section,
                 live_enabled,
                 log_stream: log_stream.clone(),
                 on_flash,

@@ -27,7 +27,7 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use halo_core::format::{validate_cache_name, validate_segment};
 use halo_plugin::bff::{
     BffCache, BffError, BffHost, BffResult, BoxFuture, HaloBffPlugin, TokenFileLoader,
@@ -36,7 +36,7 @@ use halo_plugin::bff::{
 };
 use halo_protocol::{
     ActionResult, CreateSshKeyReq, Identity, PluginManifest, ReadyzInfo, SshKeyItem,
-    routes::{encode_path_segments, encode_segment},
+    routes::encode_segment,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -430,8 +430,12 @@ async fn ensure_repo_visible(
     }
 }
 
+fn encoded_repo(full: &str) -> BffResult<String> {
+    crate::protocol::repo_path(full).ok_or_else(|| BffError::bad_request("invalid repository path"))
+}
+
 fn validate_repo_parts(owner: &str, name: &str) -> BffResult<String> {
-    if !validate_segment(owner) || !validate_segment(name) {
+    if owner.len() > 200 || !owner.split('/').all(validate_segment) || !validate_segment(name) {
         return Err(BffError::bad_request("invalid repository owner or name"));
     }
     Ok(format!("{owner}/{name}"))
@@ -519,7 +523,11 @@ async fn cast_overview(
 ) -> BffResult<Json<CastOverview>> {
     let signed_in = state.host.identity(&headers).signed_in();
     let mut ov = state.backend.overview().await?;
+    let global_limit_reached = ov.runs.len() == 100;
     filter_visible_overview(&mut ov, signed_in);
+    if global_limit_reached {
+        state.backend.fill_missing_latest(&mut ov).await;
+    }
     Ok(Json(ov))
 }
 
@@ -554,22 +562,25 @@ async fn cast_queues(
             .then_with(|| a.created_at.cmp(&b.created_at))
     });
 
-    let mut entries = Vec::with_capacity(active.len());
-    for run in active {
-        let Some(repo) = repo_by_name
+    let requests = active.into_iter().filter_map(|run| {
+        let repo = repo_by_name
             .get(&run.repo)
-            .or_else(|| repo_by_id.get(&run.repo_id))
-            .cloned()
-        else {
-            continue;
-        };
-        if let Ok(mut detail) = state.backend.run_detail(&run.id).await {
-            if detail.run.repo.is_empty() || detail.run.repo == detail.run.repo_id {
-                detail.run.repo = repo.full_name.clone();
-            }
-            entries.push(QueueRunEntry { repo, detail });
-        }
-    }
+            .or_else(|| repo_by_id.get(&run.repo_id))?
+            .clone();
+        let backend = &state.backend;
+        Some(async move {
+            let mut detail = backend
+                .run_with_jobs(&run.id)
+                .await
+                .unwrap_or_else(|_| RunDetail {
+                    run,
+                    ..Default::default()
+                });
+            detail.run.repo = repo.full_name.clone();
+            QueueRunEntry { repo, detail }
+        })
+    });
+    let entries = stream::iter(requests).buffered(4).collect().await;
 
     Ok(Json(QueuesState {
         active_runs: entries,
@@ -1102,7 +1113,7 @@ async fn cast_transfer_pin(
     if !is_valid_identifier(&key) {
         return Err(BffError::bad_request("invalid pin key"));
     }
-    let Some((owner, name)) = req.repo.trim().split_once('/') else {
+    let Some((owner, name)) = req.repo.trim().rsplit_once('/') else {
         return Err(BffError::bad_request("target repo must be owner/name"));
     };
     let full = validate_repo_parts(owner, name)?;
@@ -1437,15 +1448,13 @@ impl CastBackend {
             self.fetch_readyz(),
         );
 
+        let repos_val = repos_val?;
         let repos: Vec<RepoSummary> = repos_val
-            .ok()
-            .and_then(|v| {
-                v.as_array()
-                    .or_else(|| v.get("repos").and_then(|a| a.as_array()))
-                    .cloned()
-            })
-            .unwrap_or_default()
-            .into_iter()
+            .as_array()
+            .or_else(|| repos_val.get("repos").and_then(|a| a.as_array()))
+            .ok_or_else(|| BffError::upstream("invalid Cast repositories response"))?
+            .iter()
+            .cloned()
             .map(parse_repo_summary)
             .collect();
 
@@ -1475,45 +1484,15 @@ impl CastBackend {
             })
             .collect();
 
-        // Fallback to per-repo runs endpoint when the daemon does not expose global /api/v1/runs.
-        if runs.is_empty() && !repos.is_empty() {
-            let futs = repos.iter().filter(|r| r.enabled).map(|repo| {
-                let full = repo.full_name.clone();
-                let url = format!(
-                    "{}/api/v1/repos/{}/runs",
-                    self.base_url,
-                    encode_path_segments(&full)
-                );
-                let req_hdrs = hdrs.clone();
-                async move {
-                    let val = send_json_with_token::<serde_json::Value>(
-                        &self.http,
-                        &self.token,
-                        Method::GET,
-                        &url,
-                        None,
-                        &req_hdrs,
-                    )
-                    .await
-                    .ok()?;
-                    let arr = val
-                        .as_array()
-                        .or_else(|| val.get("runs").and_then(|a| a.as_array()))
-                        .cloned()?;
-                    Some((full, arr))
-                }
-            });
-            for (full, arr) in futures_util::future::join_all(futs)
-                .await
-                .into_iter()
-                .flatten()
-            {
-                for raw in arr {
-                    let mut run = parse_run_summary(raw);
-                    if run.repo.is_empty() || run.repo == run.repo_id {
-                        run.repo = full.clone();
-                    }
-                    runs.push(run);
+        if runs.is_empty() {
+            let requests = repos
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| self.repo_runs(&r.full_name, None));
+            let mut histories = stream::iter(requests.collect::<Vec<_>>()).buffer_unordered(4);
+            while let Some(result) = histories.next().await {
+                if let Ok(history) = result {
+                    runs.extend(history);
                 }
             }
             runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -1528,7 +1507,34 @@ impl CastBackend {
         Ok(ov)
     }
 
-    pub async fn run_detail(&self, run_id: &str) -> BffResult<RunDetail> {
+    async fn fill_missing_latest(&self, ov: &mut CastOverview) {
+        let seen: BTreeSet<_> = ov.runs.iter().map(|run| run.repo.clone()).collect();
+        let missing = ov
+            .repos
+            .iter()
+            .filter(|repo| repo.enabled && !seen.contains(&repo.full_name));
+        let requests = missing.map(|repo| async move {
+            let key = format!("cast:latest:{}:{}", repo.id, repo.full_name);
+            if let Some(latest) = self.cache.get_json::<Option<RunSummary>>(&key).await {
+                return latest;
+            }
+            let latest = self
+                .repo_runs(&repo.full_name, None)
+                .await
+                .ok()?
+                .into_iter()
+                .next();
+            self.cache.put_json(key, &latest).await;
+            latest
+        });
+        let mut latest = stream::iter(requests.collect::<Vec<_>>()).buffer_unordered(4);
+        while let Some(result) = latest.next().await {
+            ov.runs.extend(result);
+        }
+        ov.runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    }
+
+    async fn run_with_jobs(&self, run_id: &str) -> BffResult<RunDetail> {
         let hdrs = self.extra_headers();
         let seg = encode_segment(run_id);
         let run_url = format!("{}/api/v1/runs/{seg}", self.base_url);
@@ -1557,7 +1563,11 @@ impl CastBackend {
                 .or_else(|| v.get("jobs").and_then(|a| a.as_array()))
                 .cloned()
         });
-        let mut detail = parse_run_detail(val, jobs_override);
+        Ok(parse_run_detail(val, jobs_override))
+    }
+
+    pub async fn run_detail(&self, run_id: &str) -> BffResult<RunDetail> {
+        let mut detail = self.run_with_jobs(run_id).await?;
 
         // Fetch artifacts for completed jobs (GET /runs/{id}/jobs omits artifacts).
         let need_artifacts: Vec<(usize, String)> = detail
@@ -1593,7 +1603,7 @@ impl CastBackend {
         let mut url = format!(
             "{}/api/v1/repos/{}/runs",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         if let Some(b) = branch.filter(|s| !s.is_empty()) {
             url.push_str("?branch=");
@@ -1632,7 +1642,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/dispatch",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let mut body = serde_json::json!({ "inputs": req.inputs });
         if let Some(r) = req
@@ -1680,7 +1690,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/triggers",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let mut body = serde_json::json!({
             "kind": kind,
@@ -2022,11 +2032,7 @@ impl CastBackend {
 
     pub async fn set_repo_enabled(&self, repo: &str, enabled: bool) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
-        let url = format!(
-            "{}/api/v1/repos/{}",
-            self.base_url,
-            encode_path_segments(repo)
-        );
+        let url = format!("{}/api/v1/repos/{}", self.base_url, encoded_repo(repo)?);
         let body = serde_json::json!({ "enabled": enabled });
         let _ = send_text_with_token(
             &self.http,
@@ -2047,11 +2053,7 @@ impl CastBackend {
 
     pub async fn remove_repo(&self, repo: &str) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
-        let url = format!(
-            "{}/api/v1/repos/{}",
-            self.base_url,
-            encode_path_segments(repo)
-        );
+        let url = format!("{}/api/v1/repos/{}", self.base_url, encoded_repo(repo)?);
         let disable_body = serde_json::json!({ "enabled": false });
         let _ = send_text_with_token(
             &self.http,
@@ -2077,7 +2079,7 @@ impl CastBackend {
         let settings_url = format!(
             "{}/api/v1/repos/{}/settings",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let (raw, caches) = tokio::join!(
             send_json_with_token::<serde_json::Value>(
@@ -2105,7 +2107,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/settings",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let body = serde_json::to_value(rules).map_err(|e| BffError::internal(e.to_string()))?;
         let _ = send_text_with_token(
@@ -2129,7 +2131,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/caches",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let val = send_json_with_token::<serde_json::Value>(
             &self.http,
@@ -2164,7 +2166,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/caches",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let body = serde_json::json!({ "caches": caches });
         let _ = send_text_with_token(
@@ -2188,7 +2190,7 @@ impl CastBackend {
         let url = format!(
             "{}/api/v1/repos/{}/caches",
             self.base_url,
-            encode_path_segments(repo)
+            encoded_repo(repo)?
         );
         let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
             .await?;
@@ -2201,7 +2203,7 @@ impl CastBackend {
 
     pub async fn trigger_run(&self, req: &TriggerRunReq) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
-        let repo_path = encode_path_segments(&req.repo);
+        let repo_path = encoded_repo(&req.repo)?;
         let url = format!("{}/api/v1/repos/{repo_path}/trigger", self.base_url);
         let body = serde_json::json!({
             "branch": req.branch,
@@ -3342,7 +3344,7 @@ impl CastBackend {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets",
                 self.base_url,
-                encode_path_segments(r)
+                encoded_repo(r)?
             ),
             None => format!("{}/api/v1/secrets", self.base_url),
         };
@@ -3413,7 +3415,7 @@ impl CastBackend {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets/{}",
                 self.base_url,
-                encode_path_segments(r),
+                encoded_repo(r)?,
                 encode_segment(name)
             ),
             None => format!("{}/api/v1/secrets/{}", self.base_url, encode_segment(name)),
@@ -3447,7 +3449,7 @@ impl CastBackend {
             Some(r) => format!(
                 "{}/api/v1/repos/{}/secrets/{}",
                 self.base_url,
-                encode_path_segments(r),
+                encoded_repo(r)?,
                 encode_segment(name)
             ),
             None => format!("{}/api/v1/secrets/{}", self.base_url, encode_segment(name)),
@@ -3725,6 +3727,9 @@ fn parse_repo_summary(v: serde_json::Value) -> RepoSummary {
                 format!("{owner}/{name}")
             }
         });
+    let (owner, name) = crate::protocol::split_repo(&full)
+        .map(|(path, leaf)| (path.to_owned(), leaf.to_owned()))
+        .unwrap_or((owner, name));
     let forge = opt_str_field(&v, "forge", "forge")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "pull_based".to_owned());
@@ -4379,6 +4384,48 @@ mod tests {
         format!("http://{addr}")
     }
 
+    #[tokio::test]
+    async fn truncated_global_history_fills_only_missing_repositories() {
+        let upstream = Router::new().route(
+            "/api/v1/repos/{owner}/{name}/runs",
+            get(|Path((owner, name)): Path<(String, String)>| async move {
+                assert_eq!((owner.as_str(), name.as_str()), ("team/tools", "quiet"));
+                Json(json!([{"id":"older", "status":"succeeded"}, {"id":"oldest","status":"failed"}]))
+            }),
+        );
+        let plugin = CastPlugin::new(CastPluginConfig {
+            url: spawn_router(upstream).await,
+            ..Default::default()
+        });
+        let mut ov = CastOverview {
+            repos: ["busy", "quiet"]
+                .map(|name| parse_repo_summary(json!({"owner":"team/tools", "name":name})))
+                .to_vec(),
+            runs: vec![
+                RunSummary {
+                    repo: "team/tools/busy".to_owned(),
+                    ..Default::default()
+                };
+                100
+            ],
+            ..Default::default()
+        };
+        plugin.backend().fill_missing_latest(&mut ov).await;
+        assert_eq!(ov.runs.len(), 101);
+        assert_eq!(ov.runs[100].repo, "team/tools/quiet");
+        assert_eq!(ov.runs[100].id, "older");
+    }
+
+    #[test]
+    fn nested_cast_routes_validate_each_component() {
+        let full = validate_repo_parts("user/team/lib", "core").unwrap();
+        assert_eq!(encoded_repo(&full).unwrap(), "user%2Fteam%2Flib/core");
+        for owner in ["user//team", "/team", "team/", "team/../other", "team/%2F"] {
+            assert!(validate_repo_parts(owner, "core").is_err());
+        }
+        assert!(validate_repo_parts("user", "lib/core").is_err());
+    }
+
     #[test]
     fn normalizes_statuses_and_unwraps_run_detail_with_warnings() {
         assert_eq!(normalize_status("pending"), "queued");
@@ -4426,7 +4473,7 @@ mod tests {
                 "/api/v1/repos",
                 get(|| async {
                     Json(json!([
-                        {"id": "pub1", "owner": "open", "name": "demo", "enabled": true, "private": false},
+                        {"id": "pub1", "owner": "open/team/lib", "name": "demo", "enabled": true, "private": false},
                         {"id": "priv1", "owner": "sec", "name": "vault", "enabled": true, "private": true}
                     ]))
                 }),
@@ -4436,8 +4483,16 @@ mod tests {
                 get(|| async {
                     Json(json!([
                         {"id": "r-pub", "repo_id": "pub1", "branch": "main", "status": "running"},
-                        {"id": "r-priv", "repo_id": "priv1", "branch": "main", "status": "succeeded"}
+                        {"id": "r-priv", "repo_id": "priv1", "branch": "main", "status": "queued"}
                     ]))
+                }),
+            )
+            .route(
+                "/api/v1/repos/{owner}/{name}/runs",
+                get(|Path((owner, name)): Path<(String, String)>| async move {
+                    assert_eq!(owner, "open/team/lib");
+                    assert_eq!(name, "demo");
+                    Json(json!([{"id": "r-pub", "repo_id": "pub1", "status": "running"}]))
                 }),
             )
             .route(
@@ -4508,8 +4563,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(anon_ov.repos.len(), 1);
-        assert_eq!(anon_ov.repos[0].full_name, "open/demo");
+        assert_eq!(anon_ov.repos[0].full_name, "open/team/lib/demo");
         assert_eq!(anon_ov.runs.len(), 1);
+
+        let queues: QueuesState = client
+            .get(format!("{bff_url}/bff/v1/cast/queues"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(queues.active_runs.len(), 1);
+        let detail = &queues.active_runs[0].detail;
+        assert_eq!(detail.run.repo, "open/team/lib/demo");
+        assert_eq!(detail.jobs[0].id, "j-pub");
+        let path = encoded_repo(&detail.run.repo).unwrap();
+        let history: Vec<RunSummary> = client
+            .get(format!("{bff_url}/bff/v1/cast/repos/{path}/runs"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(history[0].repo, detail.run.repo);
 
         // Signed-in non-admin sees private repo & private logs.
         let user_ov: CastOverview = client

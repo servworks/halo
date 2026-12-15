@@ -194,6 +194,7 @@ pub struct WebHost {
     pub transport: BrowserTransport,
     pub session: Option<SessionInfo>,
     pub active_tab: String,
+    pub on_section: EventHandler<String>,
     pub nav_seq: u64,
     pub manifest: PluginManifest,
 }

@@ -209,7 +209,7 @@ impl PaletteState {
             (
                 "act:accent",
                 "Randomize Accent Color",
-                "Pick a fresh accent hue across services",
+                "Choose a new accent now and on every reload across services",
                 "tag",
                 "action:accent:random",
             ),

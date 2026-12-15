@@ -4,11 +4,10 @@ use crate::protocol::{
     AddRepoReq, DispatchRunReq, RepoSummary, RunSummary, TriggerRefReq, TriggerRunReq,
     is_active_status,
 };
-use crate::state::{CastStore, LoadState};
+use crate::state::{CastStore, Folder, LoadState};
 use crate::web::{
     LogStreamSlot, RepoRoute, RepoTab, build, duration_sec, fmt_secs_compact, fmt_took, fmt_when,
-    plural, repo_band_tabs, repo_runs_for, repo_tone_for, rules, run_label, run_target,
-    status_tone, worst_tone,
+    plural, repo_band_tabs, repo_runs_for, rules, run_label, run_target, status_tone,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
@@ -136,8 +135,8 @@ pub fn ReposRouter(
     };
 
     match route() {
-        RepoRoute::Home => rsx! {
-            HomeView {
+        RepoRoute::Home | RepoRoute::Owner { .. } => rsx! {
+            RepoBrowser {
                 store,
                 repos: ov.repos,
                 runs: ov.runs,
@@ -146,19 +145,6 @@ pub fn ReposRouter(
                 route,
                 live_enabled,
                 auto_open_add_repo,
-                on_flash,
-            }
-        },
-        RepoRoute::Owner { forge, owner } => rsx! {
-            OwnerView {
-                store,
-                forge,
-                owner,
-                repos: ov.repos,
-                runs: ov.runs,
-                transport,
-                is_admin,
-                route,
                 on_flash,
             }
         },
@@ -214,6 +200,7 @@ pub fn ReposRouter(
             run_id,
         } => rsx! {
             build::BuildDetailView {
+                key: "{run_id}",
                 store,
                 forge,
                 owner,
@@ -309,7 +296,7 @@ fn AddRepoDrawer(
                     input {
                         id: "add-url",
                         required: true,
-                        placeholder: "https://veco.bresilla.com/bresilla/termworks",
+                        placeholder: "https://veco.bresilla.com/user/folder/repo.git",
                         value: "{url}",
                         oninput: move |e| url.set(e.value()),
                     }
@@ -334,129 +321,44 @@ fn AddRepoDrawer(
     }
 }
 
-fn tally_counts(repos: &[&RepoSummary], all_runs: &[RunSummary]) -> (usize, usize, usize, usize) {
-    let (mut f, mut w, mut o, mut i) = (0, 0, 0, 0);
-    for r in repos {
-        match repo_tone_for(r, all_runs) {
-            StatusTone::Fail => f += 1,
-            StatusTone::Warn => w += 1,
-            StatusTone::Ok => o += 1,
-            StatusTone::None => i += 1,
-        }
-    }
-    (f, w, o, i)
-}
-
-#[component]
-fn RecentBuildsTable(
-    mut store: Signal<CastStore>,
-    repos: Vec<RepoSummary>,
-    runs: Vec<RunSummary>,
-    include_owner: bool,
-    note: String,
-    transport: BrowserTransport,
+fn folder_rows(
+    folder: &Folder,
+    parent: &str,
+    forge: &str,
+    selected: &str,
     mut route: Signal<RepoRoute>,
 ) -> Element {
-    let mut pairs: Vec<(RepoSummary, RunSummary)> = Vec::new();
-    for r in &repos {
-        let r_runs = repo_runs_for(r, &runs);
-        for run in r_runs.into_iter().take(10) {
-            pairs.push((r.clone(), run.clone()));
-        }
-    }
-    pairs.sort_by(|a, b| b.1.created_at.cmp(&a.1.created_at));
-    pairs.truncate(10);
-
-    if pairs.is_empty() {
-        return rsx! {};
-    }
-
     rsx! {
-        section { class: "set",
-            h3 {
-                "Recent builds"
-                span { class: "note", "{note}" }
-            }
-            div {
-                table {
-                    thead {
-                        tr {
-                            th { "repository" }
-                            th { "build" }
-                            th { "status" }
-                            th { "for" }
-                            th { "started" }
-                            th { class: "num", "took" }
-                        }
+        for (name, child) in &folder.children {
+            {
+                let path = if parent.is_empty() { name.clone() } else { format!("{parent}/{name}") };
+                let active = path == selected;
+                let target = RepoRoute::Owner { forge: forge.to_owned(), owner: path.clone() };
+                let row = rsx! {
+                    a {
+                        class: if active { "cast-folder on" } else { "cast-folder" },
+                        aria_current: if active { "page" } else { "false" },
+                        href: "#",
+                        title: "{path}",
+                        onclick: move |e| {
+                            e.prevent_default();
+                            route.set(target.clone());
+                        },
+                        Icon { name: if active { "folder-open".to_owned() } else { "folder".to_owned() }, size: 16 }
+                        span { "{name}" }
+                        small { "{child.count}" }
                     }
-                    tbody {
-                        for (repo, b) in pairs {
-                            {
-                                let label = if include_owner {
-                                    repo.full_name.clone()
-                                } else {
-                                    repo.name.clone()
-                                };
-                                let f1 = repo.forge.clone();
-                                let o1 = repo.owner.clone();
-                                let n1 = repo.name.clone();
-                                let f2 = repo.forge.clone();
-                                let o2 = repo.owner.clone();
-                                let n2 = repo.name.clone();
-                                let bid = b.id.clone();
-                                let c_open = transport.clone();
-                                let target = run_target(&b);
-                                let took = fmt_took(
-                                    b.started_at.as_deref(),
-                                    b.finished_at.as_deref(),
-                                    is_active_status(&b.status),
-                                );
-                                rsx! {
-                                    tr {
-                                        td {
-                                            a {
-                                                href: "#",
-                                                onclick: move |e| {
-                                                    e.prevent_default();
-                                                    route.set(RepoRoute::Repo {
-                                                        forge: f1.clone(),
-                                                        owner: o1.clone(),
-                                                        name: n1.clone(),
-                                                        tab: RepoTab::Builds,
-                                                    });
-                                                },
-                                                "{label}"
-                                            }
-                                        }
-                                        td {
-                                            a {
-                                                href: "#",
-                                                onclick: move |e| {
-                                                    e.prevent_default();
-                                                    let client = c_open.clone();
-                                                    let id = bid.clone();
-                                                    route.set(RepoRoute::Build {
-                                                        forge: f2.clone(),
-                                                        owner: o2.clone(),
-                                                        name: n2.clone(),
-                                                        run_id: id.clone(),
-                                                    });
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        st.load_run(&client, id).await;
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "{run_label(b.number, &b.id)}"
-                                            }
-                                        }
-                                        td { Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
-                                        td { "{target}" }
-                                        td { span { class: "mute", "{fmt_when(&b.created_at)}" } }
-                                        td { class: "num", "{took}" }
-                                    }
-                                }
+                };
+                if child.children.is_empty() {
+                    row
+                } else {
+                    rsx! {
+                        details { class: "cast-dir", open: parent.is_empty() || Folder::contains(&path, selected),
+                            summary {
+                                Icon { name: "chevron-right".to_owned(), size: 14, class: "cast-chevron".to_owned() }
+                                {row}
                             }
+                            div { class: "cast-subtree", {folder_rows(child, &path, forge, selected, route)} }
                         }
                     }
                 }
@@ -466,9 +368,9 @@ fn RecentBuildsTable(
 }
 
 #[component]
-fn HomeView(
+fn RepoBrowser(
     mut store: Signal<CastStore>,
-    repos: Vec<RepoSummary>,
+    mut repos: Vec<RepoSummary>,
     runs: Vec<RunSummary>,
     transport: BrowserTransport,
     is_admin: bool,
@@ -477,372 +379,198 @@ fn HomeView(
     auto_open_add_repo: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut sorted_repos = repos.clone();
-    sorted_repos.sort_by(|a, b| {
-        a.owner
-            .to_ascii_lowercase()
-            .cmp(&b.owner.to_ascii_lowercase())
-            .then_with(|| b.enabled.cmp(&a.enabled))
-            .then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            })
-    });
-
-    let mut groups: BTreeMap<(String, String), Vec<&RepoSummary>> = BTreeMap::new();
-    for r in &sorted_repos {
-        let forge = if r.forge.is_empty() {
-            "pull_based".to_owned()
-        } else {
-            r.forge.clone()
-        };
-        let owner = if r.owner.is_empty() {
-            r.full_name
-                .split('/')
-                .next()
-                .unwrap_or("unknown")
-                .to_owned()
-        } else {
-            r.owner.clone()
-        };
-        groups.entry((forge, owner)).or_default().push(r);
+    let mut query = use_signal(String::new);
+    let mut filter = use_signal(String::new);
+    let mut recent = use_signal(|| false);
+    let (forge, path) = match route() {
+        RepoRoute::Owner { forge, owner } => (forge, owner),
+        _ => (String::new(), String::new()),
+    };
+    let mut roots = BTreeMap::<String, Folder>::new();
+    repos.sort_by_cached_key(|r| r.full_name.to_lowercase());
+    for r in &repos {
+        roots.entry(r.forge.clone()).or_default().insert(&r.owner);
     }
-
-    let all_refs: Vec<&RepoSummary> = sorted_repos.iter().collect();
-    let (fail_c, warn_c, ok_c, idle_c) = tally_counts(&all_refs, &runs);
-    let c_live = transport.clone();
-
+    let search = query().trim().to_lowercase();
+    let status = filter();
+    let scoped: Vec<_> = repos
+        .iter()
+        .filter(|r| {
+            (path.is_empty() || (r.forge == forge && Folder::contains(&path, &r.owner)))
+                && r.full_name.to_lowercase().contains(&search)
+        })
+        .collect();
+    let mut rows = vec![];
+    let mut active = 0;
+    for repo in &scoped {
+        let history = repo_runs_for(repo, &runs);
+        let latest = history.first().copied();
+        if latest.is_some_and(|r| is_active_status(&r.status)) {
+            active += 1;
+        }
+        if recent() {
+            rows.extend(history.into_iter().map(|run| (*repo, Some(run))));
+        } else {
+            rows.push((*repo, latest));
+        }
+    }
+    rows.retain(|(_, run)| match status.as_str() {
+        "active" => run.is_some_and(|r| is_active_status(&r.status)),
+        "failed" => run.is_some_and(|r| status_tone(&r.status) == StatusTone::Fail),
+        "passed" => run.is_some_and(|r| status_tone(&r.status) == StatusTone::Ok),
+        "idle" => run.is_none(),
+        _ => true,
+    });
+    if recent() {
+        rows.sort_by(|a, b| b.1.map(|r| &r.created_at).cmp(&a.1.map(|r| &r.created_at)));
+        rows.truncate(30);
+    }
+    let title = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Repositories")
+        .to_owned();
+    let mut crumbs = super::folder_crumbs(&path);
+    crumbs.pop();
+    let f = forge.clone();
+    let refresh = transport.clone();
     rsx! {
         PageBand {
-            title: "Repositories".to_owned(),
-            icon: "overview".to_owned(),
+            title,
+            icon: if path.is_empty() { "repo".to_owned() } else { "folder-open".to_owned() },
+            crumbs,
+            on_crumb: move |target: String| {
+                route.set(match target.strip_prefix("folder:") {
+                    Some(owner) => RepoRoute::Owner { forge: f.clone(), owner: owner.to_owned() },
+                    None => RepoRoute::Home,
+                });
+            },
             summary: rsx! {
                 LiveStatusPill {
                     label: if live_enabled() { "Live".to_owned() } else { "Paused".to_owned() },
                     active: live_enabled(),
-                    tone: if warn_c > 0 { StatusTone::Warn } else { StatusTone::Ok },
+                    tone: if active > 0 { StatusTone::Warn } else { StatusTone::Ok },
                     on_toggle: move |_| live_enabled.set(!live_enabled()),
                     on_refresh: move |_| {
-                        let client = c_live.clone();
+                        let client = refresh.clone();
                         spawn(async move {
-                            let mut st = store.read().clone();
-                            st.refresh(&client).await;
-                            store.set(st);
+                            let mut st = CastStore::default();
+                            st.load_overview(&client).await;
+                            store.write().overview = st.overview;
                         });
                     },
                 }
-                Badge { label: plural(groups.len(), "owner", "owners"), tone: StatusTone::None }
-                Badge { label: plural(sorted_repos.len(), "repository", "repositories"), tone: StatusTone::None }
-                if fail_c > 0 { Badge { label: format!("{fail_c} failed"), tone: StatusTone::Fail } }
-                if warn_c > 0 { Badge { label: format!("{warn_c} building"), tone: StatusTone::Warn } }
-                if ok_c > 0 { Badge { label: format!("{ok_c} ok"), tone: StatusTone::Ok } }
-                if idle_c > 0 { Badge { label: format!("{idle_c} idle"), tone: StatusTone::None } }
+                if active > 0 { Badge { label: format!("{active} active"), tone: StatusTone::Warn } }
             },
         }
-        if is_admin {
-            AddRepoDrawer {
-                store,
-                transport: transport.clone(),
-                initial_open: auto_open_add_repo,
-                on_flash,
-            }
-        }
-        if groups.is_empty() {
-            div { class: "card empty", "no repositories yet" }
-        } else {
-            div { class: "grid",
-                for ((forge, owner), group) in groups {
-                    {
-                        let off = group.iter().filter(|r| !r.enabled).count();
-                        let newest = group
-                            .iter()
-                            .filter_map(|r| {
-                                repo_runs_for(r, &runs)
-                                    .first()
-                                    .map(|run| run.created_at.as_str())
-                            })
-                            .max();
-                        let (gf, gw, go, gi) = tally_counts(&group, &runs);
-                        let state = worst_tone(group.iter().map(|r| repo_tone_for(r, &runs)));
-                        let f_click = forge.clone();
-                        let o_click = owner.clone();
-                        rsx! {
-                            a {
-                                class: "tile",
-                                href: "#",
-                                onclick: move |e| {
-                                    e.prevent_default();
-                                    route.set(RepoRoute::Owner {
-                                        forge: f_click.clone(),
-                                        owner: o_click.clone(),
-                                    });
-                                },
-                                h3 {
-                                    StatusDot { tone: state }
-                                    "{owner}"
-                                }
-                                dl {
-                                    dt { "repositories" }
-                                    dd {
-                                        "{group.len()}"
-                                        if off > 0 {
-                                            " "
-                                            span { class: "mute", "· {off} off" }
-                                        }
-                                    }
-                                    dt { "latest build" }
-                                    dd {
-                                        if let Some(ts) = newest {
-                                            "{fmt_when(ts)}"
-                                        } else {
-                                            span { class: "mute", "none yet" }
-                                        }
-                                    }
-                                }
-                                div { class: "foot",
-                                    if gf > 0 { Badge { label: format!("{gf} failed"), tone: StatusTone::Fail } }
-                                    if gw > 0 { Badge { label: format!("{gw} building"), tone: StatusTone::Warn } }
-                                    if go > 0 { Badge { label: format!("{go} ok"), tone: StatusTone::Ok } }
-                                    if gi > 0 { Badge { label: format!("{gi} idle"), tone: StatusTone::None } }
-                                }
-                            }
-                        }
-                    }
+        div { class: "cast-browser",
+            nav { class: "cast-tree", aria_label: "Repository folders",
+                h3 { "Folders" }
+                a {
+                    class: if path.is_empty() { "cast-folder on" } else { "cast-folder" },
+                    href: "#",
+                    onclick: move |e| { e.prevent_default(); route.set(RepoRoute::Home); },
+                    Icon { name: "repo".to_owned(), size: 16 }
+                    span { "All repositories" }
+                    small { "{repos.len()}" }
+                }
+                for (key, root) in &roots {
+                    if roots.len() > 1 { h3 { "{key}" } }
+                    {folder_rows(root, "", key, if *key == forge { &path } else { "" }, route)}
                 }
             }
-        }
-        if !sorted_repos.is_empty() {
-            RecentBuildsTable {
-                store,
-                repos: sorted_repos,
-                runs,
-                include_owner: true,
-                note: "across every repository".to_owned(),
-                transport,
-                route,
-            }
-        }
-    }
-}
-
-#[component]
-fn OwnerView(
-    mut store: Signal<CastStore>,
-    forge: String,
-    owner: String,
-    repos: Vec<RepoSummary>,
-    runs: Vec<RunSummary>,
-    transport: BrowserTransport,
-    is_admin: bool,
-    mut route: Signal<RepoRoute>,
-    on_flash: EventHandler<Flash>,
-) -> Element {
-    let mut group: Vec<RepoSummary> = repos
-        .into_iter()
-        .filter(|r| {
-            let rf = if r.forge.is_empty() {
-                "pull_based"
-            } else {
-                r.forge.as_str()
-            };
-            rf == forge && r.owner == owner
-        })
-        .collect();
-    group.sort_by(|a, b| {
-        b.enabled.cmp(&a.enabled).then_with(|| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-        })
-    });
-
-    let group_refs: Vec<&RepoSummary> = group.iter().collect();
-    let (fail_c, warn_c, ok_c, idle_c) = tally_counts(&group_refs, &runs);
-
-    rsx! {
-        PageBand {
-            title: owner.clone(),
-            icon: "org".to_owned(),
-            crumbs: vec![("home".to_owned(), "Repositories".to_owned())],
-            on_crumb: move |_| route.set(RepoRoute::Home),
-            summary: rsx! {
-                Badge { label: plural(group.len(), "repository", "repositories"), tone: StatusTone::None }
-                if fail_c > 0 { Badge { label: format!("{fail_c} failed"), tone: StatusTone::Fail } }
-                if warn_c > 0 { Badge { label: format!("{warn_c} building"), tone: StatusTone::Warn } }
-                if ok_c > 0 { Badge { label: format!("{ok_c} ok"), tone: StatusTone::Ok } }
-                if idle_c > 0 { Badge { label: format!("{idle_c} idle"), tone: StatusTone::None } }
-            },
-        }
-        if is_admin {
-            AddRepoDrawer { store, transport: transport.clone(), on_flash }
-        }
-        if group.len() > 12 {
-            section { class: "set",
-                h3 { "Repositories" }
-                div {
-                    table {
-                        thead {
-                            tr {
-                                th { "repository" }
-                                th { "status" }
-                                th { "build" }
-                                th { "branch" }
-                                th { "started" }
-                                th { class: "num", "took" }
-                            }
-                        }
-                        tbody {
-                            for r in &group {
-                                {
-                                    let r_runs = repo_runs_for(r, &runs);
-                                    let latest = r_runs.first().copied();
-                                    let tone = repo_tone_for(r, &runs);
-                                    let f1 = forge.clone();
-                                    let o1 = owner.clone();
-                                    let n1 = r.name.clone();
-                                    let f2 = forge.clone();
-                                    let o2 = owner.clone();
-                                    let n2 = r.name.clone();
-                                    let bid = latest.map(|b| b.id.clone()).unwrap_or_default();
-                                    let c_open = transport.clone();
-                                    let took = latest
-                                        .map(|b| {
-                                            fmt_took(
-                                                b.started_at.as_deref(),
-                                                b.finished_at.as_deref(),
-                                                is_active_status(&b.status),
-                                            )
-                                        })
-                                        .unwrap_or_default();
-                                    rsx! {
-                                        tr {
-                                            td {
-                                                span { class: "nowrap",
-                                                    StatusDot { tone }
-                                                    a {
-                                                        href: "#",
-                                                        onclick: move |e| {
-                                                            e.prevent_default();
-                                                            route.set(RepoRoute::Repo {
-                                                                forge: f1.clone(),
-                                                                owner: o1.clone(),
-                                                                name: n1.clone(),
-                                                                tab: RepoTab::Builds,
-                                                            });
-                                                        },
-                                                        "{r.name}"
-                                                    }
-                                                }
-                                            }
-                                            td {
-                                                if let Some(b) = latest {
-                                                    Badge { label: b.status.clone(), tone: status_tone(&b.status) }
-                                                } else {
-                                                    Badge { label: if r.enabled { "no builds" } else { "off" }, tone: StatusTone::None }
-                                                }
-                                            }
-                                            td {
-                                                if let Some(b) = latest {
-                                                    a {
-                                                        href: "#",
-                                                        onclick: move |e| {
-                                                            e.prevent_default();
-                                                            let client = c_open.clone();
-                                                            let id = bid.clone();
-                                                            route.set(RepoRoute::Build {
-                                                                forge: f2.clone(),
-                                                                owner: o2.clone(),
-                                                                name: n2.clone(),
-                                                                run_id: id.clone(),
-                                                            });
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                st.load_run(&client, id).await;
-                                                                store.set(st);
-                                                            });
-                                                        },
-                                                        "{run_label(b.number, &b.id)}"
-                                                    }
-                                                }
-                                            }
-                                            td { "{latest.map(|b| b.branch.as_str()).unwrap_or(&r.default_branch)}" }
-                                            td {
-                                                if let Some(b) = latest {
-                                                    span { class: "mute", "{fmt_when(&b.created_at)}" }
-                                                }
-                                            }
-                                            td { class: "num", "{took}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            div { class: "cast-content",
+                div { class: "cast-tools",
+                    input {
+                        r#type: "search",
+                        placeholder: "Find a repository or folder…",
+                        aria_label: "Search repositories",
+                        value: "{query}",
+                        oninput: move |e| query.set(e.value()),
+                    }
+                    select {
+                        aria_label: "Build status",
+                        value: "{filter}",
+                        onchange: move |e| filter.set(e.value()),
+                        option { value: "", "All statuses" }
+                        option { value: "active", "Active" }
+                        option { value: "failed", "Failed" }
+                        option { value: "passed", "Passed" }
+                        if !recent() { option { value: "idle", "No builds" } }
+                    }
+                    if is_admin {
+                        AddRepoDrawer { store, transport: transport.clone(), initial_open: auto_open_add_repo, on_flash }
                     }
                 }
-            }
-        } else if !group.is_empty() {
-            div { class: "grid",
-                for r in &group {
-                    {
-                        let r_runs = repo_runs_for(r, &runs);
-                        let latest = r_runs.first().copied();
-                        let tone = repo_tone_for(r, &runs);
-                        let f_click = forge.clone();
-                        let o_click = owner.clone();
-                        let n_click = r.name.clone();
-                        rsx! {
-                            a {
-                                class: "tile",
-                                href: "#",
-                                onclick: move |e| {
-                                    e.prevent_default();
-                                    route.set(RepoRoute::Repo {
-                                        forge: f_click.clone(),
-                                        owner: o_click.clone(),
-                                        name: n_click.clone(),
-                                        tab: RepoTab::Builds,
-                                    });
+                div { class: "gbox cast-list",
+                    div { class: "gbox-head cast-switch",
+                        for (mode, label) in [(false, "Repositories"), (true, "Recent builds")] {
+                            button {
+                                aria_pressed: recent() == mode,
+                                onclick: move |_| {
+                                    if mode && filter() == "idle" { filter.set(String::new()); }
+                                    recent.set(mode);
                                 },
-                                h3 {
-                                    StatusDot { tone }
-                                    "{r.name}"
-                                    if r.private { Badge { label: "private", tone: StatusTone::None } }
-                                    if !r.enabled { Badge { label: "off", tone: StatusTone::None } }
-                                }
-                                dl {
-                                    if let Some(l) = latest {
+                                "{label}"
+                            }
+                        }
+                        span { class: "mute", "{rows.len()}" }
+                    }
+                    if rows.is_empty() {
+                        div { class: "empty",
+                            if repos.is_empty() { "No repositories yet" }
+                            else if !search.is_empty() || !status.is_empty() {
+                                "No matches in this folder. "
+                                button { class: "ghost small", onclick: move |_| {
+                                    query.set(String::new());
+                                    filter.set(String::new());
+                                }, "Clear filters" }
+                            }
+                            else if recent() { "No builds yet" }
+                            else { "This folder is empty" }
+                        }
+                    }
+                    for (repo, run) in rows {
+                        {
+                            let repo_target = RepoRoute::Repo { forge: repo.forge.clone(), owner: repo.owner.clone(), name: repo.name.clone(), tab: RepoTab::Builds };
+                            let owner = if repo.owner == path { "" } else { repo.owner.strip_prefix(&format!("{path}/")).unwrap_or(&repo.owner) };
+                            let branch = run.map(run_target).filter(|s| !s.is_empty()).unwrap_or_else(|| repo.default_branch.clone());
+                            rsx! {
+                                div { class: "cast-row",
+                                    div { class: "cast-project",
+                                        Icon { name: "repo".to_owned(), size: 17 }
+                                        a { href: "#", title: "{repo.full_name}", onclick: move |e| {
+                                                e.prevent_default();
+                                                route.set(repo_target.clone());
+                                            },
+                                            if !owner.is_empty() { span { class: "mute", "{owner} / " } }
+                                            strong { "{repo.name}" }
+                                        }
+                                        if repo.private { Badge { label: "Private".to_owned(), tone: StatusTone::None } }
+                                    }
+                                    span { class: "cast-branch", title: "{branch}",
+                                        Icon { name: "branch".to_owned(), size: 13 }
+                                        span { "{branch}" }
+                                    }
+                                    if let Some(b) = run {
                                         {
-                                            let took = fmt_took(
-                                                l.started_at.as_deref(),
-                                                l.finished_at.as_deref(),
-                                                is_active_status(&l.status),
-                                            );
-                                            let took_disp = if took.is_empty() { "—" } else { &took };
+                                            let build_target = RepoRoute::Build { forge: repo.forge.clone(), owner: repo.owner.clone(), name: repo.name.clone(), run_id: b.id.clone() };
+                                            let took = fmt_took(b.started_at.as_deref(), b.finished_at.as_deref(), is_active_status(&b.status));
                                             rsx! {
-                                                dt { "latest" }
-                                                dd {
-                                                    Badge { label: l.status.clone(), tone: status_tone(&l.status) }
-                                                    " "
-                                                    span { class: "mute", "{run_label(l.number, &l.id)}" }
+                                                a { class: "cast-result", href: "#", onclick: move |e| {
+                                                        e.prevent_default();
+                                                        route.set(build_target.clone());
+                                                    },
+                                                    "{run_label(b.number, &b.id)}"
+                                                    Badge { label: b.status.clone(), tone: status_tone(&b.status) }
                                                 }
-                                                dt { "branch" }
-                                                dd { "{l.branch}" }
-                                                dt { "started" }
-                                                dd { "{fmt_when(&l.created_at)}" }
-                                                dt { "took" }
-                                                dd { "{took_disp}" }
+                                                span { class: "cast-duration", "{took}" }
+                                                time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(&b.created_at)}" }
                                             }
                                         }
                                     } else {
-                                        dt { "latest" }
-                                        dd {
-                                            span { class: "mute",
-                                                if r.enabled { "no builds yet" } else { "off: no builds" }
-                                            }
-                                        }
-                                        dt { "branch" }
-                                        dd { "{r.default_branch}" }
+                                        span { class: "cast-result mute", if repo.enabled { "No builds yet" } else { "Disabled" } }
                                     }
                                 }
                             }
@@ -850,17 +578,6 @@ fn OwnerView(
                     }
                 }
             }
-        } else {
-            div { class: "card empty", "no repositories for this owner" }
-        }
-        RecentBuildsTable {
-            store,
-            repos: group,
-            runs,
-            include_owner: false,
-            note: format!("across {owner}'s repositories"),
-            transport,
-            route,
         }
     }
 }
@@ -907,7 +624,14 @@ fn RepoDetailView(
                 if is_admin && st.repo_settings_for != full {
                     st.load_repo_rules(&c, &full).await;
                 }
-                store.set(st);
+                let mut current = store.write();
+                if let Some(runs) = st.repo_runs.remove(&full) {
+                    current.repo_runs.insert(full.clone(), runs);
+                }
+                if st.repo_settings_for == full {
+                    current.repo_settings_for = full;
+                    current.repo_settings = st.repo_settings;
+                }
             });
         }
     });
@@ -1008,7 +732,11 @@ fn RepoDetailView(
     } else {
         format!("?branch={}", encode_segment(&badge_branch_trim))
     };
-    let badge_rel = format!("/badge/{}/{}.svg{badge_qs}", repo.owner, repo.name);
+    let badge_rel = format!(
+        "/bff/v1/cast/badge/{}/{}.svg{badge_qs}",
+        encode_segment(&repo.owner),
+        encode_segment(&repo.name)
+    );
     let badge_abs = format!(
         "https://cast.bresilla.com/badge/{}/{}.svg{badge_qs}",
         repo.owner, repo.name
@@ -1019,7 +747,6 @@ fn RepoDetailView(
     );
 
     let f_crumb = forge.clone();
-    let o_crumb = repo.owner.clone();
     let f_tab = forge.clone();
     let o_tab = repo.owner.clone();
     let n_tab = repo.name.clone();
@@ -1073,18 +800,15 @@ fn RepoDetailView(
         PageBand {
             title: repo.name.clone(),
             icon: "repo".to_owned(),
-            crumbs: vec![
-                ("home".to_owned(), "Repositories".to_owned()),
-                ("owner".to_owned(), repo.owner.clone()),
-            ],
+            crumbs: super::folder_crumbs(&repo.owner),
             tabs,
             on_crumb: move |tgt: String| {
                 if tgt == "home" {
                     route.set(RepoRoute::Home);
-                } else if tgt == "owner" {
+                } else if let Some(path) = tgt.strip_prefix("folder:") {
                     route.set(RepoRoute::Owner {
                         forge: f_crumb.clone(),
-                        owner: o_crumb.clone(),
+                        owner: path.to_owned(),
                     });
                 }
             },
@@ -1123,11 +847,6 @@ fn RepoDetailView(
                             store.set(st);
                         });
                     },
-                }
-                img {
-                    class: "cast-badge-img",
-                    src: "/badge/{repo.owner}/{repo.name}.svg",
-                    alt: "cast status badge",
                 }
                 if let Some(l) = latest {
                     Badge { label: l.status.clone(), tone: status_tone(&l.status) }
@@ -1410,7 +1129,7 @@ fn RepoDetailView(
                 }
             }
         }
-        div { class: "grid",
+        div { class: "grid cast-stats",
             if let Some(l) = latest {
                 {
                     let ltone = status_tone(&l.status);
@@ -1426,7 +1145,6 @@ fn RepoDetailView(
                     let f_open = forge.clone();
                     let o_open = repo.owner.clone();
                     let n_open = repo.name.clone();
-                    let c_open = transport.clone();
                     let last_took = fmt_took(
                         l.started_at.as_deref(),
                         l.finished_at.as_deref(),
@@ -1446,18 +1164,12 @@ fn RepoDetailView(
                                         href: "#",
                                         onclick: move |e| {
                                             e.prevent_default();
-                                            let client = c_open.clone();
                                             let id = lid.clone();
                                             route.set(RepoRoute::Build {
                                                 forge: f_open.clone(),
                                                 owner: o_open.clone(),
                                                 name: n_open.clone(),
                                                 run_id: id.clone(),
-                                            });
-                                            spawn(async move {
-                                                let mut st = store.read().clone();
-                                                st.load_run(&client, id).await;
-                                                store.set(st);
                                             });
                                         },
                                         "{run_label(l.number, &l.id)}"
@@ -1586,7 +1298,6 @@ fn RepoDetailView(
                                     let f_b = forge.clone();
                                     let o_b = repo.owner.clone();
                                     let n_b = repo.name.clone();
-                                    let c_b = transport.clone();
                                     let short_sha = &b.commit[..b.commit.len().min(10)];
                                     let target = run_target(b);
                                     let took = fmt_took(
@@ -1601,18 +1312,12 @@ fn RepoDetailView(
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        let client = c_b.clone();
                                                         let id = bid.clone();
                                                         route.set(RepoRoute::Build {
                                                             forge: f_b.clone(),
                                                             owner: o_b.clone(),
                                                             name: n_b.clone(),
                                                             run_id: id.clone(),
-                                                        });
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_run(&client, id).await;
-                                                            store.set(st);
                                                         });
                                                     },
                                                     "{run_label(b.number, &b.id)}"

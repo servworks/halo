@@ -1,5 +1,4 @@
-Copyright 2017 IBM Corp. All rights reserved. (IBM Plex Mono)
-Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+Copyright 2017 IBM Corp. All rights reserved. (IBM Plex Mono and IBM Plex Sans)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

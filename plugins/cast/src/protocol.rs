@@ -178,15 +178,23 @@ pub fn parse_repo_owner_name_from_url(url: &str) -> Option<(String, String)> {
     } else {
         return None;
     };
-    let parts: Vec<&str> = after.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 2 {
-        Some((
-            parts[parts.len() - 2].to_owned(),
-            parts[parts.len() - 1].to_owned(),
-        ))
-    } else {
-        None
-    }
+    split_repo(after).map(|(owner, name)| (owner.to_owned(), name.to_owned()))
+}
+
+pub fn split_repo(full: &str) -> Option<(&str, &str)> {
+    let (owner, name) = full.rsplit_once('/')?;
+    (owner.len() <= 200 && full.split('/').all(halo_core::format::validate_segment))
+        .then_some((owner, name))
+}
+
+pub fn repo_path(full: &str) -> Option<String> {
+    use halo_protocol::routes::encode_segment;
+    let (owner, name) = split_repo(full)?;
+    Some(format!(
+        "{}/{}",
+        encode_segment(owner),
+        encode_segment(name)
+    ))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

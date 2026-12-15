@@ -183,15 +183,21 @@ pub fn ThemeView() -> Element {
                             },
                         }
                         span { class: "pill", "{cur.accent_hue}°" }
-                        button {
-                            r#type: "button",
-                            class: if !cur.hue_locked { "fpill on" } else { "fpill" },
-                            aria_pressed: "{!cur.hue_locked}",
-                            onclick: move |_| {
-                                let next_h = cur.accent_hue.wrapping_add(53) % 360;
-                                set_hue(next_h, false);
-                            },
-                            "Random on reload"
+                        span { class: "seg", role: "group", aria_label: "Accent behavior for all styles",
+                            button {
+                                r#type: "button",
+                                class: if !cur.hue_locked { "on" } else { "" },
+                                aria_pressed: "{!cur.hue_locked}",
+                                onclick: move |_| set_hue((cur.accent_hue + 137) % 360, false),
+                                "Random on reload"
+                            }
+                            button {
+                                r#type: "button",
+                                class: if cur.hue_locked { "on" } else { "" },
+                                aria_pressed: "{cur.hue_locked}",
+                                onclick: move |_| set_hue(cur.accent_hue, true),
+                                "Fixed"
+                            }
                         }
                     }
 

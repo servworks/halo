@@ -457,15 +457,7 @@ fn App() -> Element {
     let host_manifest = active_manifest
         .clone()
         .unwrap_or_else(|| PluginManifest::compiled(&app_id, &app_id, "", "box"));
-    let web_host = WebHost {
-        transport: transport.clone(),
-        session: session(),
-        active_tab: active_tab(),
-        nav_seq: nav_seq(),
-        manifest: host_manifest,
-    };
-
-    let navigate_tab = move |t: String| {
+    let on_section = use_callback(move |t: String| {
         user_picked_tab.set(true);
         if let Some(win) = web_sys::window() {
             let target_url = if t == *default_tab_sig.peek() {
@@ -484,6 +476,18 @@ fn App() -> Element {
             }
         }
         active_tab.set(t);
+    });
+    let web_host = WebHost {
+        transport: transport.clone(),
+        session: session(),
+        active_tab: active_tab(),
+        on_section,
+        nav_seq: nav_seq(),
+        manifest: host_manifest,
+    };
+
+    let navigate_tab = move |t: String| {
+        on_section.call(t);
         nav_seq.set(nav_seq() + 1);
     };
 
@@ -544,6 +548,7 @@ fn App() -> Element {
         }
         "accent:random" => {
             let mut next = prefs();
+            next.hue_locked = false;
             next.set_hue(next.accent_hue.wrapping_add(73));
             apply_and_save_prefs(&next);
             prefs.set(next);

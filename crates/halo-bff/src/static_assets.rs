@@ -62,16 +62,16 @@ impl StaticAssets {
                 include_bytes!("../fonts/IBMPlexMono-SemiBold.woff2"),
             ),
             (
-                "Rubik-Regular.woff2",
-                include_bytes!("../fonts/Rubik-Regular.woff2"),
+                "IBMPlexSans-Regular.woff2",
+                include_bytes!("../fonts/IBMPlexSans-Regular.woff2"),
             ),
             (
-                "Rubik-Medium.woff2",
-                include_bytes!("../fonts/Rubik-Medium.woff2"),
+                "IBMPlexSans-Medium.woff2",
+                include_bytes!("../fonts/IBMPlexSans-Medium.woff2"),
             ),
             (
-                "Rubik-SemiBold.woff2",
-                include_bytes!("../fonts/Rubik-SemiBold.woff2"),
+                "IBMPlexSans-SemiBold.woff2",
+                include_bytes!("../fonts/IBMPlexSans-SemiBold.woff2"),
             ),
             ("OFL.txt", include_bytes!("../fonts/OFL.txt")),
         ];
@@ -341,7 +341,7 @@ const INIT_JS: &str = r#"(function(){
     var hue=preference(COOKIE,KEY,valid,String(legacy.accent_hue));
     var zoom=preference(ZCOOKIE,ZKEY,validZoom,legacy.zoom_pct/100)||1;
     if(hue===null||(reload&&lock==="0")){
-      hue=String(Math.floor(Math.random()*360));
+      hue=String(hue===null?Math.floor(Math.random()*360):(Number(hue)+72+Math.floor(Math.random()*217))%360);
       writeCookie(COOKIE,hue,lock==="1"?31536000:0);
     }
     if(theme==="system")root.removeAttribute("data-theme");
@@ -362,7 +362,7 @@ const INIT_JS: &str = r#"(function(){
     window.dispatchEvent(new Event("halo-prefs"));
   }
   var nav=performance.getEntriesByType&&performance.getEntriesByType("navigation")[0];
-  syncPrefs(nav&&nav.type==="reload");
+  syncPrefs(!nav||nav.type==="reload");
   function refreshPrefs(){syncPrefs(false);}
   if(shared&&window.cookieStore)window.cookieStore.addEventListener("change",refreshPrefs);
   window.addEventListener("focus",refreshPrefs);

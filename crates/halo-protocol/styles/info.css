@@ -68,14 +68,14 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
 .theme-card-desc { font-size: var(--site-font-small); color: var(--mute); line-height: 1.4; margin-inline: 6px; }
 .theme-sample {
   display: grid; gap: 8px; padding: 16px; box-sizing: border-box;
-  background: light-dark(#fafafc, #111316); color: var(--fg);
+  background: color-mix(in srgb, var(--accent) calc(var(--tint) * .68), var(--bg)); color: var(--fg);
   font: 13px/1.35 var(--site-code-font);
   --sample-primary: light-dark(oklch(from var(--accent) .46 .11 h), oklch(from var(--accent) .81 .093 h));
   --sample-ink: light-dark(white, oklch(from var(--accent) .23 .07 h));
 }
 .sample-nav, .sample-panel { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .sample-nav { justify-self: start; color: var(--accent-ink); background: var(--hover); }
-.sample-panel { display: grid; grid-template-columns: auto 1fr auto; background: light-dark(#e9ebef, #22252a); }
+.sample-panel { display: grid; grid-template-columns: auto 1fr auto; background: color-mix(in srgb, var(--accent) var(--tint), light-dark(#edeff2, #2d2e31)); }
 .sample-panel svg { color: var(--sample-primary); }
 .sample-panel i {
   grid-column: 1/-1; height: 5px;
@@ -84,7 +84,9 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
 .sw-halo, .sw-halo > span { border: 1px solid var(--line); border-radius: 8px; }
 .sw-halo { font-family: "Goku", monospace; background: color-mix(in srgb, var(--accent) 6%, light-dark(white, #1e1f20)); }
 .sw-halo i { border-radius: 4px; }
-.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase; }
+.sw-tsugumori { font-family: "Halo Plex", monospace; text-transform: uppercase;
+  background-image: radial-gradient(color-mix(in srgb, var(--sample-primary) 14%, transparent) 1px, transparent 1px);
+  background-size: 16px 16px; }
 .sw-tsugumori .sample-nav { background: var(--sample-primary); color: var(--sample-ink); font-weight: 600; }
 .sw-tsugumori .sample-panel {
   --mark: linear-gradient(var(--sample-primary) 0 0);
@@ -95,12 +97,12 @@ button.fpill { height: 24px; padding: 0 10px; font-size: var(--site-font-tiny); 
   background-size: 10px 1px, 1px 10px, 10px 1px, 1px 10px;
 }
 .sw-tsugumori i { mask-image: repeating-linear-gradient(90deg, black 0 6px, transparent 6px 8px); }
-.sw-material { font-family: "Halo Rubik", system-ui, sans-serif; font-size: 14px; border-radius: 16px; }
+.sw-material { font-family: "Halo Sans", system-ui, sans-serif; font-size: 14px; border-radius: 10px; corner-shape: squircle; }
 .sw-material .sample-nav {
-  border-radius: 24px; color: var(--sample-primary);
+  border-radius: 7px; color: var(--sample-primary);
   background: color-mix(in srgb, var(--sample-primary) 14%, transparent);
 }
-.sw-material .sample-panel, .sw-material i { border-radius: 16px; }
+.sw-material .sample-panel, .sw-material i { border-radius: 7px; }
 .theme-fields { gap: var(--s4) var(--s5); grid-template-columns: max-content minmax(0, 1fr); }
 .theme-fields > .row { min-width: 0; gap: 12px; }
 .theme-fields > label { color: var(--fg); }

@@ -4,15 +4,11 @@ use crate::protocol::{
     AddRepoReq, ArtifactItem, AttemptObservation, BuilderInput, BuilderInspectResult,
     BuilderPolicy, BuildersState, CastMetrics, CastOverview, DaemonSecretStatus, DispatchRunReq,
     HostkeyCandidateResult, JobAttempt, LogStreamEvent, PinClaim, ProbeBuilderReq,
-    PutDaemonSecretsReq, PutSecretReq, QueuesState, RepoRulesConfig, RepoSettingsPayload,
-    RunDetail, RunManifest, RunSummary, SecretStatus, SetRepoCachesReq, SetRunPriorityReq,
-    SetSystemReq, ToggleRepoReq, TransferPinReq, TriggerRefReq, TriggerRunReq,
-    is_valid_secret_name,
+    PutDaemonSecretsReq, PutSecretReq, RepoRulesConfig, RepoSettingsPayload, RunDetail,
+    RunManifest, RunSummary, SecretStatus, SetRepoCachesReq, SetRunPriorityReq, SetSystemReq,
+    ToggleRepoReq, TransferPinReq, TriggerRefReq, TriggerRunReq, is_valid_secret_name,
 };
-use halo_core::{
-    HaloTransport, HaloTransportExt,
-    format::{validate_namespace_path, validate_slug},
-};
+use halo_core::{HaloTransport, HaloTransportExt, format::validate_slug};
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
 use std::collections::BTreeMap;
 
@@ -37,7 +33,6 @@ impl<T> LoadState<T> {
 #[derive(Debug, Clone, Default)]
 pub struct CastStore {
     pub overview: LoadState<CastOverview>,
-    pub queues: LoadState<QueuesState>,
     pub status_filter: String,
     pub repo_filter: String,
     pub repo_runs: BTreeMap<String, Vec<RunSummary>>,
@@ -64,17 +59,32 @@ pub struct CastStore {
 }
 
 fn repo_url_prefix(full_name: &str) -> Result<String, UiError> {
-    let Some((owner, name)) = full_name.split_once('/') else {
-        return Err(UiError::bad_request("invalid repository path"));
-    };
-    if owner.is_empty() || name.is_empty() || name.contains('/') {
-        return Err(UiError::bad_request("invalid repository path"));
+    crate::protocol::repo_path(full_name)
+        .map(|path| format!("/bff/v1/cast/repos/{path}"))
+        .ok_or_else(|| UiError::bad_request("invalid repository path"))
+}
+
+#[derive(Default)]
+pub struct Folder {
+    pub children: BTreeMap<String, Folder>,
+    pub count: usize,
+}
+
+impl Folder {
+    pub fn insert(&mut self, owner: &str) {
+        let mut node = self;
+        node.count += 1;
+        for segment in owner.split('/') {
+            node = node.children.entry(segment.to_owned()).or_default();
+            node.count += 1;
+        }
     }
-    Ok(format!(
-        "/bff/v1/cast/repos/{}/{}",
-        encode_segment(owner),
-        encode_segment(name)
-    ))
+
+    pub fn contains(path: &str, owner: &str) -> bool {
+        path.is_empty()
+            || owner == path
+            || owner.strip_prefix(path).is_some_and(|s| s.starts_with('/'))
+    }
 }
 
 impl CastStore {
@@ -132,25 +142,6 @@ impl CastStore {
     pub async fn refresh<T: HaloTransport + ?Sized>(&mut self, api: &T) {
         if let Ok(ov) = api.get_json::<CastOverview>("/bff/v1/cast/overview").await {
             self.overview = LoadState::Ready(ov);
-        }
-        if self.queues.data().is_some()
-            && let Ok(q) = api.get_json::<QueuesState>("/bff/v1/cast/queues").await
-        {
-            self.queues = LoadState::Ready(q);
-        }
-    }
-
-    pub async fn load_queues<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        if self.queues.data().is_none() {
-            self.queues = LoadState::Loading;
-        }
-        match api.get_json::<QueuesState>("/bff/v1/cast/queues").await {
-            Ok(q) => self.queues = LoadState::Ready(q),
-            Err(err) => {
-                if self.queues.data().is_none() {
-                    self.queues = LoadState::Error(err);
-                }
-            }
         }
     }
 
@@ -360,7 +351,7 @@ impl CastStore {
         api: &T,
         req: TriggerRunReq,
     ) -> Result<ActionResult, UiError> {
-        if !validate_namespace_path(&req.repo) {
+        if crate::protocol::split_repo(&req.repo).is_none() {
             return Err(UiError::bad_request("invalid repository path"));
         }
         let res: ActionResult = api.post_json("/bff/v1/cast/runs/trigger", &req).await?;
@@ -802,6 +793,49 @@ mod tests {
     use halo_core::MockHaloTransport;
     use halo_protocol::{Identity, ReadyzInfo, SessionInfo};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn folder_counts_include_descendants_but_not_sibling_prefixes() {
+        let mut root = Folder::default();
+        for owner in ["alice", "alice/team/lib", "alice/team/cli", "alice/teams"] {
+            root.insert(owner);
+        }
+        assert_eq!(root.children["alice"].count, 4);
+        assert_eq!(root.children["alice"].children["team"].count, 2);
+        assert!(Folder::contains("alice/team", "alice/team/lib"));
+        assert!(Folder::contains("alice/team", "alice/team"));
+        assert!(!Folder::contains("alice/team", "alice/teams"));
+    }
+
+    #[test]
+    fn nested_git_urls_round_trip_through_cast_routes() {
+        for url in [
+            "https://veco.example/alice/team/libs/demo.git",
+            "ssh://git@veco.example/alice/team/libs/demo/",
+            "git@veco.example:alice/team/libs/demo",
+        ] {
+            let (owner, name) = crate::protocol::parse_repo_owner_name_from_url(url).unwrap();
+            assert_eq!(owner, "alice/team/libs");
+            assert_eq!(name, "demo");
+            assert_eq!(
+                repo_url_prefix(&format!("{owner}/{name}")).unwrap(),
+                "/bff/v1/cast/repos/alice%2Fteam%2Flibs/demo"
+            );
+        }
+        assert_eq!(
+            repo_url_prefix("alice/demo").unwrap(),
+            "/bff/v1/cast/repos/alice/demo"
+        );
+        for invalid in [
+            "alice",
+            "alice/../demo",
+            "/alice/demo",
+            "alice//demo",
+            "alice/demo/",
+        ] {
+            assert!(repo_url_prefix(invalid).is_err());
+        }
+    }
 
     #[test]
     fn nav_tabs_hide_builders_for_anonymous_and_non_admins() {

@@ -63,7 +63,6 @@ pub fn RepoRulesView(
     let tabs = repo_band_tabs(is_admin, RepoTab::Rules, Some(runs.len()), latest_failed);
 
     let f_crumb = forge.clone();
-    let o_crumb = repo.owner.clone();
     let f_tab = forge.clone();
     let o_tab = repo.owner.clone();
     let n_tab = repo.name.clone();
@@ -74,18 +73,15 @@ pub fn RepoRulesView(
         PageBand {
             title: repo.name.clone(),
             icon: "repo".to_owned(),
-            crumbs: vec![
-                ("home".to_owned(), "Repositories".to_owned()),
-                ("owner".to_owned(), repo.owner.clone()),
-            ],
+            crumbs: super::folder_crumbs(&repo.owner),
             tabs,
             on_crumb: move |tgt: String| {
                 if tgt == "home" {
                     route.set(RepoRoute::Home);
-                } else if tgt == "owner" {
+                } else if let Some(path) = tgt.strip_prefix("folder:") {
                     route.set(RepoRoute::Owner {
                         forge: f_crumb.clone(),
-                        owner: o_crumb.clone(),
+                        owner: path.to_owned(),
                     });
                 }
             },

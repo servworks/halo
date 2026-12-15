@@ -184,6 +184,19 @@ pub fn BuildDetailView(
 ) -> Element {
     let mut selected_attempts_job = use_signal(|| Option::<(String, String)>::None);
     let mut manifest_opened = use_signal(|| false);
+    let load_id = run_id.clone();
+    let load_client = transport.clone();
+    use_future(move || {
+        let id = load_id.clone();
+        let client = load_client.clone();
+        async move {
+            let mut st = CastStore::default();
+            st.load_run(&client, id).await;
+            let mut current = store.write();
+            current.active_run = st.active_run;
+            current.active_manifests = LoadState::Idle;
+        }
+    });
 
     let current = store.read().clone();
     let full_name = format!("{owner}/{name}");
@@ -198,24 +211,25 @@ pub fn BuildDetailView(
     let full_t = full_name.clone();
     let c_t = transport.clone();
 
-    let LoadState::Ready(detail) = &current.active_run else {
+    let Some(detail) = current.active_run.data().filter(|d| d.run.id == run_id) else {
         return rsx! {
             PageBand {
                 title: "Build".to_owned(),
                 icon: "builds".to_owned(),
-                crumbs: vec![
-                    ("home".to_owned(), "Repositories".to_owned()),
-                    ("owner".to_owned(), owner.clone()),
-                    ("repo".to_owned(), name.clone()),
-                ],
+                crumbs: {
+                    let mut crumbs = super::folder_crumbs(&owner);
+                    crumbs.push(("repo".to_owned(), name.clone()));
+
+                    crumbs
+                },
                 tabs,
                 on_crumb: move |tgt: String| {
                     if tgt == "home" {
                         route.set(RepoRoute::Home);
-                    } else if tgt == "owner" {
+                    } else if let Some(path) = tgt.strip_prefix("folder:") {
                         route.set(RepoRoute::Owner {
                             forge: f_c.clone(),
-                            owner: o_c.clone(),
+                            owner: path.to_owned(),
                         });
                     } else if tgt == "repo" {
                         route.set(RepoRoute::Repo {
@@ -342,19 +356,20 @@ pub fn BuildDetailView(
         PageBand {
             title: format!("Build {r_label}"),
             icon: "builds".to_owned(),
-            crumbs: vec![
-                ("home".to_owned(), "Repositories".to_owned()),
-                ("owner".to_owned(), owner.clone()),
-                ("repo".to_owned(), name.clone()),
-            ],
+            crumbs: {
+                    let mut crumbs = super::folder_crumbs(&owner);
+                    crumbs.push(("repo".to_owned(), name.clone()));
+
+                    crumbs
+                },
             tabs,
             on_crumb: move |tgt: String| {
                 if tgt == "home" {
                     route.set(RepoRoute::Home);
-                } else if tgt == "owner" {
+                } else if let Some(path) = tgt.strip_prefix("folder:") {
                     route.set(RepoRoute::Owner {
                         forge: f_c.clone(),
-                        owner: o_c.clone(),
+                        owner: path.to_owned(),
                     });
                 } else if tgt == "repo" {
                     route.set(RepoRoute::Repo {
@@ -1238,21 +1253,21 @@ pub fn LogView(
             title: attr.clone(),
             icon: "attrs".to_owned(),
             small: Some("last 2000 lines".to_owned()),
-            crumbs: vec![
-                ("home".to_owned(), "Repositories".to_owned()),
-                ("owner".to_owned(), owner.clone()),
-                ("repo".to_owned(), name.clone()),
-                ("build".to_owned(), label.clone()),
-            ],
+            crumbs: {
+                    let mut crumbs = super::folder_crumbs(&owner);
+                    crumbs.push(("repo".to_owned(), name.clone()));
+                    crumbs.push(("build".to_owned(), label.clone()));
+                    crumbs
+                },
             tabs,
             on_crumb: move |tgt: String| {
                 close_log_stream(store, &slot_c);
                 if tgt == "home" {
                     route.set(RepoRoute::Home);
-                } else if tgt == "owner" {
+                } else if let Some(path) = tgt.strip_prefix("folder:") {
                     route.set(RepoRoute::Owner {
                         forge: f_c.clone(),
-                        owner: o_c.clone(),
+                        owner: path.to_owned(),
                     });
                 } else if tgt == "repo" {
                     route.set(RepoRoute::Repo {

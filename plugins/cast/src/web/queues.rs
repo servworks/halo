@@ -1,12 +1,14 @@
 //! Queues view: active builds with priority segmented control, publish queue, and build jobs.
 
+use crate::protocol::QueuesState;
 use crate::protocol::{JobDetail, JobPublication, RepoSummary, RunDetail, is_active_status};
-use crate::state::{CastStore, LoadState};
+use crate::state::CastStore;
 use crate::web::{
     LogStreamSlot, RepoRoute, RepoTab, close_log_stream, fmt_took, fmt_when, open_log_stream,
     plural, run_label, run_target, short_error, status_tone, when_next,
 };
 use dioxus::prelude::*;
+use halo_core::HaloTransportExt;
 use halo_plugin::{
     kit::{Badge, ConfirmButton, LiveStatusPill, PageBand, StatusDot},
     web::BrowserTransport,
@@ -53,24 +55,38 @@ pub fn QueuesPage(
     transport: BrowserTransport,
     is_admin: bool,
     mut route: Signal<RepoRoute>,
-    mut local_tab_override: Signal<Option<String>>,
+    on_section: EventHandler<String>,
     mut live_enabled: Signal<bool>,
+    feed_tick: Signal<u64>,
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let current = store.read().clone();
-    let active_entries = match &current.queues {
-        LoadState::Ready(q) => q.active_runs.clone(),
-        LoadState::Error(e) => {
+    let client = transport.clone();
+    let mut queues = use_resource(move || {
+        let client = client.clone();
+        async move { client.get_json::<QueuesState>("/bff/v1/cast/queues").await }
+    });
+    let mut last_tick = use_signal(|| *feed_tick.peek());
+    use_effect(move || {
+        let tick = feed_tick();
+        if tick != *last_tick.peek() && queues.finished() {
+            last_tick.set(tick);
+            queues.restart();
+        }
+    });
+    let active_entries = match &*queues.read() {
+        Some(Ok(q)) => q.active_runs.clone(),
+        Some(Err(e)) => {
             return rsx! {
                 PageBand { title: "Queues".to_owned(), icon: "builds".to_owned() }
-                div { class: "flash fail", "{e}" }
+                div { class: "flash fail", role: "alert", "Could not load queues: {e}" }
+                button { onclick: move |_| queues.restart(), "Retry" }
             };
         }
-        _ => {
+        None => {
             return rsx! {
                 PageBand { title: "Queues".to_owned(), icon: "builds".to_owned() }
-                div { class: "card mute", "Loading queues…" }
+                div { class: "card mute", role: "status", "Loading queues…" }
             };
         }
     };
@@ -106,8 +122,6 @@ pub fn QueuesPage(
         }
     }
 
-    let c_refresh = transport.clone();
-    let c_live_refresh = transport.clone();
     let c_stop_all = transport.clone();
     let runs_count = active_entries.len();
     let jobs_count = active_jobs.len();
@@ -123,15 +137,7 @@ pub fn QueuesPage(
                     active: live_enabled(),
                     tone: if runs_count > 0 { StatusTone::Warn } else { StatusTone::Ok },
                     on_toggle: move |_| live_enabled.set(!live_enabled()),
-                    on_refresh: move |_| {
-                        let client = c_live_refresh.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            st.load_queues(&client).await;
-                            st.refresh(&client).await;
-                            store.set(st);
-                        });
-                    },
+                    on_refresh: move |_| queues.restart(),
                 }
                 Badge {
                     label: plural(runs_count, "active build", "active builds"),
@@ -153,22 +159,8 @@ pub fn QueuesPage(
                 }
             },
         }
-        div { class: "actions",
-            button {
-                r#type: "button",
-                class: "btn ghost sm",
-                onclick: move |_| {
-                    let client = c_refresh.clone();
-                    spawn(async move {
-                        let mut st = store.read().clone();
-                        st.load_queues(&client).await;
-                        st.refresh(&client).await;
-                        store.set(st);
-                    });
-                },
-                "Refresh"
-            }
-            if is_admin && runs_count > 0 {
+        if is_admin && runs_count > 0 {
+            div { class: "actions",
                 ConfirmButton {
                     label: format!("Stop all ({runs_count})"),
                     class: "danger small".to_owned(),
@@ -178,7 +170,7 @@ pub fn QueuesPage(
                             let mut st = store.read().clone();
                             match st.cancel_all_runs(&client).await {
                                 Ok(res) => {
-                                    st.load_queues(&client).await;
+                                    queues.restart();
                                     store.set(st);
                                     on_flash.call(Flash::success(res.message));
                                 }
@@ -189,11 +181,11 @@ pub fn QueuesPage(
                 }
             }
         }
-        section { class: "set",
+        section { class: "set cast-queue",
             h3 {
                 if runs_count > 0 { StatusDot { tone: StatusTone::Warn } }
                 "Active builds"
-                span { class: "note", "ordered by priority then age across queued, evaluating, building, and publishing runs" }
+                span { class: "note", "By priority, then oldest first" }
             }
             div {
                 if active_entries.is_empty() {
@@ -259,7 +251,7 @@ pub fn QueuesPage(
                                         parts.push(format!("{fail_j} failed"));
                                     }
                                     let progress = if parts.is_empty() {
-                                        "evaluating".to_owned()
+                                        detail.run.status.clone()
                                     } else {
                                         parts.join(" · ")
                                     };
@@ -277,18 +269,17 @@ pub fn QueuesPage(
                                     let n_b = repo.name.clone();
                                     let rid_open = detail.run.id.clone();
                                     let rid_cancel = detail.run.id.clone();
-                                    let c_open = transport.clone();
                                     let c_cancel = transport.clone();
                                     let cur_prio = detail.run.priority;
                                     let (prio_lbl, prio_tone) = priority_badge_info(cur_prio);
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Repository",
                                                 a {
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        local_tab_override.set(Some("repos".to_owned()));
+                                                        on_section.call("repos".to_owned());
                                                         route.set(RepoRoute::Repo {
                                                             forge: f_r.clone(),
                                                             owner: o_r.clone(),
@@ -299,30 +290,24 @@ pub fn QueuesPage(
                                                     "{repo.full_name}"
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Build",
                                                 a {
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        let client = c_open.clone();
                                                         let id = rid_open.clone();
-                                                        local_tab_override.set(Some("repos".to_owned()));
+                                                        on_section.call("repos".to_owned());
                                                         route.set(RepoRoute::Build {
                                                             forge: f_b.clone(),
                                                             owner: o_b.clone(),
                                                             name: n_b.clone(),
                                                             run_id: id.clone(),
                                                         });
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_run(&client, id).await;
-                                                            store.set(st);
-                                                        });
                                                     },
                                                     "{label}"
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Priority",
                                                 if is_admin {
                                                     div { class: "prio-seg", aria_label: "Priority",
                                                         for (val, plbl, ptone) in PRIORITY_OPTIONS {
@@ -349,7 +334,7 @@ pub fn QueuesPage(
                                                                                 let mut st = store.read().clone();
                                                                                 match st.set_run_priority(&client, &id, v).await {
                                                                                     Ok(res) => {
-                                                                                        st.load_queues(&client).await;
+                                                                                        queues.restart();
                                                                                         store.set(st);
                                                                                         on_flash.call(Flash::success(res.message));
                                                                                     }
@@ -367,12 +352,12 @@ pub fn QueuesPage(
                                                     Badge { label: prio_lbl, tone: prio_tone }
                                                 }
                                             }
-                                            td { Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) } }
-                                            td { "{target}" }
-                                            td { span { class: "mute", "{progress}" } }
-                                            td { span { class: "mute", "{fmt_when(&detail.run.created_at)}" } }
-                                            td { class: "num", "{elapsed_disp}" }
-                                            td { class: "num",
+                                            td { "data-label": "Status", Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) } }
+                                            td { "data-label": "Target", "{target}" }
+                                            td { "data-label": "Progress", span { class: "mute", "{progress}" } }
+                                            td { "data-label": "Started", span { class: "mute", "{fmt_when(&detail.run.created_at)}" } }
+                                            td { "data-label": "Elapsed", class: "num", "{elapsed_disp}" }
+                                            td { "data-label": "", class: "num",
                                                 if is_admin {
                                                     ConfirmButton {
                                                         label: "Stop".to_owned(),
@@ -384,7 +369,7 @@ pub fn QueuesPage(
                                                                 let mut st = store.read().clone();
                                                                 match st.cancel_run(&client, &id).await {
                                                                     Ok(res) => {
-                                                                        st.load_queues(&client).await;
+                                                                        queues.restart();
                                                                         store.set(st);
                                                                         on_flash.call(Flash::success(res.message));
                                                                     }
@@ -404,7 +389,7 @@ pub fn QueuesPage(
                 }
             }
         }
-        section { class: "set",
+        section { class: "set cast-queue",
             h3 {
                 if pub_errors > 0 {
                     StatusDot { tone: StatusTone::Fail }
@@ -412,7 +397,7 @@ pub fn QueuesPage(
                     StatusDot { tone: StatusTone::Warn }
                 }
                 "Publish queue"
-                span { class: "note", "pending and retrying uploads to bank.bresilla.com" }
+                span { class: "note", "Pending and retrying uploads" }
             }
             div {
                 if pending_pubs.is_empty() {
@@ -463,29 +448,22 @@ pub fn QueuesPage(
                                     let rid_open = detail.run.id.clone();
                                     let rid_stop = detail.run.id.clone();
                                     let pid_retry = pub_item.id.clone();
-                                    let c_open = transport.clone();
                                     let c_stop = transport.clone();
                                     let c_retry = transport.clone();
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Repository",
                                                 a {
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        let client = c_open.clone();
                                                         let id = rid_open.clone();
-                                                        local_tab_override.set(Some("repos".to_owned()));
+                                                        on_section.call("repos".to_owned());
                                                         route.set(RepoRoute::Build {
                                                             forge: f_b.clone(),
                                                             owner: o_b.clone(),
                                                             name: n_b.clone(),
                                                             run_id: id.clone(),
-                                                        });
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_run(&client, id).await;
-                                                            store.set(st);
                                                         });
                                                     },
                                                     "{repo.full_name}"
@@ -493,22 +471,22 @@ pub fn QueuesPage(
                                                 " "
                                                 span { class: "mute", "{label}" }
                                             }
-                                            td {
+                                            td { "data-label": "Attribute",
                                                 code { "{job.attr}" }
                                                 if let Some(es) = err_short {
                                                     div { class: "mute attr-error", "{es}" }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Cache",
                                                 code { "{cache_name}" }
                                                 if let Some(pin) = &pub_item.pin_name {
                                                     " "
                                                     span { class: "mute", "pin {pin}" }
                                                 }
                                             }
-                                            td { Badge { label: format!("{}{attempts_sfx}", pub_item.status), tone: p_tone } }
-                                            td { span { class: "mute", "{when_next(pub_item.next_attempt_at.as_deref())}" } }
-                                            td { class: "num",
+                                            td { "data-label": "Status", Badge { label: format!("{}{attempts_sfx}", pub_item.status), tone: p_tone } }
+                                            td { "data-label": "Retry", span { class: "mute", "{when_next(pub_item.next_attempt_at.as_deref())}" } }
+                                            td { "data-label": "", class: "num",
                                                 if is_admin {
                                                     span { class: "actions",
                                                         if pub_item.status == "failed" {
@@ -522,7 +500,7 @@ pub fn QueuesPage(
                                                                         let mut st = store.read().clone();
                                                                         match st.retry_publication(&client, &id).await {
                                                                             Ok(res) => {
-                                                                                st.load_queues(&client).await;
+                                                                                queues.restart();
                                                                                 store.set(st);
                                                                                 on_flash.call(Flash::success(res.message));
                                                                             }
@@ -543,7 +521,7 @@ pub fn QueuesPage(
                                                                     let mut st = store.read().clone();
                                                                     match st.cancel_run(&client, &id).await {
                                                                         Ok(res) => {
-                                                                            st.load_queues(&client).await;
+                                                                            queues.restart();
                                                                             store.set(st);
                                                                             on_flash.call(Flash::success(res.message));
                                                                         }
@@ -564,7 +542,7 @@ pub fn QueuesPage(
                 }
             }
         }
-        section { class: "set",
+        section { class: "set cast-queue",
             h3 {
                 if jobs_count > 0 { StatusDot { tone: StatusTone::Warn } }
                 "Build jobs"
@@ -613,30 +591,23 @@ pub fn QueuesPage(
                                     let jid_log = job.id.clone();
                                     let jattr_log = job.attr.clone();
                                     let jactive = is_active_status(&job.status);
-                                    let c_open = transport.clone();
                                     let c_log = transport.clone();
                                     let c_stop = transport.clone();
                                     let slot_l = log_stream.clone();
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Repository",
                                                 a {
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        let client = c_open.clone();
                                                         let id = rid_open.clone();
-                                                        local_tab_override.set(Some("repos".to_owned()));
+                                                        on_section.call("repos".to_owned());
                                                         route.set(RepoRoute::Build {
                                                             forge: f_b.clone(),
                                                             owner: o_b.clone(),
                                                             name: n_b.clone(),
                                                             run_id: id.clone(),
-                                                        });
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_run(&client, id).await;
-                                                            store.set(st);
                                                         });
                                                     },
                                                     "{repo.full_name}"
@@ -644,27 +615,27 @@ pub fn QueuesPage(
                                                 " "
                                                 span { class: "mute", "{label}" }
                                             }
-                                            td {
+                                            td { "data-label": "Attribute",
                                                 StatusDot { tone: jtone }
                                                 code { "{job.attr}" }
                                             }
-                                            td { span { class: "nowrap", "{job.system}" } }
-                                            td {
+                                            td { "data-label": "System", span { class: "nowrap", "{job.system}" } }
+                                            td { "data-label": "Builder",
                                                 if let Some(bname) = &job.builder {
                                                     "{bname}"
                                                 } else {
                                                     span { class: "mute", "—" }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Status",
                                                 Badge { label: job.status.clone(), tone: jtone }
                                                 if let Some(first_pub) = pend.first() {
                                                     " "
                                                     span { class: "mute", "publish {first_pub.status}" }
                                                 }
                                             }
-                                            td { class: "num", "{elapsed_disp}" }
-                                            td { class: "num",
+                                            td { "data-label": "Elapsed", class: "num", "{elapsed_disp}" }
+                                            td { "data-label": "", class: "num",
                                                 span { class: "actions",
                                                     a {
                                                         href: "#",
@@ -672,7 +643,7 @@ pub fn QueuesPage(
                                                             e.prevent_default();
                                                             let id = jid_log.clone();
                                                             let rid = rid_log.clone();
-                                                            local_tab_override.set(Some("repos".to_owned()));
+                                                            on_section.call("repos".to_owned());
                                                             route.set(RepoRoute::Log {
                                                                 forge: f_l.clone(),
                                                                 owner: o_l.clone(),
@@ -714,7 +685,7 @@ pub fn QueuesPage(
                                                                     let mut st = store.read().clone();
                                                                     match st.cancel_run(&client, &id).await {
                                                                         Ok(res) => {
-                                                                            st.load_queues(&client).await;
+                                                                            queues.restart();
                                                                             store.set(st);
                                                                             on_flash.call(Flash::success(res.message));
                                                                         }
