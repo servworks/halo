@@ -3,8 +3,8 @@
 use crate::highlight::{detect_language, highlight_line, lang_display_name};
 use crate::protocol::{
     BranchInfo, CreateBranchReq, CreatePatchReq, CreateTagReq, DeleteFileReq, GitCommitItem,
-    GitRepoSummary, RepoBlobView, RepoTab, RepoTreeView, SaveFileReq, SearchOptions, TagInfo,
-    TriggerCiReq,
+    GitRepoSummary, RepoBlobView, RepoDocument, RepoTab, RepoTreeView, SaveFileReq, SearchOptions,
+    TagInfo, TriggerCiReq,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
@@ -1131,6 +1131,113 @@ fn GoToFileBox(
 // ---------------------------------------------------------------------------
 
 #[component]
+fn RepoDocuments(
+    documents: Vec<RepoDocument>,
+    readme: Option<String>,
+    repo: String,
+    git_ref: String,
+    transport: BrowserTransport,
+    store: Signal<VecoStore>,
+    on_open: EventHandler<String>,
+) -> Element {
+    let mut selected = use_signal(String::new);
+    let active = documents
+        .iter()
+        .find(|doc| doc.path == *selected.read())
+        .unwrap_or(&documents[0]);
+    let path = active.path.clone();
+    use_effect(use_reactive((&path,), |_| {
+        halo_plugin::kit::reveal_active_tab(".readme-head .tabs > .on");
+    }));
+    rsx! {
+        section { class: "readme-box gbox", aria_label: "Repository documents",
+            div { class: "readme-head",
+                nav { class: "tabs", aria_label: "Documents",
+                    for doc in &documents {
+                        {
+                            let name = doc.path.clone();
+                            let current = name == path;
+                            let icon = match doc.label {
+                                "README" => "book",
+                                "Changelog" => "history",
+                                "Security" => "shield",
+                                _ => "file-text",
+                            };
+                            rsx! {
+                                button {
+                                    key: "{name}", r#type: "button", title: "{name}",
+                                    class: if current { "on" } else { "" },
+                                    aria_pressed: current,
+                                    onclick: move |_| selected.set(name.clone()),
+                                    Icon { name: icon.to_owned(), size: 15 }
+                                    "{doc.label}"
+                                }
+                            }
+                        }
+                    }
+                }
+                {
+                    let file = path.clone();
+                    rsx! {
+                        button {
+                            class: "blob-icon-btn", r#type: "button",
+                            title: "Open {file}", aria_label: "Open {file}",
+                            onclick: move |_| on_open.call(file.clone()),
+                            Icon { name: "file-text".to_owned(), size: 15 }
+                        }
+                    }
+                }
+            }
+            if active.label == "README" && let Some(html) = readme {
+                article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{html}" }
+            } else {
+                DocumentBody { key: "{path}", repo, git_ref, path, transport, store }
+            }
+        }
+    }
+}
+
+#[component]
+fn DocumentBody(
+    repo: String,
+    git_ref: String,
+    path: String,
+    transport: BrowserTransport,
+    store: Signal<VecoStore>,
+) -> Element {
+    let mut content = use_resource(move || {
+        let client = transport.clone();
+        let repo = repo.clone();
+        let git_ref = git_ref.clone();
+        let path = path.clone();
+        async move {
+            let state = store.peek().clone();
+            state
+                .fetch_blob(&client, &repo, Some(&git_ref), &path)
+                .await
+        }
+    });
+    match &*content.read() {
+        Some(Ok(blob)) => rsx! {
+            if let Some(html) = &blob.markdown_html {
+                article { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{html}" }
+            } else if let Some(text) = &blob.raw_text {
+                pre { class: "readme-body doc-plain", "{text}" }
+            } else {
+                p { class: "readme-body mute", "Preview unavailable." }
+            }
+        },
+        Some(Err(e)) => rsx! {
+            div { class: "readme-body flash fail", role: "alert",
+                "Could not load document: {e}"
+                button { r#type: "button", class: "gbtn sm", onclick: move |_| content.restart(), "Retry" }
+            }
+        },
+        None => rsx! { div { class: "readme-body mute", role: "status", "Loading document…" } },
+    }
+}
+
+#[component]
 fn TreeView(
     repo: GitRepoSummary,
     cur_ref: String,
@@ -1543,36 +1650,23 @@ fn TreeView(
                 },
             }
 
-            // README box
-            if let Some(tree) = &tree_opt
-                && let Some(html) = &tree.readme_html
-            {
+            if let Some(tree) = &tree_opt {
                 {
-                    let rname = tree.readme_name.as_deref().unwrap_or("README.md");
-                    let rpath = if prefix.is_empty() {
-                        rname.to_owned()
-                    } else {
-                        format!("{prefix}{rname}")
-                    };
+                    let mut documents = crate::protocol::repo_documents(&tree.entries);
+                    if let Some(name) = &tree.readme_name {
+                        documents.retain(|d| d.label != "README");
+                        documents.insert(0, RepoDocument { label: "README", path: format!("{prefix}{name}") });
+                    }
                     let op = open_path.clone();
                     rsx! {
-                        div { class: "readme-box gbox",
-                            div { class: "readme-head",
-                                span { class: "readme-head-title",
-                                    Icon { name: "book".to_owned(), size: 15 }
-                                    span { "{rname}" }
-                                }
-                                if signed_in {
-                                    button {
-                                        r#type: "button",
-                                        class: "blob-icon-btn",
-                                        title: "View/Edit {rname}",
-                                        onclick: move |_| op(rpath.clone(), false),
-                                        Icon { name: "edit".to_owned(), size: 14 }
-                                    }
-                                }
+                        if !documents.is_empty() {
+                            RepoDocuments {
+                                key: "{tree.repo}:{tree.git_ref}:{tree.path}",
+                                documents, readme: tree.readme_html.clone(),
+                                repo: tree.repo.clone(), git_ref: tree.git_ref.clone(),
+                                transport: transport.clone(), store,
+                                on_open: move |path| op(path, false),
                             }
-                            div { class: "readme-body prose", dangerous_inner_html: "{html}" }
                         }
                     }
                 }
@@ -2248,7 +2342,7 @@ fn BlobView(
                             div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
                         }
                     } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
-                        div { class: "readme-body prose", dangerous_inner_html: "{md}" }
+                        div { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::reveal_document_fragment(), dangerous_inner_html: "{md}" }
                     } else if has_rich_preview && rich_preview() && !show_blame() {
                         if is_svg {
                             div { class: "gbox-body",

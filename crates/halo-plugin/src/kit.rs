@@ -246,6 +246,19 @@ pub fn scroll_to_element_or_top(id: Option<&str>) {
     win.scroll_to_with_x_and_y(0.0, 0.0);
 }
 
+/// Reveals a fragment after an asynchronously loaded document mounts.
+pub fn reveal_document_fragment() {
+    if let Some(window) = web_sys::window()
+        && let Ok(hash) = window.location().hash()
+        && let Some(id) = hash.strip_prefix('#')
+        && let Some(document) = window.document()
+        && let Some(target) = document.get_element_by_id(&halo_protocol::routes::decode_percent(id))
+        && target.closest(".prose").ok().flatten().is_some()
+    {
+        target.scroll_into_view();
+    }
+}
+
 /// Returns the current browser pathname (always starting with `/`).
 pub fn current_url_path() -> String {
     web_sys::window()

@@ -3822,49 +3822,80 @@ impl VecoBackend {
             b_dir.cmp(&a_dir).then_with(|| a.name.cmp(&b.name))
         });
 
-        let readme_entry = entries.iter().find(|e| {
-            e.kind != "tree"
-                && matches!(
-                    e.name.to_ascii_lowercase().as_str(),
-                    "readme.md" | "readme.markdown" | "readme" | "readme.txt" | "readme.rst"
-                )
-        });
-        let (readme_name, readme_html) = if let Some(readme) = readme_entry {
+        let mut readme = crate::protocol::repo_documents(&entries)
+            .into_iter()
+            .find(|doc| doc.label == "README")
+            .map(|doc| doc.path);
+        if subpath.is_empty() {
+            for dir in [".github", "docs"] {
+                if dir == "docs" && readme.is_some() {
+                    break;
+                }
+                if !entries.iter().any(|e| e.kind == "tree" && e.name == dir) {
+                    continue;
+                }
+                let url = format!(
+                    "/api/v1/veco/repo/{enc}/-/tree?rev={}&path={dir}",
+                    encode_segment(r)
+                );
+                let listing = self.call_json("GET", &url, caller, None).await.ok();
+                let children: Vec<_> = arr_from(listing, "entries")
+                    .iter()
+                    .map(|e| TreeEntry {
+                        name: s(e, "name"),
+                        kind: s(e, "kind"),
+                        path: format!("{dir}/{}", s(e, "name")),
+                        ..Default::default()
+                    })
+                    .collect();
+                if let Some(doc) = crate::protocol::repo_documents(&children)
+                    .into_iter()
+                    .find(|doc| doc.label == "README")
+                {
+                    readme = Some(doc.path);
+                    break;
+                }
+            }
+        }
+        let (readme_name, readme_html) = if let Some(file) = readme {
             let blob_url = format!(
                 "/api/v1/veco/repo/{enc}/-/blob?rev={}&path={}",
                 encode_segment(r),
-                encode_segment(&readme.path)
+                encode_segment(&file)
             );
             let html = self
                 .call_json("GET", &blob_url, caller, None)
                 .await
                 .ok()
                 .and_then(|bv| {
-                    let is_bin = bv
+                    if bv
                         .get("is_binary")
                         .and_then(|b| b.as_bool())
-                        .unwrap_or(false);
-                    if is_bin {
+                        .unwrap_or(false)
+                    {
                         return None;
                     }
                     let text = bv
                         .get("content")
                         .or_else(|| bv.get("text"))
                         .and_then(|v| v.as_str())?;
-                    let low = readme.name.to_ascii_lowercase();
-                    if low.ends_with(".md") || low.ends_with(".markdown") {
-                        let ctx = MarkdownRenderCtx {
-                            repo: Some(repo),
-                            git_ref: Some(r),
-                            current_dir: subpath,
-                            ..Default::default()
-                        };
-                        Some(render_markdown_rich(text, &ctx).html)
-                    } else {
-                        Some(format!("<pre>{}</pre>", html_escape(text)))
-                    }
+                    let ctx = MarkdownRenderCtx {
+                        repo: Some(repo),
+                        git_ref: Some(r),
+                        current_dir: file.rsplit_once('/').map_or("", |(dir, _)| dir),
+                        ..Default::default()
+                    };
+                    Some(
+                        crate::markdown::render_document(&file, text, &ctx)
+                            .unwrap_or_else(|| format!("<pre>{}</pre>", html_escape(text))),
+                    )
                 });
-            (Some(readme.name.clone()), html)
+            let name = if subpath.is_empty() {
+                file
+            } else {
+                file.rsplit('/').next().unwrap_or(&file).to_owned()
+            };
+            (Some(name), html)
         } else {
             (None, None)
         };
@@ -3934,22 +3965,16 @@ impl VecoBackend {
             .unwrap_or_else(|| raw_text.as_ref().map(|t| t.len() as u64).unwrap_or(0));
 
         let (markdown_html, highlighted_html) = if !is_binary && let Some(ref text) = raw_text {
-            let low = file_path.to_ascii_lowercase();
-            if low.ends_with(".md") || low.ends_with(".markdown") {
-                let cur_dir = file_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                let ctx = MarkdownRenderCtx {
-                    repo: Some(repo),
-                    git_ref: Some(r),
-                    current_dir: cur_dir,
-                    ..Default::default()
-                };
-                (
-                    Some(render_markdown_rich(text, &ctx).html),
-                    Some(highlight_code_html(file_path, text)),
-                )
-            } else {
-                (None, Some(highlight_code_html(file_path, text)))
-            }
+            let ctx = MarkdownRenderCtx {
+                repo: Some(repo),
+                git_ref: Some(r),
+                current_dir: file_path.rsplit_once('/').map_or("", |(d, _)| d),
+                ..Default::default()
+            };
+            (
+                crate::markdown::render_document(file_path, text, &ctx),
+                Some(highlight_code_html(file_path, text)),
+            )
         } else {
             (None, None)
         };

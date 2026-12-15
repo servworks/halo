@@ -1175,17 +1175,31 @@ main button.addfile-item:hover,
 .readme-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 14px;
+  gap: var(--s2);
+  padding-inline: var(--s2);
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  font-size: var(--site-font-small);
-  font-weight: 600;
 }
-.readme-head-title { display: inline-flex; align-items: center; gap: 7px; }
-.readme-head-title svg { width: 15px; height: 15px; color: var(--mute); }
-.readme-body { padding: var(--s5); }
+.readme-head .tabs {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  font-size: var(--site-font-small);
+  text-transform: none;
+  scrollbar-width: thin;
+}
+.readme-head .blob-icon-btn { flex: none; }
+.readme-body { padding: var(--s5); min-width: 0; overflow-x: auto; }
+.readme-body.doc-plain { margin: 0; background: transparent; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .readme-body { padding: var(--s4); }
+  .readme-head { align-items: flex-start; }
+  .readme-head .blob-icon-btn { margin-top: 7px; }
+  .readme-head .tabs { flex-wrap: wrap; }
+  .readme-head .tabs button { padding-inline: var(--s2); flex-grow: 1; }
+  .readme-head .tabs button svg { display: none; }
+}
 
 /* Collapsible repository right sidebar cards (sidebar.tmpl) */
 .sidebar-section {
@@ -2760,7 +2774,52 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
 .code-table .src { white-space: pre; }
 
 /* Markdown prose */
-.prose { line-height: 1.65; font-size: var(--site-font-size); color: var(--fg); }
+.prose { line-height: 1.65; font-size: var(--site-font-size); color: var(--fg); overflow-wrap: anywhere; }
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child { margin-bottom: 0; }
+.prose :is(h1, h2, h3, h4, h5, h6) {
+  display: block;
+  scroll-margin-top: var(--s4);
+  font-weight: 600;
+  position: relative;
+}
+.prose h1 { font-size: 2em; }
+.prose h2 { font-size: 1.5em; }
+.prose h3 { font-size: 1.25em; }
+.prose h4 { font-size: 1em; }
+.prose :is(h5, h6) { font-size: .9em; margin: var(--s4) 0 var(--s2); }
+.prose h6 { color: var(--mute); }
+.prose math { font-size: 1.15em; }
+.prose math[display="block"] { display: block math; margin: var(--s4) 0; overflow-x: auto; }
+.prose hr { border: 0; border-top: 2px solid var(--line); margin-block: var(--s5); }
+.prose kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--git-radius-sm);
+  font: .9em var(--site-code-font);
+  background: var(--panel);
+}
+.prose details { margin-bottom: var(--s3); }
+.prose summary { cursor: pointer; color: var(--accent-ink); }
+.prose details[open] > summary { margin-bottom: var(--s2); }
+.prose :is(ul, ol) :is(ul, ol) { margin-block: .25em 0; }
+.prose dd { margin: 0 0 var(--s2) var(--s4); }
+.prose dt { font-weight: 600; }
+.prose figure { margin: var(--s4) 0; }
+.prose figcaption { color: var(--mute); font-size: var(--site-font-small); }
+.prose .footnotes { font-size: var(--site-font-small); border-top: 1px solid var(--line); padding-top: var(--s3); margin-top: var(--s5); }
+.prose .footnote-ref a, .prose .footnote-backref { text-decoration: none; }
+.prose img, .prose audio { max-width: 100%; vertical-align: middle; }
+.prose img:not([height]) { height: auto; }
+:root[data-theme=dark] .prose img[src$="#gh-light-mode-only"],
+:root[data-theme=light] .prose img[src$="#gh-dark-mode-only"] { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .prose img[src$="#gh-light-mode-only"] { display: none; }
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .prose img[src$="#gh-dark-mode-only"] { display: none; }
+}
 .prose h1, .prose h2, .prose h3, .prose h4 { margin-top: var(--s5); margin-bottom: var(--s2); line-height: 1.3; }
 .prose h1:first-child, .prose h2:first-child, .prose h3:first-child { margin-top: 0; }
 .prose h1, .prose h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
@@ -2794,9 +2853,14 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   border-radius: 0 var(--git-radius-sm) var(--git-radius-sm) 0;
   color: var(--mute);
 }
-.prose table { width: 100%; border-collapse: collapse; margin: 0 0 var(--s3); font-size: var(--site-font-small); }
+.prose table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 var(--s3); font-size: var(--site-font-small); }
 .prose th, .prose td { padding: 6px 10px; border: 1px solid var(--line); text-align: left; }
-.prose th { background: var(--panel); }
+.prose th { background: var(--panel); font-weight: 600; }
+.prose tr:nth-child(even) td { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.prose [align="left" i] { text-align: left; }
+.prose [align="center" i] { text-align: center; }
+.prose [align="right" i] { text-align: right; }
+.prose table[align="center" i] { width: fit-content; margin-inline: auto; }
 
 /* Forms */
 form.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); max-width: 740px; margin: 0; }
@@ -3032,24 +3096,14 @@ textarea { width: 100%; min-height: 120px; box-sizing: border-box; font-family: 
 }
 
 /* Rich markdown tasks, anchors, and book header helpers */
-.prose li.md-task {
-  list-style: none;
-  margin-left: -1.35em;
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
+.prose .task-list-item { list-style: none; }
+.prose .task-list-item input[type="checkbox"] {
+  width: 1em;
+  height: 1em;
+  margin: 0 .4em 0 -1.6em;
+  vertical-align: middle;
+  accent-color: var(--accent-ink);
 }
-.prose li.md-task input[type="checkbox"] { margin: 0; flex-shrink: 0; }
-.md-anchor {
-  margin-left: 6px;
-  color: var(--mute);
-  text-decoration: none;
-  font-weight: 400;
-  opacity: 0;
-  transition: opacity 120ms ease, color 120ms ease;
-}
-.prose :is(h1, h2, h3, h4, h5, h6):hover .md-anchor,
-.md-anchor:focus { opacity: 1; color: var(--accent-ink); }
 
 .repo-book-crumb-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .repo-book-crumb { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--site-font-size); }
@@ -4298,11 +4352,6 @@ main button.ns-icon-btn:hover {
 }
 .csv-preview-table th { background: var(--raised); font-weight: 600; }
 
-/* Pillar 4: Radicle P2P Topology SVG */
-.prose img {
-  max-width: 100%;
-  height: auto;
-}
 .prose video,
 .md-video {
   display: block;

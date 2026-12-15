@@ -15,7 +15,10 @@ use halo_plugin::{
     kit::{Badge, Icon, ShortcutHint, page_now_secs, set_palette_items, set_plugin_shortcuts},
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
-use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone, routes::encode_repo_id};
+use halo_protocol::{
+    Flash, PluginManifest, SessionInfo, StatusTone,
+    routes::{decode_percent, encode_path_segments, encode_repo_id, encode_segment},
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VecoWebPlugin;
@@ -210,11 +213,19 @@ pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
         return match st.active_tab {
             RepoTab::Code => {
                 if let Some(blob) = &st.blob {
-                    format!("{base}/-/blob/{cur_ref}/{}", blob.path)
+                    format!(
+                        "{base}/-/blob/{}/{}",
+                        encode_segment(cur_ref),
+                        encode_path_segments(&blob.path)
+                    )
                 } else if let Some(tree) = st.tree.data()
                     && !tree.path.is_empty()
                 {
-                    format!("{base}/-/tree/{cur_ref}/{}", tree.path)
+                    format!(
+                        "{base}/-/tree/{}/{}",
+                        encode_segment(cur_ref),
+                        encode_path_segments(&tree.path)
+                    )
                 } else {
                     base
                 }
@@ -323,8 +334,8 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         {
             return VecoRoute::RepoTree {
                 repo,
-                git_ref: git_ref.to_owned(),
-                dir: dir.to_owned(),
+                git_ref: decode_percent(git_ref),
+                dir: decode_percent(dir),
             };
         }
         if let Some(rest) = op.strip_prefix("blob/")
@@ -332,8 +343,8 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         {
             return VecoRoute::RepoBlob {
                 repo,
-                git_ref: git_ref.to_owned(),
-                path: file_path.to_owned(),
+                git_ref: decode_percent(git_ref),
+                path: decode_percent(file_path),
             };
         }
         if let Some(sha) = op.strip_prefix("commit/")
@@ -2192,6 +2203,14 @@ mod route_tests {
                 repo: "bresilla/roc".to_owned(),
                 git_ref: "develop".to_owned(),
                 path: "src/main.rs".to_owned()
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/org/team/project/-/blob/feature%2Fa/docs/First%20steps.md#install"),
+            VecoRoute::RepoBlob {
+                repo: "org/team/project".to_owned(),
+                git_ref: "feature/a".to_owned(),
+                path: "docs/First steps.md".to_owned(),
             }
         );
         assert_eq!(

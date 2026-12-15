@@ -26,6 +26,56 @@ pub enum RepoTab {
     Settings,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoDocument {
+    pub label: &'static str,
+    pub path: String,
+}
+
+const DOCUMENTS: &[(&str, &[&str])] = &[
+    ("README", &["readme"]),
+    ("License", &["license", "licence", "copying"]),
+    ("Changelog", &["changelog", "changes", "history"]),
+    (
+        "Acknowledgments",
+        &["acknowledgments", "acknowledgements", "thanks", "credits"],
+    ),
+    ("Contributing", &["contributing"]),
+    ("Code of conduct", &["code_of_conduct", "code-of-conduct"]),
+    ("Security", &["security"]),
+];
+
+pub fn repo_documents(entries: &[TreeEntry]) -> Vec<RepoDocument> {
+    let mut found = vec![None; DOCUMENTS.len()];
+    for entry in entries.iter().filter(|e| e.kind != "tree") {
+        let lower = entry.name.to_ascii_lowercase();
+        let (stem, ext) = lower.rsplit_once('.').unwrap_or((&lower, ""));
+        let Some(format) = [
+            "md", "markdown", "mdown", "mkd", "", "txt", "rst", "html", "htm",
+        ]
+        .iter()
+        .position(|v| *v == ext) else {
+            continue;
+        };
+        for (i, (label, stems)) in DOCUMENTS.iter().enumerate() {
+            if let Some(rank) = stems.iter().position(|v| *v == stem) {
+                let key = (rank, format);
+                if found[i].as_ref().is_none_or(|(old, _)| key < *old) {
+                    found[i] = Some((
+                        key,
+                        RepoDocument {
+                            label,
+                            path: entry.path.clone(),
+                        },
+                    ));
+                }
+                break;
+            }
+        }
+    }
+    found.into_iter().flatten().map(|(_, doc)| doc).collect()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessTokenSummary {
     pub id: String,

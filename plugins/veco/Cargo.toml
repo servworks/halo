@@ -17,7 +17,8 @@ bff = [
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
-    "dep:pulldown-cmark",
+    "dep:comrak",
+    "dep:pulldown-latex",
     "dep:reqwest",
     "dep:tokio",
 ]
@@ -43,7 +44,8 @@ bytes = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"], optional = true }
-pulldown-cmark = { version = "0.13", optional = true }
+pulldown-latex = { version = "0.8", optional = true }
+comrak = { version = "1.4", default-features = false, features = ["shortcodes"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 tokio = { version = "1", features = ["net", "rt", "macros"], optional = true }
 
