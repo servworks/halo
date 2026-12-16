@@ -1,4 +1,4 @@
-//! Gate BFF plugin: direct Gate + Kanidm HTTP client, PQ JWS tokens, revocations, policies, and JWKS.
+//! Gate BFF plugin: Gate HTTP client, PQ JWS tokens, revocations, policies, and JWKS.
 
 use crate::protocol::{
     AddGateSshKeyReq, AddRedirectUrlReq, CreateGateTokenReq, CreateGroupReq, CreateOAuth2Req,
@@ -39,9 +39,7 @@ const RFC8693_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchang
 pub struct GatePluginConfig {
     pub gate_url: String,
     pub gate_token_file: Option<PathBuf>,
-    pub kanidm_url: String,
     pub kanidm_token_file: Option<PathBuf>,
-    pub kanidm_insecure_tls: bool,
     pub public_origin: String,
     pub cache_ttl_secs: u64,
 }
@@ -51,9 +49,7 @@ impl Default for GatePluginConfig {
         Self {
             gate_url: "http://127.0.0.1:8443".to_owned(),
             gate_token_file: None,
-            kanidm_url: "https://127.0.0.1:18443".to_owned(),
             kanidm_token_file: None,
-            kanidm_insecure_tls: false,
             public_origin: "https://gate.bresilla.com".to_owned(),
             cache_ttl_secs: 15,
         }
@@ -67,12 +63,7 @@ impl GatePluginConfig {
             cfg.gate_url = v;
         }
         cfg.gate_token_file = env_cred_or_path("GATE_TOKEN_FILE", "gate-token");
-        if let Some(v) = env_str("KANIDM_URL") {
-            cfg.kanidm_url = v;
-        }
         cfg.kanidm_token_file = env_cred_or_path("KANIDM_TOKEN_FILE", "kanidm-token");
-        cfg.kanidm_insecure_tls = env_str("KANIDM_INSECURE_TLS")
-            .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"));
         if let Some(v) = env_str("HALO_PUBLIC_ORIGIN") {
             cfg.public_origin = v.trim_end_matches('/').to_owned();
         }
@@ -97,19 +88,10 @@ impl GatePlugin {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let kanidm_http = reqwest::Client::builder()
-            .pool_max_idle_per_host(16)
-            .timeout(Duration::from_secs(30))
-            .danger_accept_invalid_certs(cfg.kanidm_insecure_tls)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         let cache = BffCache::new(Duration::from_secs(cfg.cache_ttl_secs.max(1)), 512);
         let backend = GateBackend::new(
             gate_http,
-            kanidm_http,
             cfg.gate_url,
-            cfg.kanidm_url,
             TokenFileLoader::new(cfg.gate_token_file),
             TokenFileLoader::new(cfg.kanidm_token_file),
             cfg.public_origin,
@@ -815,9 +797,7 @@ async fn gate_remove_redirect_url(
 
 pub struct GateBackend {
     gate_http: reqwest::Client,
-    kanidm_http: reqwest::Client,
     gate_url: String,
-    kanidm_url: String,
     gate_token: TokenFileLoader,
     kanidm_token: TokenFileLoader,
     public_origin: String,
@@ -825,12 +805,9 @@ pub struct GateBackend {
 }
 
 impl GateBackend {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gate_http: reqwest::Client,
-        kanidm_http: reqwest::Client,
         gate_url: String,
-        kanidm_url: String,
         gate_token: TokenFileLoader,
         kanidm_token: TokenFileLoader,
         public_origin: String,
@@ -838,9 +815,7 @@ impl GateBackend {
     ) -> Self {
         Self {
             gate_http,
-            kanidm_http,
             gate_url: gate_url.trim_end_matches('/').to_owned(),
-            kanidm_url: kanidm_url.trim_end_matches('/').to_owned(),
             gate_token,
             kanidm_token,
             public_origin,
@@ -859,11 +834,11 @@ impl GateBackend {
         let rev_url = format!("{}/api/v1/revocations", self.gate_url);
         let pol_url = format!("{}/api/v1/policies", self.gate_url);
         let metrics_url = format!("{}/metrics", self.gate_url);
-        let person_url = format!("{}/v1/person", self.kanidm_url);
-        let group_url = format!("{}/v1/group", self.kanidm_url);
-        let oauth_url = format!("{}/v1/oauth2", self.kanidm_url);
-        let sa_url = format!("{}/v1/service_account", self.kanidm_url);
-        let recycle_url = format!("{}/v1/recycle_bin", self.kanidm_url);
+        let person_url = format!("{}/v1/person", self.gate_url);
+        let group_url = format!("{}/v1/group", self.gate_url);
+        let oauth_url = format!("{}/v1/oauth2", self.gate_url);
+        let sa_url = format!("{}/v1/service_account", self.gate_url);
+        let recycle_url = format!("{}/v1/recycle_bin", self.gate_url);
 
         let (
             readyz,
@@ -920,7 +895,7 @@ impl GateBackend {
                 &[]
             ),
             send_json_with_token::<serde_json::Value>(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::GET,
                 &person_url,
@@ -928,7 +903,7 @@ impl GateBackend {
                 &[]
             ),
             send_json_with_token::<serde_json::Value>(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::GET,
                 &group_url,
@@ -936,7 +911,7 @@ impl GateBackend {
                 &[]
             ),
             send_json_with_token::<serde_json::Value>(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::GET,
                 &oauth_url,
@@ -944,7 +919,7 @@ impl GateBackend {
                 &[]
             ),
             send_json_with_token::<serde_json::Value>(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::GET,
                 &sa_url,
@@ -952,7 +927,7 @@ impl GateBackend {
                 &[]
             ),
             send_json_with_token::<serde_json::Value>(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::GET,
                 &recycle_url,
@@ -1003,9 +978,9 @@ impl GateBackend {
         let service_accounts = parse_kanidm_service_accounts(sa_val.ok());
         let recycle_bin = parse_kanidm_recycle(recycle_val.ok());
 
-        let domain_url = format!("{}/v1/domain", self.kanidm_url);
+        let domain_url = format!("{}/v1/domain", self.gate_url);
         let domain_val = send_json_with_token::<serde_json::Value>(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::GET,
             &domain_url,
@@ -1040,7 +1015,6 @@ impl GateBackend {
                 display_name: domain_display,
                 uuid: domain_uuid,
                 level: domain_level,
-                kanidm_url: self.kanidm_url.clone(),
                 public_origin: self.public_origin.clone(),
             },
             readyz,
@@ -1108,9 +1082,9 @@ impl GateBackend {
             attrs.insert("mail".to_owned(), serde_json::json!([mail]));
         }
         let body = serde_json::json!({ "attrs": attrs });
-        let url = format!("{}/v1/person", self.kanidm_url);
+        let url = format!("{}/v1/person", self.gate_url);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1167,9 +1141,9 @@ impl GateBackend {
             ));
         }
         let body = serde_json::json!({ "attrs": attrs });
-        let url = format!("{}/v1/person/{}", self.kanidm_url, encode_segment(name));
+        let url = format!("{}/v1/person/{}", self.gate_url, encode_segment(name));
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::PATCH,
             &url,
@@ -1203,7 +1177,7 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/person/{}/_ssh_pubkeys",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         let body = serde_json::json!({
@@ -1211,7 +1185,7 @@ impl GateBackend {
             "pubkey": pubkey,
         });
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1233,12 +1207,12 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/person/{}/_ssh_pubkeys/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name),
             encode_segment(tag)
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1267,9 +1241,9 @@ impl GateBackend {
             );
         }
         let body = serde_json::json!({ "attrs": attrs });
-        let url = format!("{}/v1/group", self.kanidm_url);
+        let url = format!("{}/v1/group", self.gate_url);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1541,12 +1515,12 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_attr/oauth2_rs_sup_redirect_url",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client)
         );
         let body = serde_json::json!([req.url]);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1572,12 +1546,12 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_attr/oauth2_rs_sup_redirect_url",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client)
         );
         let body = serde_json::json!([req.url.trim()]);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1613,13 +1587,13 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_scopemap/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client),
             encode_segment(group.trim())
         );
         let body = serde_json::json!(clean);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1645,12 +1619,12 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_scopemap/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client),
             encode_segment(group.trim())
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1691,14 +1665,14 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_claimmap/{}/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client),
             encode_segment(claim.trim()),
             encode_segment(group.trim())
         );
         let body = serde_json::json!(clean);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1727,13 +1701,13 @@ impl GateBackend {
         }
         let url = format!(
             "{}/v1/oauth2/{}/_claimmap/{}/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client),
             encode_segment(claim.trim()),
             encode_segment(group.trim())
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1750,9 +1724,9 @@ impl GateBackend {
     }
 
     pub async fn delete_person(&self, name: &str) -> BffResult<ActionResult> {
-        let url = format!("{}/v1/person/{}", self.kanidm_url, encode_segment(name));
+        let url = format!("{}/v1/person/{}", self.gate_url, encode_segment(name));
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1775,11 +1749,11 @@ impl GateBackend {
     ) -> BffResult<CreatedSecretResp> {
         let url = format!(
             "{}/v1/person/{}/_credential/_update_intent/{ttl_seconds}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         let val: serde_json::Value = send_json_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::GET,
             &url,
@@ -1794,11 +1768,10 @@ impl GateBackend {
             .unwrap_or("")
             .to_owned();
         let origin = self.public_origin.trim_end_matches('/');
-        let secret = if tok.starts_with("http") {
-            tok
-        } else {
-            format!("{origin}/ui/reset?token={tok}")
-        };
+        if tok.is_empty() {
+            return Err(BffError::upstream("Missing recovery code"));
+        }
+        let secret = format!("{origin}/auth/reset#token={}", encode_segment(&tok));
         let ttl_label = match ttl_seconds {
             3600 => "1h".to_owned(),
             86_400 => "24h".to_owned(),
@@ -1814,13 +1787,13 @@ impl GateBackend {
     pub async fn set_person_lock(&self, name: &str, locked: bool) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/person/{}/_attr/account_expire",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         if locked {
             let body = serde_json::json!(["1970-01-01T00:00:00Z"]);
             let _ = send_text_with_token(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::PUT,
                 &url,
@@ -1830,7 +1803,7 @@ impl GateBackend {
             .await?;
         } else {
             let _ = send_text_with_token(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::DELETE,
                 &url,
@@ -1854,12 +1827,12 @@ impl GateBackend {
         if let Some(desc) = &req.description {
             let url = format!(
                 "{}/v1/group/{}/_attr/description",
-                self.kanidm_url,
+                self.gate_url,
                 encode_segment(name)
             );
             let body = serde_json::json!([desc]);
             let _ = send_text_with_token(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::PUT,
                 &url,
@@ -1871,11 +1844,11 @@ impl GateBackend {
         if let Some(cred) = req.credential_type_minimum.as_deref() {
             let en_url = format!(
                 "{}/v1/group/{}/_account_policy/_enable",
-                self.kanidm_url,
+                self.gate_url,
                 encode_segment(name)
             );
             let _ = send_text_with_token(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::POST,
                 &en_url,
@@ -1885,12 +1858,12 @@ impl GateBackend {
             .await;
             let url = format!(
                 "{}/v1/group/{}/_account_policy/_credential_type_minimum",
-                self.kanidm_url,
+                self.gate_url,
                 encode_segment(name)
             );
             let body = serde_json::json!(cred);
             let _ = send_text_with_token(
-                &self.kanidm_http,
+                &self.gate_http,
                 &self.kanidm_token,
                 Method::POST,
                 &url,
@@ -1908,9 +1881,9 @@ impl GateBackend {
     }
 
     pub async fn delete_group(&self, name: &str) -> BffResult<ActionResult> {
-        let url = format!("{}/v1/group/{}", self.kanidm_url, encode_segment(name));
+        let url = format!("{}/v1/group/{}", self.gate_url, encode_segment(name));
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1929,12 +1902,12 @@ impl GateBackend {
     pub async fn add_group_member(&self, group: &str, member: &str) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/group/{}/_attr/member",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(group)
         );
         let body = serde_json::json!([member]);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -1953,12 +1926,12 @@ impl GateBackend {
     pub async fn remove_group_member(&self, group: &str, member: &str) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/group/{}/_attr/member",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(group)
         );
         let body = serde_json::json!([member]);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -1976,7 +1949,7 @@ impl GateBackend {
 
     pub async fn create_oauth2(&self, req: &CreateOAuth2Req) -> BffResult<ActionResult> {
         let kind = if req.public { "_public" } else { "_basic" };
-        let url = format!("{}/v1/oauth2/{kind}", self.kanidm_url);
+        let url = format!("{}/v1/oauth2/{kind}", self.gate_url);
         let body = serde_json::json!({
             "attrs": {
                 "name": [req.name],
@@ -1985,7 +1958,7 @@ impl GateBackend {
             }
         });
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -2002,9 +1975,9 @@ impl GateBackend {
     }
 
     pub async fn delete_oauth2(&self, client: &str) -> BffResult<ActionResult> {
-        let url = format!("{}/v1/oauth2/{}", self.kanidm_url, encode_segment(client));
+        let url = format!("{}/v1/oauth2/{}", self.gate_url, encode_segment(client));
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -2023,11 +1996,11 @@ impl GateBackend {
     pub async fn reveal_oauth2_secret(&self, client: &str) -> BffResult<CreatedSecretResp> {
         let url = format!(
             "{}/v1/oauth2/{}/_basic_secret",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(client)
         );
         let secret = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::GET,
             &url,
@@ -2053,7 +2026,7 @@ impl GateBackend {
             "pkce" => (
                 format!(
                     "{}/v1/oauth2/{}/_attr/oauth2_allow_insecure_client_disable_pkce",
-                    self.kanidm_url,
+                    self.gate_url,
                     encode_segment(client)
                 ),
                 if enabled { Method::DELETE } else { Method::PUT },
@@ -2061,7 +2034,7 @@ impl GateBackend {
             "short-username" => (
                 format!(
                     "{}/v1/oauth2/{}/_attr/oauth2_prefer_short_username",
-                    self.kanidm_url,
+                    self.gate_url,
                     encode_segment(client)
                 ),
                 if enabled { Method::PUT } else { Method::DELETE },
@@ -2074,7 +2047,7 @@ impl GateBackend {
             None
         };
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             method,
             &path,
@@ -2105,10 +2078,10 @@ impl GateBackend {
         {
             attrs.insert("entry_managed_by".to_owned(), serde_json::json!([m]));
         }
-        let url = format!("{}/v1/service_account", self.kanidm_url);
+        let url = format!("{}/v1/service_account", self.gate_url);
         let body = serde_json::json!({ "attrs": attrs });
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -2127,11 +2100,11 @@ impl GateBackend {
     pub async fn delete_service_account(&self, name: &str) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/service_account/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -2154,7 +2127,7 @@ impl GateBackend {
     ) -> BffResult<CreatedSecretResp> {
         let url = format!(
             "{}/v1/service_account/{}/_api_token",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         let mut body = serde_json::Map::new();
@@ -2166,7 +2139,7 @@ impl GateBackend {
         }
         let payload = serde_json::Value::Object(body);
         let secret = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,
@@ -2186,12 +2159,12 @@ impl GateBackend {
     pub async fn revoke_sa_token(&self, name: &str, id: &str) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/service_account/{}/_api_token/{}",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name),
             encode_segment(id)
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::DELETE,
             &url,
@@ -2208,10 +2181,10 @@ impl GateBackend {
     }
 
     pub async fn update_domain_display_name(&self, display_name: &str) -> BffResult<ActionResult> {
-        let url = format!("{}/v1/domain/_attr/domain_display_name", self.kanidm_url);
+        let url = format!("{}/v1/domain/_attr/domain_display_name", self.gate_url);
         let body = serde_json::json!([display_name]);
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::PUT,
             &url,
@@ -2230,11 +2203,11 @@ impl GateBackend {
     pub async fn revive_object(&self, name: &str) -> BffResult<ActionResult> {
         let url = format!(
             "{}/v1/recycle_bin/{}/_revive",
-            self.kanidm_url,
+            self.gate_url,
             encode_segment(name)
         );
         let _ = send_text_with_token(
-            &self.kanidm_http,
+            &self.gate_http,
             &self.kanidm_token,
             Method::POST,
             &url,

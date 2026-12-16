@@ -108,7 +108,11 @@ fn DomainJwksPanel(
             m.iter()
                 .map(|(k, v)| {
                     (
-                        k.clone(),
+                        if k == "kanidm" {
+                            "directory".to_owned()
+                        } else {
+                            k.clone()
+                        },
                         v.as_str()
                             .map(str::to_owned)
                             .unwrap_or_else(|| v.to_string()),
@@ -199,17 +203,17 @@ fn DomainJwksPanel(
                     span { class: "id-kpi-sub", "{format_count(m.forward_auth_denied_total)} denied" }
                 }
                 div { class: "id-kpi",
-                    span { class: "id-kpi-label", "Kanidm Proxied" }
+                    span { class: "id-kpi-label", "Directory requests" }
                     span { class: "id-kpi-val", "{format_count(m.kanidm_proxied_total)}" }
                     span { class: "id-kpi-sub", "live /metrics counters" }
                 }
             }
         }
 
-        // Kanidm Domain Info
+        // Domain info
         div { class: "id-box",
             div { class: "id-box-head",
-                span { "Kanidm Domain Info" }
+                span { "Domain info" }
                 span { class: "id-mono mute", "level {snap.domain.level}" }
             }
             div { class: "id-box-body",
@@ -217,7 +221,6 @@ fn DomainJwksPanel(
                     dt { "Domain" } dd { code { "{snap.domain.domain}" } }
                     dt { "Display name" } dd { "{snap.domain.display_name}" }
                     dt { "Domain UUID" } dd { code { "{snap.domain.uuid}" } }
-                    dt { "Directory URL" } dd { code { "{snap.domain.kanidm_url}" } }
                     dt { "Public Origin" } dd { code { "{origin}" } }
                 }
                 div { class: "row",
@@ -1286,7 +1289,7 @@ fn PoliciesPanel(
                 div { class: "id-form",
                     div { class: "id-form-grid",
                         div { class: "id-field",
-                            label { "Kanidm Group" }
+                            label { "Group" }
                             input {
                                 list: "gate-policy-groups",
                                 placeholder: "developers",

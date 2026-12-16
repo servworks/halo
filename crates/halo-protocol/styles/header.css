@@ -112,8 +112,25 @@ header .site-account > div:has(.account-appearance) {
   min-width: min(276px, 94vw);
   max-width: 94vw;
 }
-@container site-header (max-width: 330px) {
-  header nav:not(:empty) ~ .who .site-account > div:has(.account-appearance) { right: -32px; }
+@container site-header (max-width: 520px) {
+  header .site-account { position: static; }
+  header .site-account > div, header .site-account > div:has(.account-appearance) {
+    inset: 100% 0 auto;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+}
+header:has(> nav > :nth-child(5)) { flex-wrap: wrap; }
+@container site-header (min-width: 728px) and (max-width: 990px) {
+  header nav:has(> :nth-child(5)) {
+    flex: 1 0 100%;
+    order: 2;
+    padding-block: 4px;
+    border-top: 1px solid var(--line);
+  }
+  header nav:has(> :nth-child(5)) > button { justify-content: center; flex: 1 0 auto; }
 }
 .account-appearance { display: grid; gap: var(--s2); padding: 6px; }
 .account-caption { color: var(--mute); font-size: var(--site-font-tiny); }
@@ -202,6 +219,7 @@ header .who > a.item:hover {
     padding: 0 min(calc(var(--site-header-padding) / 2), 2%);
   }
   header > a {
+    border: 0;
     padding-right: 10px;
     margin-right: 4px;
   }
@@ -229,6 +247,11 @@ header .who > a.item:hover {
     width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--site-radius-small); background: transparent; color: var(--fg); font-size: 0; }
   .site-navigation-ready header .site-nav-toggle::before { content: ""; width: 14px; height: 10px; box-sizing: border-box;
     border-block: 1.5px solid currentColor; background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat; }
+  .site-navigation-ready header .site-nav-toggle[aria-expanded=true]::before {
+    height: 14px; border-color: transparent;
+    background: linear-gradient(45deg, transparent 44%, currentColor 46% 54%, transparent 56%),
+      linear-gradient(-45deg, transparent 44%, currentColor 46% 54%, transparent 56%);
+  }
   .site-navigation-ready header nav button { flex: none; justify-content: flex-start; }
   .site-navigation-ready header .site-nav-toggle[aria-expanded=true] { color: var(--accent-ink); background: var(--hover); }
   .site-navigation-ready header:has(> nav:empty) .site-nav-toggle,

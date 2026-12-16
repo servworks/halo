@@ -10,21 +10,23 @@ pub mod bff;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem, SessionInfo};
+use halo_protocol::{PluginCommand, PluginManifest, SessionInfo};
 
 pub fn manifest() -> PluginManifest {
     let commands = [
-        ("repos", "Repositories", "overview"),
-        ("queues", "Queues", "builds"),
-        ("builders", "Builders", "cpu"),
-        ("settings", "Settings & Secrets", "settings"),
-        ("ssh", "SSH Keys", "key"),
+        (
+            "settings",
+            "Settings & Secrets",
+            "settings",
+            "Build settings and repository secrets",
+        ),
+        ("ssh", "SSH Keys", "key", "Manage SSH keys for CLI login"),
     ]
     .iter()
-    .map(|(id, label, icon)| PluginCommand {
+    .map(|(id, label, icon, description)| PluginCommand {
         id: format!("tab:{id}"),
         label: (*label).to_owned(),
-        description: "cast section".to_owned(),
+        description: (*description).to_owned(),
         icon: (*icon).to_owned(),
         target: format!("tab:{id}"),
     })
@@ -32,12 +34,22 @@ pub fn manifest() -> PluginManifest {
 
     PluginManifest::compiled("cast", "cast", "CI builds & builders", "builds")
         .with_url("https://cast.bresilla.com/")
-        .with_nav(vec![
-            nav_item("repos", "Repositories"),
-            nav_item("queues", "Queues"),
-            nav_item("builders", "Builders"),
-        ])
         .with_commands(commands)
+        .with_sections(&[
+            (
+                "repos",
+                "Repositories",
+                "repo",
+                "Browse folders and build history",
+            ),
+            (
+                "queues",
+                "Queues",
+                "builds",
+                "Active builds, jobs and priorities",
+            ),
+            ("builders", "Builders", "cpu", "Build hosts and capacity"),
+        ])
 }
 
 /// Returns the visible top-level nav tabs for the given session.
@@ -49,14 +61,4 @@ pub fn nav_tabs_for_session(session: Option<&SessionInfo>) -> Vec<(String, Strin
         .filter(|n| is_admin || n.id != "builders")
         .map(|n| (n.id, n.label))
         .collect()
-}
-
-fn nav_item(id: &str, label: &str) -> PluginNavItem {
-    PluginNavItem {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        path: format!("/{id}"),
-        endpoint: None,
-        view: ExternalViewKind::Dashboard,
-    }
 }

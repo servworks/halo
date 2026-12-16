@@ -120,7 +120,26 @@ pub fn build_router(state: Arc<AppState>) -> anyhow::Result<Router> {
         plugin_routers = plugin_routers.merge(sub);
     }
 
-    let core = Router::new()
+    let core = Router::new();
+    #[cfg(feature = "plugin-gate")]
+    let core = if state.config.app == "gate" {
+        [
+            "login",
+            "authorize",
+            "cli",
+            "reset",
+            "profile",
+            "logout",
+            "signed-out",
+        ]
+        .into_iter()
+        .fold(core, |r, page| {
+            r.route(&format!("/auth/{page}"), get(static_assets::gate_identity))
+        })
+    } else {
+        core
+    };
+    let core = core
         .route("/healthz", get(health::healthz))
         .route("/health", get(health::healthz))
         .route("/readyz", get(health::readyz))

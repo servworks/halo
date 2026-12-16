@@ -114,7 +114,7 @@ pub const SERVICES: &[ServiceEntry] = &[
         id: "gate",
         name: "gate",
         host: "gate.bresilla.com",
-        url: "https://gate.bresilla.com/ui/apps",
+        url: "https://gate.bresilla.com/",
         icon: "user",
         scope: ServiceScope::Overlay,
         description: "Identity & passkeys",
@@ -477,6 +477,7 @@ const CAST_CSS: &str = include_str!("../styles/cast.css");
 const WARP_CSS: &str = include_str!("../styles/warp.css");
 const GATE_CSS: &str = include_str!("../styles/gate.css");
 const VECO_CSS: &str = include_str!("../styles/veco.css");
+const ADAPTIVE_CSS: &str = include_str!("../styles/adaptive.css");
 const THEMES_CSS: &str = include_str!("../styles/themes.css");
 
 /// Generates `:root` custom properties and exact `light-dark()` / `oklch()` surface tokens.
@@ -576,6 +577,8 @@ pub fn generate_css_for_app(app_id: &str) -> String {
         "veco" => css.push_str(VECO_CSS),
         _ => {}
     }
+    css.push('\n');
+    css.push_str(ADAPTIVE_CSS);
     css.push('\n');
     css.push_str(THEMES_CSS);
     css

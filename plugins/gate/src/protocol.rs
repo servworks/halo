@@ -122,8 +122,6 @@ pub struct IdDomainInfo {
     #[serde(default)]
     pub level: u32,
     #[serde(default)]
-    pub kanidm_url: String,
-    #[serde(default)]
     pub public_origin: String,
 }
 

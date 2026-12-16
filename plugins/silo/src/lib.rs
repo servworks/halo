@@ -9,31 +9,10 @@ pub mod bff;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem, SessionInfo};
+use halo_protocol::{PluginCommand, PluginManifest, SessionInfo};
 
 pub fn manifest() -> PluginManifest {
-    let tabs = [("buckets", "Buckets"), ("cluster", "Cluster")];
-    let nav = tabs
-        .iter()
-        .map(|(id, label)| PluginNavItem {
-            id: (*id).to_owned(),
-            label: (*label).to_owned(),
-            path: format!("/{id}"),
-            endpoint: None,
-            view: ExternalViewKind::Dashboard,
-        })
-        .collect();
-    let mut commands: Vec<PluginCommand> = tabs
-        .iter()
-        .map(|(id, label)| PluginCommand {
-            id: format!("tab:{id}"),
-            label: (*label).to_owned(),
-            description: "silo section".to_owned(),
-            icon: "box".to_owned(),
-            target: format!("tab:{id}"),
-        })
-        .collect();
-    commands.extend([
+    let commands = vec![
         PluginCommand {
             id: "tab:keys".to_owned(),
             label: "Access Keys".to_owned(),
@@ -69,12 +48,20 @@ pub fn manifest() -> PluginManifest {
             icon: "key".to_owned(),
             target: "tab:mint-sts".to_owned(),
         },
-    ]);
+    ];
 
     PluginManifest::compiled("silo", "silo", "S3 object storage", "box")
         .with_url("https://silo.bresilla.com/")
-        .with_nav(nav)
         .with_commands(commands)
+        .with_sections(&[
+            (
+                "buckets",
+                "Buckets",
+                "box",
+                "Browse objects and storage usage",
+            ),
+            ("cluster", "Cluster", "server", "Nodes and cluster health"),
+        ])
 }
 
 /// Returns navigation tabs visible for the given session, hiding admin-only tabs from non-admins.

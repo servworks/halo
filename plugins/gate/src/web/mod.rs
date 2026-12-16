@@ -554,10 +554,11 @@ fn OverviewHub(
     on_open_inspector: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let me = current_user
-        .as_deref()
-        .and_then(|u| snap.persons.iter().find(|p| p.name.eq_ignore_ascii_case(u)))
-        .or_else(|| snap.persons.first());
+    let me = current_user.as_deref().and_then(|u| {
+        snap.persons
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(u) || p.spn.eq_ignore_ascii_case(u))
+    });
 
     let origin = if snap.domain.public_origin.is_empty() {
         "https://gate.bresilla.com".to_owned()
@@ -620,7 +621,11 @@ fn OverviewHub(
                                 div { class: "id-self-sub",
                                     span { class: "id-mono", "{me_person.spn}" }
                                     if let Some(m) = me_person.mail.first() { span { "· {m}" } }
-                                    span { "· {me_person.passkey_count} passkeys" }
+                                    if me_person.passkey_count == 1 {
+                                        span { "· 1 passkey" }
+                                    } else {
+                                        span { "· {me_person.passkey_count} passkeys" }
+                                    }
                                     span { "· {me_person.sessions.len()} sessions" }
                                     span { "· {my_active_tokens.len()} active PQ tokens" }
                                 }
@@ -629,19 +634,9 @@ fn OverviewHub(
                         div { class: "id-actions",
                             a {
                                 class: "id-btn",
-                                href: "{origin}/ui/profile",
-                                target: "_blank",
-                                rel: "noreferrer noopener",
+                                href: "/auth/profile",
                                 Icon { name: "key".to_owned(), size: 14 }
-                                span { "Manage passkeys" }
-                            }
-                            a {
-                                class: "id-btn",
-                                href: "{origin}/ui/apps",
-                                target: "_blank",
-                                rel: "noreferrer noopener",
-                                Icon { name: "external".to_owned(), size: 14 }
-                                span { "Kanidm Apps" }
+                                span { "Manage sign-in" }
                             }
                             button {
                                 r#type: "button",
@@ -661,6 +656,14 @@ fn OverviewHub(
                             }
                         }
                     }
+                }
+            }
+        } else if let Some(user) = current_user.as_deref() {
+            div { class: "id-self-card",
+                span { class: "id-self-name", "{user}" }
+                a { class: "id-btn", href: "/auth/profile",
+                    Icon { name: "key".to_owned(), size: 14 }
+                    span { "Manage sign-in" }
                 }
             }
         }

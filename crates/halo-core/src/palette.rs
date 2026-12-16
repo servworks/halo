@@ -41,9 +41,7 @@ pub struct PaletteState {
 }
 
 fn fuzzy_score(item: &PaletteItem, q: &str) -> Option<u32> {
-    let label = item.label.to_ascii_lowercase();
-    let desc = item.description.to_ascii_lowercase();
-    let target = item.target.to_ascii_lowercase();
+    let label = item.label.to_lowercase();
     if label == q {
         return Some(100);
     }
@@ -59,11 +57,25 @@ fn fuzzy_score(item: &PaletteItem, q: &str) -> Option<u32> {
     if label.contains(q) {
         return Some(70);
     }
+    let desc = item.description.to_lowercase();
     if desc.contains(q) {
         return Some(50);
     }
+    let target = item.target.to_lowercase();
     if target.contains(q) {
         return Some(40);
+    }
+    if q.contains(char::is_whitespace) {
+        let mut score = 65;
+        for word in q.split_whitespace() {
+            if !label.contains(word) {
+                if !desc.contains(word) && !target.contains(word) {
+                    return None;
+                }
+                score = 35;
+            }
+        }
+        return Some(score);
     }
     let mut qi = q.chars().peekable();
     for ch in label.chars() {
@@ -153,14 +165,14 @@ impl PaletteState {
             (
                 "act:style-tsugumori",
                 "Style: Tsugumori",
-                "Eva tactical HUD geometry & animations",
+                "Instrument panels and precise markings",
                 "palette",
                 "action:style:tsugumori",
             ),
             (
                 "act:style-material",
                 "Style: Material",
-                "Eva Material 3 Expressive tonal surfaces",
+                "Material You colors and fluid shapes",
                 "palette",
                 "action:style:material",
             ),
@@ -286,36 +298,34 @@ impl PaletteState {
     }
 
     pub fn filtered(&self) -> Vec<&PaletteItem> {
-        let q = self.query.trim().to_ascii_lowercase();
-        if self.mode == PaletteMode::Services {
-            let services = self.items.iter().filter(|i| i.kind == PaletteKind::Service);
-            if q.is_empty() {
-                return services.collect();
-            }
-            let mut scored: Vec<(u32, usize, &PaletteItem)> = services
-                .enumerate()
-                .filter_map(|(idx, item)| fuzzy_score(item, &q).map(|score| (score, idx, item)))
-                .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            return scored.into_iter().map(|(_, _, item)| item).collect();
-        }
-        if q.is_empty() {
-            let mut out = Vec::with_capacity(self.items.len() + self.dynamic_items.len());
-            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Route));
-            out.extend(self.dynamic_items.iter().take(12));
-            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Service));
-            out.extend(self.items.iter().filter(|i| i.kind == PaletteKind::Action));
-            return out;
-        }
-        let mut scored: Vec<(u32, usize, &PaletteItem)> = self
+        let q = self.query.trim().to_lowercase();
+        let services_only = self.mode == PaletteMode::Services;
+        let items = self
             .items
             .iter()
-            .chain(self.dynamic_items.iter())
-            .enumerate()
-            .filter_map(|(idx, item)| fuzzy_score(item, &q).map(|score| (score, idx, item)))
+            .filter(|item| !services_only || item.kind == PaletteKind::Service);
+        let dynamic = if services_only {
+            &[][..]
+        } else {
+            self.dynamic_items.as_slice()
+        };
+        if q.is_empty() {
+            let mut out: Vec<_> = items.chain(dynamic.iter().take(12)).collect();
+            out.sort_by_key(|item| match item.kind {
+                PaletteKind::Route => 0,
+                PaletteKind::Entity => 1,
+                PaletteKind::Action if item.target.starts_with("tab:") => 2,
+                PaletteKind::Action => 3,
+                PaletteKind::Service => 4,
+            });
+            return out;
+        }
+        let mut scored: Vec<_> = items
+            .chain(dynamic)
+            .filter_map(|item| fuzzy_score(item, &q).map(|score| (score, item)))
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, _, item)| item).collect()
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, item)| item).collect()
     }
 
     pub fn move_down(&mut self) {

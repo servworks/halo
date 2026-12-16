@@ -67,7 +67,7 @@ pub fn ThemeView() -> Element {
         (
             StylePreset::Material,
             "sw-material",
-            "Rounded controls and tonal surfaces",
+            "Material You colors and fluid shapes",
         ),
     ];
 

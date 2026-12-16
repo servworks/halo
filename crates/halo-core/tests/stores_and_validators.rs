@@ -104,6 +104,51 @@ fn formatters_and_validators_enforce_all_invariants() {
 }
 
 #[test]
+fn palette_groups_mixed_entries_and_ranks_multiword_queries() {
+    let mut palette = PaletteState::for_plugins("veco", &[], vec![]);
+    let entry = |label: &str, kind| PaletteItem {
+        id: label.into(),
+        label: label.into(),
+        description: "Public repository".into(),
+        icon: "repo".into(),
+        kind,
+        target: format!("tab:{label}"),
+        is_current: false,
+    };
+    palette.set_dynamic_items(vec![
+        entry("New repository", PaletteKind::Action),
+        entry("Hélène/tools/cli", PaletteKind::Entity),
+        entry("History", PaletteKind::Route),
+        entry("New organization", PaletteKind::Action),
+        entry("Tools CLI", PaletteKind::Entity),
+    ]);
+    palette.open_palette();
+    let mut kinds: Vec<_> = palette.filtered().iter().map(|item| item.kind).collect();
+    kinds.dedup();
+    assert_eq!(
+        kinds,
+        [
+            PaletteKind::Route,
+            PaletteKind::Entity,
+            PaletteKind::Action,
+            PaletteKind::Service
+        ]
+    );
+    palette.set_query("tools cli".into());
+    assert_eq!(palette.active_item().unwrap().label, "Tools CLI");
+    palette.move_down();
+    assert_eq!(palette.active_item().unwrap().label, "Hélène/tools/cli");
+    palette.set_query(" cli  HÉLÈNE public ".into());
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.filtered().len(), 1);
+    palette.open_services();
+    palette.set_query("tools cli".into());
+    assert!(palette.filtered().is_empty());
+    palette.move_up();
+    assert!(palette.active_item().is_none());
+}
+
+#[test]
 fn command_palette_prefs_and_mock_transport_work() {
     let custom = ExternalPluginDiscovery {
         id: "mytool".into(),

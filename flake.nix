@@ -84,6 +84,7 @@
             postInstall = ''
               mkdir -p "$out/share/halo/dist"
               cp -r dist/* "$out/share/halo/dist/"
+              touch "$out/share/halo/gate-ui-v1"
             '' + pkgs.lib.optionalString (pkgs.stdenv.hostPlatform == pkgs.stdenv.buildPlatform) ''
               installShellCompletion --cmd halo \
                 --bash <($out/bin/halo gen-completions bash) \

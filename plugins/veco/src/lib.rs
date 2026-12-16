@@ -14,25 +14,30 @@ pub mod mermaid;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginManifest, PluginNavItem};
+use halo_protocol::PluginManifest;
 
 pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("veco", "veco", "Repositories & wikis", "repo")
         .with_url("https://veco.bresilla.com/")
-        .with_nav(vec![
-            nav_item("profile", "Profile"),
-            nav_item("issues", "Issues"),
-            nav_item("patches", "Patches"),
-            nav_item("explore", "Explore"),
+        .with_sections(&[
+            (
+                "profile",
+                "Profile",
+                "user",
+                "Your repositories and activity",
+            ),
+            (
+                "issues",
+                "Issues",
+                "issue",
+                "Track issues across repositories",
+            ),
+            ("patches", "Patches", "pr", "Review proposed changes"),
+            (
+                "explore",
+                "Explore",
+                "globe",
+                "Discover public repositories",
+            ),
         ])
-}
-
-fn nav_item(id: &str, label: &str) -> PluginNavItem {
-    PluginNavItem {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        path: format!("/{id}"),
-        endpoint: None,
-        view: ExternalViewKind::Dashboard,
-    }
 }

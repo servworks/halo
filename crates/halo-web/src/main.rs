@@ -278,6 +278,9 @@ fn App() -> Element {
                 {
                     return;
                 }
+                if ev.is_composing() || ev.default_prevented() {
+                    return;
+                }
                 let key = ev.key();
                 if (ev.ctrl_key() || ev.meta_key()) && key.eq_ignore_ascii_case("k") {
                     ev.prevent_default();
@@ -374,7 +377,7 @@ fn App() -> Element {
                     session.set(Some(info));
                 }
                 if let Ok(resp) = plugins_res {
-                    let list = resp.plugins;
+                    let mut list = resp.plugins;
                     let visible_tabs: Vec<(String, String)> =
                         if let Some(compiled) = reg.get(&active_id) {
                             compiled.nav_tabs_for_session(cur_sess.as_ref())
@@ -389,10 +392,31 @@ fn App() -> Element {
                                 })
                                 .unwrap_or_default()
                         };
-                    let app_meta = list.iter().find(|p| p.id == active_id);
-                    let app_title = app_meta
-                        .map(|m| m.title.clone())
-                        .unwrap_or_else(|| active_id.clone());
+                    let mut app_meta = list.iter_mut().find(|p| p.id == active_id);
+                    if let (Some(plugin), Some(meta)) =
+                        (reg.get(&active_id), app_meta.as_deref_mut())
+                    {
+                        let signed_in = cur_sess
+                            .as_ref()
+                            .and_then(|s| s.identity.user.as_deref())
+                            .is_some_and(|u| !u.is_empty());
+                        let account =
+                            plugin.account_tabs(cur_sess.as_ref().is_some_and(|s| s.is_admin));
+                        let create = plugin.create_tabs();
+                        meta.commands.retain(|cmd| {
+                            let Some(tab) = cmd.target.strip_prefix("tab:") else {
+                                return true;
+                            };
+                            if create.iter().any(|(id, _, _)| id == tab) {
+                                return signed_in;
+                            }
+                            let section = plugin.nav_section(tab);
+                            visible_tabs
+                                .iter()
+                                .any(|(id, _)| id == tab || id == section)
+                                || (signed_in && account.iter().any(|(id, _)| id == tab))
+                        });
+                    }
                     let app_icon = app_meta
                         .map(|m| m.icon.clone())
                         .unwrap_or_else(|| "box".to_owned());
@@ -401,7 +425,7 @@ fn App() -> Element {
                         .map(|(id, label)| PaletteItem {
                             id: format!("tab:{id}"),
                             label,
-                            description: format!("{app_title} tab"),
+                            description: String::new(),
                             icon: app_icon.clone(),
                             kind: PaletteKind::Route,
                             target: format!("tab:{id}"),
@@ -575,7 +599,7 @@ fn App() -> Element {
             nav_tabs: nav_tabs,
             create_tabs: create_tabs,
             account_tabs: account_tabs,
-            active_tab: current_tab,
+            active_tab: current_tab.clone(),
             active_section,
             on_tab: navigate_tab,
             on_open_services: move |_| palette.write().open_services(),
@@ -583,6 +607,7 @@ fn App() -> Element {
         }
         CommandPalette {
             palette: palette,
+            current_tab,
             on_close: move |_| palette.write().close(),
             on_navigate_tab: navigate_tab,
             on_action: on_palette_action,

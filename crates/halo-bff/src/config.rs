@@ -225,7 +225,7 @@ fn load_oidc_from_env(site: &str) -> anyhow::Result<Option<OidcConfig>> {
         .filter(|v| *v >= 60)
         .unwrap_or(86_400);
     let sign_out_url = env_str("OIDC_SIGN_OUT_URL")
-        .unwrap_or_else(|| "https://gate.bresilla.com/ui/logout".to_owned());
+        .unwrap_or_else(|| "https://gate.bresilla.com/auth/logout".to_owned());
     let allowed_logout_hosts = env_str("OIDC_ALLOWED_LOGOUT_HOSTS")
         .map(|v| {
             v.split(',')

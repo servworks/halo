@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-halo-native>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<meta name="halo-app" content="gate">
+<meta name="robots" content="noindex">
+<title>Gate</title>
+<link rel="icon" href="/assets/logo.svg?v=@VERSION@">
+<script src="/assets/init.js?v=@VERSION@"></script>
+<link rel="stylesheet" href="/assets/halo.css?v=@VERSION@">
+<script defer src="/assets/gate-identity.js?v=@VERSION@"></script>
+</head>
+<body>
+<div id="main">
+<header>
+  @LOGO@
+  <a href="/">gate</a>
+  <div class="who">
+    <details class="site-account">
+      <summary aria-label="Theme &amp; style" title="Theme &amp; style">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M12 22a10 10 0 1 1 10-10 4 4 0 0 1-4 4h-3a2 2 0 0 0-1.6 3.2A1.7 1.7 0 0 1 12 22Z"/>
+          <circle cx="7" cy="12" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>
+        </svg>
+      </summary>
+      <div><div class="account-appearance">
+        <div class="account-caption">Theme &amp; style</div>
+        <div class="account-styles" role="group" aria-label="Theme">
+          <button class="account-choice" data-preference="style" value="pixel"><span class="account-sample pixel"></span>Pixel</button>
+          <button class="account-choice" data-preference="style" value="tsugumori"><span class="account-sample tsugumori"></span>Tsugumori</button>
+          <button class="account-choice" data-preference="style" value="material"><span class="account-sample material"></span>Material</button>
+        </div>
+        <div class="account-modes" role="group" aria-label="Color mode">
+          <button class="account-choice" data-preference="theme" value="system">System</button>
+          <button class="account-choice" data-preference="theme" value="light">Light</button>
+          <button class="account-choice" data-preference="theme" value="dark">Dark</button>
+        </div>
+      </div></div>
+    </details>
+  </div>
+</header>
+<main class="gate-identity">
+  <section aria-labelledby="gate-title">
+    <h1 id="gate-title">Gate</h1>
+    <p id="gate-hint" class="mute"></p>
+    <div role="alert" id="gate-error"></div>
+    <div id="gate-flow" class="id-form"><noscript>Enable JavaScript to sign in.</noscript></div>
+  </section>
+</main>
+</div>
+</body>
+</html>

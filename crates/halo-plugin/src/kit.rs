@@ -1231,7 +1231,7 @@ pub fn Header(
         .as_ref()
         .map(|s| s.sign_out_url.clone())
         .unwrap_or_else(|| {
-            "/oauth2/sign_out?rd=https%3A%2F%2Fgate.bresilla.com%2Fui%2Flogout".to_owned()
+            "/oauth2/sign_out?rd=https%3A%2F%2Fgate.bresilla.com%2Fauth%2Flogout".to_owned()
         });
     let login_url = session
         .as_ref()
@@ -1379,6 +1379,7 @@ pub fn Header(
 #[component]
 pub fn CommandPalette(
     palette: Signal<PaletteState>,
+    current_tab: String,
     on_close: EventHandler<()>,
     on_navigate_tab: EventHandler<String>,
     #[props(default)] on_action: Option<EventHandler<String>>,
@@ -1386,8 +1387,15 @@ pub fn CommandPalette(
     let state = palette();
     use_effect(use_reactive(
         (&state.open, &state.selected, &state.query),
-        |(open, _, _)| {
-            if open {
+        |(open, selected, _)| {
+            if open && selected == 0 {
+                if let Some(list) = web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|doc| doc.get_element_by_id("site-results"))
+                {
+                    list.set_scroll_top(0);
+                }
+            } else if open {
                 reveal_result(".site-palette-item.active");
             }
         },
@@ -1397,13 +1405,15 @@ pub fn CommandPalette(
     }
     let filtered: Vec<_> = state.filtered().into_iter().cloned().collect();
     let selected = state.selected;
-    let has_selection = selected < filtered.len();
+    let total = filtered.len();
+    let has_selection = selected < total;
+    let searching = !state.query.trim().is_empty();
     let services_only = state.mode == PaletteMode::Services;
     let group_label = |k: PaletteKind| -> &'static str {
         match k {
-            PaletteKind::Route => "Current App",
+            PaletteKind::Route => "Current app",
             PaletteKind::Entity => "Jump to",
-            PaletteKind::Service => "Services · Overlay",
+            PaletteKind::Service => "Websites",
             PaletteKind::Action => "Actions",
         }
     };
@@ -1422,18 +1432,24 @@ pub fn CommandPalette(
                     input {
                         class: "site-palette-input",
                         role: "combobox",
+                        aria_autocomplete: "list",
+                        autocomplete: "off",
+                        spellcheck: "false",
                         aria_label: if services_only { "Find a website" } else { "Find a command" },
                         aria_expanded: "true",
                         aria_controls: "site-results",
                         aria_activedescendant: if has_selection { "site-result-{selected}" },
                         r#type: "search",
-                        placeholder: if services_only { "Switch website…" } else { "Search commands and sites…" },
+                        placeholder: if services_only { "Find a website…" } else { "Search or jump to…" },
                         autofocus: true,
                         value: "{state.query}",
                         oninput: move |e| {
                             palette.write().set_query(e.value());
                         },
                         onkeydown: move |e| {
+                            if e.data.is_composing() {
+                                return;
+                            }
                             match e.key() {
                                 Key::Escape => {
                                     e.prevent_default();
@@ -1467,32 +1483,38 @@ pub fn CommandPalette(
                             }
                         }
                     }
-                    button { r#type: "button", class: "site-palette-kbd", aria_label: "Close", onclick: move |_| on_close.call(()), "Esc" }
+                    button { r#type: "button", class: "site-palette-kbd", aria_label: "Close", onclick: move |_| on_close.call(()),
+                        span { "Esc" }
+                        span { "Close" }
+                    }
+                }
+                div { class: "site-palette-count", role: "status", aria_atomic: "true",
+                    if searching && total == 1 { "1 result" }
+                    else if searching { "{total} results" }
                 }
                 div { class: "site-palette-list", id: "site-results", role: "listbox", aria_label: if services_only { "Websites" } else { "Commands" },
                     if filtered.is_empty() {
                         div { class: "site-palette-empty",
-                            if services_only {
-                                "No matching websites"
-                            } else {
-                                "No matching commands or services"
-                            }
+                            Icon { name: "search".to_owned(), size: 22 }
+                            b { if services_only { "No matching websites" } else { "No matching commands" } }
+                            span { "Try a shorter name or another keyword." }
                         }
                     } else {
                         for (idx, item) in filtered.into_iter().enumerate() {
                             {
-                                let show_header = last_group != Some(item.kind);
+                                let show_header = !searching && last_group != Some(item.kind);
                                 last_group = Some(item.kind);
                                 let glabel = group_label(item.kind);
                                 let cls = if idx == selected { "site-palette-item active" } else { "site-palette-item" };
                                 let target = item.target.clone();
                                 rsx! {
                                     if show_header {
-                                        div { class: "site-palette-group", "{glabel}" }
+                                        div { class: "site-palette-group", role: "presentation", "{glabel}" }
                                     }
                                     if let Some(tab_name) = target.strip_prefix("tab:") {
                                         {
                                             let t = tab_name.to_owned();
+                                            let current = item.is_current || tab_name == current_tab;
                                             rsx! {
                                                 button {
                                                     r#type: "button",
@@ -1500,6 +1522,7 @@ pub fn CommandPalette(
                                                     id: "site-result-{idx}",
                                                     role: "option",
                                                     tabindex: "-1",
+                                                    aria_current: if current { "page" },
                                                     aria_selected: idx == selected,
                                                     onclick: move |_| {
                                                         on_navigate_tab.call(t.clone());
@@ -1507,7 +1530,12 @@ pub fn CommandPalette(
                                                     },
                                                     Icon { name: item.icon.clone(), size: 16 }
                                                     span { class: "site-palette-name", "{item.label}" }
-                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                    if !item.description.is_empty() {
+                                                        span { class: "site-palette-desc", "{item.description}" }
+                                                    }
+                                                    if current {
+                                                        span { class: "site-palette-here", "Current" }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1550,13 +1578,13 @@ pub fn CommandPalette(
                                                     tabindex: "-1",
                                                     aria_selected: idx == selected,
                                                     href: "{target}",
-                                                    aria_current: if item.is_current { "page" },
+                                                    aria_current: if item.is_current && services_only { "page" },
                                                     Icon { name: item.icon.clone(), size: 16 }
                                                     span { class: "site-palette-name", "{item.label}" }
                                                     span { class: "site-palette-desc", "{item.description}" }
                                                     span { class: "site-palette-meta",
                                                         if item.is_current {
-                                                            span { class: "site-palette-here", "here" }
+                                                            span { class: "site-palette-here", "This site" }
                                                         } else {
                                                             "{host}"
                                                         }
@@ -1571,13 +1599,9 @@ pub fn CommandPalette(
                     }
                 }
                 div { class: "site-palette-foot",
-                    if services_only {
-                        span { "↑↓ navigate · ↵ open" }
-                        span { "Esc close" }
-                    } else {
-                        span { "↑↓ navigate · ↵ select" }
-                        span { "/ or Ctrl+K · ? shortcuts" }
-                    }
+                    span { kbd { "↑" } kbd { "↓" } " Navigate" }
+                    span { kbd { "Enter" } if services_only { " Open" } else { " Select" } }
+                    if has_selection { span { class: "site-palette-position", "{selected + 1} / {total}" } }
                 }
             }
         }

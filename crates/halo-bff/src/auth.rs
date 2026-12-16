@@ -916,6 +916,12 @@ pub async fn oidc_callback_handler(
         .oidc
         .as_ref()
         .ok_or_else(|| BffError::bad_request("OIDC is not configured"))?;
+    #[cfg(feature = "plugin-gate")]
+    if state.config.app == "gate" && q.error.as_deref() == Some("access_denied") {
+        let mut response = crate::static_assets::gate_identity(State(state)).await;
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        return Ok(response);
+    }
     mgr.handle_callback(&headers, &q).await
 }
 

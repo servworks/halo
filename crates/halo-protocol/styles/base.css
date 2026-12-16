@@ -81,10 +81,18 @@ section.set.danger { border-color: color-mix(in srgb, var(--bad) 60%, transparen
 section.set.danger > h3 { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent);
   background: color-mix(in srgb, var(--bad) 8%, var(--raised)); }
 table { width: 100%; border-collapse: collapse; }
-@media (max-width: 820px) {
+@media (max-width: 1060px) {
   .record-table, .record-table :is(tbody, tr) { display: block; }
   .record-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .record-table tr { padding: var(--s3); }
+  @media (min-width: 700px) {
+    .record-table tbody > tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0 var(--s4);
+    }
+    .record-table td:is([data-label=""], [colspan], :has(.actions, .prio-seg)) { grid-column: 1 / -1; }
+  }
   .record-table tr + tr { border-top: 1px solid var(--line); }
   .record-table td[data-label] {
     display: flex;
@@ -522,8 +530,9 @@ td pre { margin: 0; white-space: pre-wrap; font-size: var(--site-font-tiny); }
 .toast.ok { border-left-color: var(--ok); }
 .toast.warn { border-left-color: var(--warn); }
 .toast.fail { border-left-color: var(--bad); }
-.toast .toast-x { padding: 2px 6px; border: 0; background: transparent; color: var(--mute); cursor: pointer; font-size: 14px; line-height: 1; }
-.toast .toast-x:hover { color: var(--fg); filter: none; }
+.toast .toast-x { padding: 2px 6px; border: 0; background: transparent; color: var(--mute); cursor: pointer; line-height: 1;
+  flex: none; min-height: 28px; min-width: 28px; font-size: 18px; border-radius: var(--site-radius-small); }
+.toast .toast-x:is(:hover, :focus-visible) { color: var(--fg); filter: none; background-color: var(--hover); }
 
 /* Reusable kit primitives: sparkline tooltip, sortable headers, segmented bar, live pill, skeletons, shortcuts. */
 .spark-wrap { position: relative; display: inline-flex; flex-direction: column; gap: 2px; vertical-align: middle; }

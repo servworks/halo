@@ -9,38 +9,20 @@ pub mod bff;
 #[cfg(feature = "web")]
 pub mod web;
 
-use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavItem};
+use halo_protocol::PluginManifest;
 
 pub fn manifest() -> PluginManifest {
-    let tabs = [
-        ("hive", "Hive"),
-        ("nest", "Nest"),
-        ("dump", "Dump"),
-        ("theme", "Theme"),
-    ];
-    let nav = tabs
-        .iter()
-        .map(|(id, label)| PluginNavItem {
-            id: (*id).to_owned(),
-            label: (*label).to_owned(),
-            path: format!("/{id}"),
-            endpoint: None,
-            view: ExternalViewKind::Dashboard,
-        })
-        .collect();
-    let commands = tabs
-        .iter()
-        .map(|(id, label)| PluginCommand {
-            id: format!("tab:{id}"),
-            label: (*label).to_owned(),
-            description: "info section".to_owned(),
-            icon: "server".to_owned(),
-            target: format!("tab:{id}"),
-        })
-        .collect();
-
     PluginManifest::compiled("info", "info", "Hive, nest & backups", "server")
         .with_url("https://info.bresilla.com/")
-        .with_nav(nav)
-        .with_commands(commands)
+        .with_sections(&[
+            ("hive", "Hive", "server", "Host metrics and service health"),
+            ("nest", "Nest", "disk", "Storage and disk health"),
+            ("dump", "Dump", "drive", "Backup targets and recent runs"),
+            (
+                "theme",
+                "Theme",
+                "palette",
+                "Style, color mode, accent and zoom",
+            ),
+        ])
 }

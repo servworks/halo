@@ -109,7 +109,7 @@ section.set details.reveal:last-child { margin-bottom: 0; }
 
 /* Expandable detail drawers and JSON diffs */
 .drawer-row td { background: var(--panel); padding: var(--s3) var(--s4); }
-.diff-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--s3); margin-top: var(--s2); }
+.diff-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: var(--s3); margin-top: var(--s2); }
 .diff-pane { border: 1px solid var(--line); border-radius: var(--site-radius); background: var(--raised); padding: var(--s3); }
 .diff-pane pre { margin: 6px 0 0; max-height: 220px; overflow: auto; font-size: var(--site-font-tiny); }
 .hash-chain { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; font-family: var(--site-code-font); font-size: var(--site-font-tiny); color: var(--mute); margin-top: var(--s2); }
@@ -124,4 +124,8 @@ section.set details.reveal:last-child { margin-bottom: 0; }
 }
 @media (max-width: 720px) {
   .hide-narrow { display: none; }
+}
+
+@media (max-width: 1024px), (any-pointer: coarse) {
+  .zoom-group button { min-width: 40px; }
 }

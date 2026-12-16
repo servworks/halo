@@ -14,7 +14,7 @@ use halo_protocol::{ExternalViewKind, PluginCommand, PluginManifest, PluginNavIt
 
 pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("gate", "gate", "Identity & passkeys", "user")
-        .with_url("https://gate.bresilla.com/ui/apps")
+        .with_url("https://gate.bresilla.com/")
         .with_nav(vec![
             nav_item("overview", "Apps"),
             nav_item("persons", "People"),
@@ -34,14 +34,14 @@ pub fn manifest() -> PluginManifest {
             cmd(
                 "gate:persons",
                 "People",
-                "Manage Kanidm directory persons & passkeys",
+                "Manage people & passkeys",
                 "user",
                 "tab:persons",
             ),
             cmd(
                 "gate:groups",
                 "Groups",
-                "Manage Kanidm groups & account policies",
+                "Manage groups & account policies",
                 "users",
                 "tab:groups",
             ),
@@ -62,7 +62,7 @@ pub fn manifest() -> PluginManifest {
             cmd(
                 "gate:domain",
                 "Domain & JWKS",
-                "Kanidm domain, telemetry & PQ key rotation",
+                "Gate domain, telemetry & PQ key rotation",
                 "settings",
                 "tab:system:domain",
             ),
@@ -97,7 +97,7 @@ pub fn manifest() -> PluginManifest {
             cmd(
                 "gate:recycle",
                 "Recycle Bin",
-                "Revive soft-deleted Kanidm objects",
+                "Revive soft-deleted directory objects",
                 "trash",
                 "tab:system:recycle",
             ),
@@ -111,14 +111,14 @@ pub fn manifest() -> PluginManifest {
             cmd(
                 "gate:new-person",
                 "New Person",
-                "Create a Kanidm person account",
+                "Create a person account",
                 "plus",
                 "tab:new:person",
             ),
             cmd(
                 "gate:new-group",
                 "New Group",
-                "Create a Kanidm group",
+                "Create a group",
                 "plus",
                 "tab:new:group",
             ),

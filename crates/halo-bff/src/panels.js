@@ -44,19 +44,24 @@
 
   const resize = new ResizeObserver(measure);
   const changes = new MutationObserver(measure);
+  const entrances = new Set(["ts-arrive", "pixel-form", "m3-enter", "m3-drawer", "m3-expand"]);
   document.addEventListener("animationstart", event => {
-    if (!["ts-arrive", "pixel-form"].includes(event.animationName) || event.pseudoElement) return;
+    if (!entrances.has(event.animationName) || event.pseudoElement) return;
     const panel = event.target;
     if (!panel.matches(transient) || reduced.matches || !panel.isConnected) return;
     exits.get(panel)?.remove();
     const css = getComputedStyle(panel);
-    const captions = ["--ts-unit", "--ts-code", "--ts-size"].map(k => [k, css.getPropertyValue(k)]);
+    const captions = root.dataset.style === "tsugumori"
+      ? ["--ts-unit", "--ts-code", "--ts-size"].map(k => [k, css.getPropertyValue(k)]) : [];
     panels.set(panel, {style:root.dataset.style, captions});
     resize.observe(panel);
     changes.observe(document.getElementById("main"), {
       childList:true, subtree:true, attributes:true, attributeFilter:["open", "hidden", "aria-expanded"]
     });
     measure();
+  });
+  document.addEventListener("animationend", event => {
+    if (entrances.has(event.animationName) && panels.has(event.target)) measure();
   });
   document.addEventListener("scroll", measure, true);
   window.addEventListener("resize", measure);

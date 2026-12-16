@@ -11,7 +11,7 @@
   --git-radius: var(--site-radius, 8px);
   --git-radius-sm: var(--site-radius-small, 6px);
   --git-radius-lg: var(--site-radius-large, 12px);
-  --git-sidebar-item-h: 34px;
+  --git-sidebar-item-h: var(--control-height);
   --git-tab-h: var(--site-tab-height, 40px);
 }
 
@@ -40,7 +40,7 @@ header .site-account > div button.item {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: var(--site-nav-height);
   padding: 0 10px;
   border: 0;
   border-radius: var(--git-radius-sm);
@@ -865,7 +865,7 @@ main button.addfile-item:hover,
   .code-toolbar:has(.clone-pop) .goto-file-menu { width: 100%; max-width: none; box-sizing: border-box; }
 }
 @media (max-width: 420px) {
-  .code-toolbar:has(.clone-pop) .branch-label { max-width: calc(100vw - 268px); min-width: 3em; }
+  .code-toolbar:has(.clone-pop) .branch-label { max-width: max(3em, calc(100vw - 268px)); }
   .code-toolbar :is(.branch-btn,.addfile-btn,.clone-pop > summary) { padding-inline: var(--s2); gap: var(--s1); }
 }
 .code-toolbar .pick { border: 0; padding: 0; background: transparent; }
@@ -4248,3 +4248,23 @@ main button.ns-icon-btn:hover {
   background: var(--panel);
 }
 .rad-topo-svg { display: block; width: 100%; height: auto; max-height: 320px; }
+
+@media (max-width: 1024px), (any-pointer: coarse) {
+  .blob-btn-group > :is(a, button), .file-row, .tree-file, .tree-dir > summary,
+  .ns-tree-row, .ns-tree-link, .ns-depth-seg button, .ns-depth-seg a,
+  .branch-tab, .branch-item, .goto-file-item, .clone-copy-btn,
+  .repo-book-row, .md-code-copy, main button.addfile-item, .addfile-item {
+    min-height: 40px;
+    box-sizing: border-box;
+  }
+  .blob-icon-btn, main button.ns-icon-btn, .code-head details.reveal > summary, .repo-book-toggle {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .repo-book-toggle-spacer { width: 40px; }
+  .ns-tree-link, .tree-file { align-content: center; }
+  .diff-add-comment-btn { opacity: 1; width: 32px; height: 34px; }
+  .branch-list, .goto-file-list { max-height: min(45dvh, 300px); overscroll-behavior: contain; }
+  .branch-item, .goto-file-item { flex-shrink: 0; }
+  .clone-input { height: 40px; }
+}

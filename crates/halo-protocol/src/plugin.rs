@@ -143,6 +143,29 @@ impl PluginManifest {
         self
     }
 
+    /// Adds dashboard tabs and their corresponding palette entries.
+    pub fn with_sections(mut self, sections: &[(&str, &str, &str, &str)]) -> Self {
+        let extra = std::mem::take(&mut self.commands);
+        for &(id, label, icon, description) in sections {
+            self.nav.push(PluginNavItem {
+                id: id.into(),
+                label: label.into(),
+                path: format!("/{id}"),
+                endpoint: None,
+                view: ExternalViewKind::Dashboard,
+            });
+            self.commands.push(PluginCommand {
+                id: format!("tab:{id}"),
+                label: label.into(),
+                description: description.into(),
+                icon: icon.into(),
+                target: format!("tab:{id}"),
+            });
+        }
+        self.commands.extend(extra);
+        self
+    }
+
     pub fn with_commands(mut self, commands: Vec<PluginCommand>) -> Self {
         self.commands = commands;
         self

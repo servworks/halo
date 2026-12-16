@@ -28,7 +28,7 @@ label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor:
 .cred-banner { border: 1px solid var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--raised)); border-radius: var(--site-radius); padding: var(--s4); margin-bottom: var(--s4); }
 .cred-banner h4 { margin: 0 0 var(--s2); }
 .cred-row { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); flex-wrap: wrap; }
-.cred-row code { padding: 4px 8px; background: var(--bg); border-radius: var(--site-radius-small); user-select: all; }
+.cred-row code { min-width: 0; overflow-wrap: anywhere; padding: 4px 8px; background: var(--bg); border-radius: var(--site-radius-small); user-select: all; }
 .endpoint-strip { display: flex; gap: var(--s3); flex-wrap: wrap; align-items: center; font-size: var(--site-font-small); color: var(--mute); margin: 0 0 var(--s4); }
 .endpoint-strip code { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
 .endpoint-strip .cli-popover { margin-inline-start: auto; }
@@ -62,3 +62,11 @@ details.cli-popover > .cli-panel { position: absolute; right: 0; top: calc(100% 
 .parts-row td { background: color-mix(in srgb, var(--bg) 50%, var(--raised)); padding: var(--s3) var(--s4); }
 .parts-summary { font-size: var(--site-font-small); margin-bottom: var(--s2); }
 .parts-table { width: 100%; font-size: var(--site-font-small); }
+
+@media (max-width: 1024px), (any-pointer: coarse) {
+  .chip-form button, .tag-chip button { min-width: 40px; min-height: 40px; }
+  .tag-chip:has(button) { height: auto; max-width: 100%; overflow-wrap: anywhere; }
+  .drop-head code, .queue-row code { overflow-wrap: anywhere; }
+  .scope-row input:not([type=checkbox]) { min-width: min(180px, 100%); }
+  .cli-code, .code-viewer, .csv-wrap { max-height: min(55dvh, 460px); }
+}

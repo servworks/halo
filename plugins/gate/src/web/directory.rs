@@ -436,15 +436,15 @@ pub(crate) fn PersonDetailView(
             }
         }
 
-        // Kanidm SSH Keys CRUD
+        // SSH Keys CRUD
         div { class: "id-box",
             div { class: "id-box-head",
-                span { Icon { name: "key".to_owned(), size: 15 } "Kanidm SSH Keys ({person.ssh_keys.len()})" }
+                span { Icon { name: "key".to_owned(), size: 15 } "SSH Keys ({person.ssh_keys.len()})" }
             }
             if person.ssh_keys.is_empty() {
                 EmptyState {
                     icon: "key".to_owned(),
-                    title: "No Kanidm SSH keys".to_owned(),
+                    title: "No SSH keys".to_owned(),
                     hint: "Add an OpenSSH key below to attach it to this person's directory entry.".to_owned(),
                 }
             } else {
@@ -547,7 +547,7 @@ pub(crate) fn PersonDetailView(
                 EmptyState {
                     icon: "activity".to_owned(),
                     title: "No active sessions".to_owned(),
-                    hint: "User auth token sessions reported by Kanidm appear here.".to_owned(),
+                    hint: "Active sign-in sessions appear here.".to_owned(),
                 }
             } else {
                 for sess in &person.sessions {

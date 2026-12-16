@@ -160,7 +160,7 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
         groups_claim: "silo_role".into(),
         session_ttl_sec: 3600,
         scope: "openid email profile".into(),
-        sign_out_url: "https://gate.bresilla.com/ui/logout".into(),
+        sign_out_url: "https://gate.bresilla.com/auth/logout".into(),
         allowed_logout_hosts: vec!["gate.bresilla.com".into()],
     });
     let state = AppState::build(cfg).unwrap();
@@ -312,7 +312,7 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(logout.status(), StatusCode::FOUND);
     assert_eq!(
         logout.headers().get(header::LOCATION).unwrap(),
-        "https://gate.bresilla.com/ui/logout"
+        "https://gate.bresilla.com/auth/logout"
     );
 
     // 6. Header spoofing is ignored when OIDC is enabled (X-Auth-Request-User / X-Forwarded-* cannot bypass OIDC)
@@ -337,10 +337,10 @@ async fn oidc_pkce_nonce_userinfo_sub_and_global_signout_are_enforced() {
     assert_eq!(
         halo_bff::auth::validate_logout_redirect(
             Some("/ok\r\nSet-Cookie: evil=1"),
-            "https://gate.bresilla.com/ui/logout",
+            "https://gate.bresilla.com/auth/logout",
             &["gate.bresilla.com".into()]
         ),
-        "https://gate.bresilla.com/ui/logout"
+        "https://gate.bresilla.com/auth/logout"
     );
 
     // 8. Only active --app plugin routes are mounted (silo must NOT mount /bff/v1/info/*)
@@ -471,6 +471,64 @@ async fn csrf_alias_same_origin_and_metrics_loopback_guard_work() {
         ));
     let m_forbid = app.oneshot(proxied_req).await.unwrap();
     assert_eq!(m_forbid.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn gate_hosts_identity_pages_without_booting_the_protected_dashboard() {
+    let config = HaloConfig::default_for("gate", "127.0.0.1:0".parse().unwrap());
+    let router = build_router(AppState::build(config).unwrap()).unwrap();
+    for page in [
+        "login",
+        "authorize",
+        "cli",
+        "profile",
+        "reset",
+        "logout",
+        "signed-out",
+    ] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::get(format!("/auth/{page}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(resp.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert!(
+            resp.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&body).unwrap();
+        for required in [
+            "/assets/halo.css?",
+            "/assets/init.js?",
+            "/assets/gate-identity.js?",
+            "account-styles",
+            "account-modes",
+        ] {
+            assert!(html.contains(required), "{page}: {required}");
+        }
+        assert!(!html.contains("/ui/") && !html.contains("/assets/boot.js"));
+    }
+    let script = router
+        .oneshot(
+            Request::get("/assets/gate-identity.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(script.status(), StatusCode::OK);
+    let data = script.into_body().collect().await.unwrap().to_bytes();
+    let js = std::str::from_utf8(&data).unwrap();
+    assert!(js.contains("/api/v1/browser/") && !js.contains("/ui/"));
 }
 
 #[test]
@@ -739,8 +797,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
         );
     let gate_url = spawn_mock_http(gate_mock).await;
     let gate_plugin = GatePlugin::new(GatePluginConfig {
-        gate_url: gate_url.clone(),
-        kanidm_url: gate_url,
+        gate_url,
         ..Default::default()
     });
     gate_plugin
@@ -858,6 +915,7 @@ async fn cast_sse_base64_gate_update_and_veco_uds_markdown_highlighting_work() {
 
 #[tokio::test]
 async fn theme_bundles_share_local_fonts_and_load_presets_last() {
+    let adaptive = include_str!("../../halo-protocol/styles/adaptive.css");
     let themes = include_str!("../../halo-protocol/styles/themes.css");
     for token in [
         "space",
@@ -906,8 +964,13 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
         let assets = halo_bff::static_assets::StaticAssets::load(None, service.id);
         assert!(assets.css_body.contains(".record-table"));
         assert!(assets.css_body.contains(".filter-field"));
+        assert!(assets.css_body.contains(adaptive), "{}", service.id);
         assert!(assets.css_body.ends_with(themes), "{}", service.id);
         let shell = assets.spa_shell(service.id, service.name);
+        assert!(
+            shell.contains("width=device-width,initial-scale=1,interactive-widget=resizes-content")
+        );
+        assert!(!shell.contains("user-scalable=no"));
         let init = shell.find(r#"src="/assets/init.js?"#).unwrap();
         let css = shell.find(r#"href="/assets/halo.css?"#).unwrap();
         assert!(init < css);
@@ -946,6 +1009,16 @@ async fn theme_bundles_share_local_fonts_and_load_presets_last() {
         let path = format!("/assets/{font}.woff2");
         assert!(fonts.contains(&path.as_str()), "{path}");
     }
+}
+
+#[test]
+fn gate_switcher_targets_the_halo_dashboard() {
+    let gate = halo_protocol::tokens::SERVICES
+        .iter()
+        .find(|site| site.id == "gate")
+        .unwrap();
+    assert_eq!(gate.url, "https://gate.bresilla.com/");
+    assert_eq!(halo_plugin_gate::manifest().url.as_deref(), Some(gate.url));
 }
 
 #[tokio::test]

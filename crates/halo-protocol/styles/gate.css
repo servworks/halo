@@ -415,3 +415,35 @@
   .id-form-grid { grid-template-columns: minmax(0, 1fr); }
   .id-side-nav { position: static; flex-direction: row; flex-wrap: wrap; }
 }
+
+@media (max-width: 1024px), (any-pointer: coarse) {
+  .id-details summary { min-height: 40px; align-content: center; }
+  .id-side-link, .id-search button { min-height: 44px; }
+}
+@media (max-width: 460px) {
+  .id-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .id-kv dd + dt { margin-top: var(--s2); }
+}
+
+.gate-identity {
+  max-width: 440px;
+  padding-top: clamp(32px, 13vh, 156px);
+  padding-bottom: 48px;
+}
+.gate-identity > section {
+  padding: clamp(18px, 5vw, 32px);
+  border-radius: var(--id-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.gate-identity h1 { font-size: 1.55rem; margin: 0; }
+.gate-identity p { margin: var(--s2) 0 0; }
+#gate-error:not(:empty) { color: var(--bad); margin-top: var(--s3); }
+#gate-flow { margin-top: var(--s5); grid-template-columns: minmax(0, 1fr); }
+#gate-flow[aria-busy=true] { opacity: .7; cursor: progress; }
+#gate-flow :is(input, button) { min-height: 40px; }
+#gate-flow > a { justify-self: center; padding: 6px; color: var(--accent-ink); }
+#gate-flow .id-field { gap: var(--s2); }
+#gate-flow .gate-method { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+#gate-flow .id-secret-banner { white-space: pre-wrap; overflow-wrap: anywhere; }
