@@ -62,7 +62,7 @@ document.addEventListener("DOMContentLoaded", () => {
       reticle.style.borderRadius = pixel ? getComputedStyle(button).borderRadius : "";
       reticle.classList.toggle("danger", button.matches(".danger"));
       const solid = button.matches(".primary, .clone-pop > summary, details.reveal:not(.ghost,.danger) > summary");
-      reticle.classList.toggle("solid", solid || (!pixel && button.matches("header nav .on, .account-choice[aria-pressed=true]")));
+      reticle.classList.toggle("solid", solid || button.matches("header nav .on, .account-choice[aria-pressed=true]"));
       (button.closest("dialog") || document.body).append(reticle);
       bounds.observe(button);
       state.observe(button, {attributes:true, attributeFilter:["disabled", "aria-disabled", "inert"]});

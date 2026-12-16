@@ -130,6 +130,18 @@ pub const SERVICES: &[ServiceEntry] = &[
     },
 ];
 
+// Optional 12 × 12 glyphs share the existing icon viewport.
+macro_rules! with_sprite {
+    ($original:literal, $pixels:literal) => {
+        concat!(
+            $original,
+            r#"<path class="pixel-glyph" display="none" transform="scale(2)" fill="currentColor" fill-rule="evenodd" stroke="none" d=""#,
+            $pixels,
+            r#""/>"#
+        )
+    };
+}
+
 pub const ICONS: &[(&str, &str)] = &[
     (
         "public",
@@ -137,11 +149,17 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "private",
-        r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
+        with_sprite!(
+            r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
+            "M4 1h4v1h1v3h2v6H1V5h2V2h1zM5 2v1H4v2h4V3H7V2zM2 6v4h8V6zM5 7h2v2H5z"
+        ),
     ),
     (
         "copy",
-        r#"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
+        with_sprite!(
+            r#"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
+            "M1 3h8v8H1zM2 4v6h6V4zM3 1h8v8h-1V2H3z"
+        ),
     ),
     (
         "pull",
@@ -154,19 +172,31 @@ pub const ICONS: &[(&str, &str)] = &[
     ("pins", r#"<path d="M9 3h6l-1 7 4 4H6l4-4zM12 14v7"/>"#),
     (
         "paths",
-        r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#,
+        with_sprite!(
+            r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#,
+            "M3 1h4v1h1v1h1v4H8v1h1v1h1v1h1v1H9v-1H8V9H7V8H3V7H2V6H1V3h1V2h1zM3 2v1H2v3h1v1h4V6h1V3H7V2z"
+        ),
     ),
     (
         "settings",
-        r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#,
+        with_sprite!(
+            r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#,
+            "M1 3h2V2h3v1h5v1H6v1H3V4H1zM1 8h5V7h3v1h2v1H9v1H6V9H1z"
+        ),
     ),
     (
         "repo",
-        r#"<path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2"/><path d="M19 19H6"/>"#,
+        with_sprite!(
+            r#"<path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2"/><path d="M19 19H6"/>"#,
+            "M3 1h8v9H3v1H2v-1H1V3h1V2h1zM3 2v6h7V2H8v4L7 5 6 6V2z"
+        ),
     ),
     (
         "builds",
-        r#"<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
+        with_sprite!(
+            r#"<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
+            "M5 1h2v2H5zM5 9h2v2H5zM1 5h2v2H1zM9 5h2v2H9zM2 2h2v2H2zM8 2h2v2H8zM2 8h2v2H2zM8 8h2v2H8zM4 4h4v4H4zM5 5v2h2V5z"
+        ),
     ),
     (
         "attrs",
@@ -174,27 +204,45 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "overview",
-        r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>"#,
+            "M1 1h4v4H1zM2 2v2h2V2zM7 1h4v4H7zM8 2v2h2V2zM1 7h4v4H1zM2 8v2h2V8zM7 7h4v4H7zM8 8v2h2V8z"
+        ),
     ),
     (
         "server",
-        r#"<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>"#,
+            "M1 1h10v4H1zM2 2v2h8V2zM3 3h2v1H3zM1 7h10v4H1zM2 8v2h8V8zM3 9h2v1H3z"
+        ),
     ),
     (
         "box",
-        r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>"#,
+        with_sprite!(
+            r#"<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>"#,
+            "M4 1h4v1h2v1h1v6h-1v1H8v1H4v-1H2V9H1V3h1V2h2zM4 2v1H3v1h2v1h2V4h2V3H8V2zM2 5v3h1v1h2V6H4V5zM10 5H8v1H7v3h2V8h1z"
+        ),
     ),
     (
         "clock",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
+            "M3 1h6v1h1v1h1v6h-1v1H9v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v6h1v1h6V9h1V3H9V2zM5 3h1v3h2v1H5z"
+        ),
     ),
     (
         "globe",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#,
+            "M3 1h6v1h1v1h1v6h-1v1H9v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v2h2V3h1V2zM9 2H7v1h1v2h2V3H9zM2 7v2h1v1h2V9H4V7zM10 7H8v2H7v1h2V9h1zM5 4v1h2V4zM5 7v1h2V7z"
+        ),
     ),
     (
         "folder",
-        r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#,
+        with_sprite!(
+            r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#,
+            "M1 2h4v1h1v1h5v6H1zM2 5v4h8V5z"
+        ),
     ),
     (
         "history",
@@ -202,26 +250,44 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "drive",
-        r#"<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h.01M11 14h6"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h.01M11 14h6"/>"#,
+            "M1 2h10v8H1zM2 3v6h8V3zM3 6h2v2H3zM6 7h3v1H6z"
+        ),
     ),
     (
         "database",
-        r#"<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>"#,
+        with_sprite!(
+            r#"<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>"#,
+            "M3 1h6v1h2v8H9v1H3v-1H1V2h2zM3 2v1h6V2zM2 4v2h1v1h6V6h1V4H9v1H3V4zM2 7v2h1v1h6V9h1V7H9v1H3V7z"
+        ),
     ),
     ("snow", r#"<path d="M12 2v20M4 7l16 10M20 7L4 17"/>"#),
     (
         "disk",
-        r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>"#,
+            "M3 1h6v1h1v1h1v6h-1v1H9v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v6h1v1h6V9h1V3H9V2zM4 4h4v4H4zM5 5v2h2V5z"
+        ),
     ),
     (
         "user",
-        r#"<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>"#,
+            "M4 1h4v1h1v3H8v1H4V5H3V2h1zM5 2v1H4v1h1v1h2V4h1V3H7V2zM3 7h6v1h1v1h1v2H1V9h1V8h1zM4 8v1H3v1h6V9H8V8z"
+        ),
     ),
     (
         "org",
         r#"<circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2 20c0-3 3-5 6-5s6 2 6 5M14 15c3 0 8 1 8 5"/>"#,
     ),
-    ("plus", r#"<path d="M12 5v14M5 12h14"/>"#),
+    (
+        "plus",
+        with_sprite!(
+            r#"<path d="M12 5v14M5 12h14"/>"#,
+            "M5 2h2v3h3v2H7v3H5V7H2V5h3z"
+        ),
+    ),
     (
         "trash",
         r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>"#,
@@ -232,10 +298,19 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "key",
-        r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>"#,
+        with_sprite!(
+            r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>"#,
+            "M6 1h4v1h1v4h-1v1H6v1H5v1H4v2H1V8h1V7h1V6h1V5h1V2h1zM7 3v2h2V3z"
+        ),
     ),
     ("pin", r#"<path d="M12 17v5M8 3h8l-1 6 3 4H6l3-4z"/>"#),
-    ("check", r#"<path d="M5 12l5 5 9-10"/>"#),
+    (
+        "check",
+        with_sprite!(
+            r#"<path d="M5 12l5 5 9-10"/>"#,
+            "M1 6h2v1h1v1h1V7h1V6h1V5h1V4h1V3h2v2h-1v1H9v1H8v1H7v1H6v1H4V9H3V8H2V7H1z"
+        ),
+    ),
     (
         "sign-out",
         r#"<path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>"#,
@@ -244,10 +319,19 @@ pub const ICONS: &[(&str, &str)] = &[
         "warning",
         r#"<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3h.01"/>"#,
     ),
-    ("x", r#"<path d="M6 6l12 12M18 6L6 18"/>"#),
+    (
+        "x",
+        with_sprite!(
+            r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+            "M2 2h2v1h1v1h2V3h1V2h2v2H9v1H8v2h1v1h1v2H8V9H7V8H5v1H4v1H2V8h1V7h1V5H3V4H2z"
+        ),
+    ),
     (
         "search",
-        r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
+        with_sprite!(
+            r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
+            "M3 1h4v1h1v1h1v4H8v1h1v1h1v1h1v1H9v-1H8V9H7V8H3V7H2V6H1V3h1V2h1zM3 2v1H2v3h1v1h4V6h1V3H7V2z"
+        ),
     ),
     (
         "image",
@@ -267,7 +351,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "book",
-        r#"<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M8 7h7"/>"#,
+        with_sprite!(
+            r#"<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M8 7h7"/>"#,
+            "M1 2h4v1h2V2h4v8H7v1H5v-1H1zM2 3v6h3V4H4V3zM10 3H8v1H7v5h3z"
+        ),
     ),
     ("download", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
     (
@@ -280,30 +367,57 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "shield",
-        r#"<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>"#,
+        with_sprite!(
+            r#"<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>"#,
+            "M5 1h2v1h3v1h1v4h-1v1H9v1H8v1H7v1H5v-1H4V9H3V8H2V7H1V3h1V2h3zM5 3H3v4h1v1h1v1h2V8h1V7h1V3H7V2H5z"
+        ),
     ),
     (
         "lock",
-        r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
+        with_sprite!(
+            r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#,
+            "M4 1h4v1h1v3h2v6H1V5h2V2h1zM5 2v1H4v2h4V3H7V2zM2 6v4h8V6zM5 7h2v2H5z"
+        ),
     ),
     (
         "unlock",
         r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>"#,
     ),
-    ("list", r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#),
+    (
+        "list",
+        with_sprite!(
+            r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#,
+            "M1 2h2v2H1zM5 2h6v2H5zM1 5h2v2H1zM5 5h6v2H5zM1 8h2v2H1zM5 8h6v2H5z"
+        ),
+    ),
     (
         "star",
-        r#"<path d="M12 2.5l2.9 5.88 6.5.94-4.7 4.58 1.11 6.47L12 17.3l-5.81 3.07 1.11-6.47-4.7-4.58 6.5-.94z"/>"#,
+        with_sprite!(
+            r#"<path d="M12 2.5l2.9 5.88 6.5.94-4.7 4.58 1.11 6.47L12 17.3l-5.81 3.07 1.11-6.47-4.7-4.58 6.5-.94z"/>"#,
+            "M5 1h2v2h1v1h3v2h-1v1H9v2h1v2H8v-1H7V9H5v1H4v1H2V9h1V7H2V6H1V4h3V3h1zM5 4v1H3v1h1v3h1V8h2v1h1V6h1V5H7V4z"
+        ),
     ),
     (
         "pr",
-        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/><path d="M14 4l-2 2 2 2"/>"#,
+        with_sprite!(
+            r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3"/><path d="M14 4l-2 2 2 2"/>"#,
+            "M1 1h3v3H3v4h1v3H1V8h1V4H1zM2 2v1h1V2zM2 9v1h1V9zM7 1h1v1h2v1h1v8H8V8h1V4H8v1H7V4H6V3H5V2h2zM9 9v1h1V9z"
+        ),
     ),
     (
         "fork",
-        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v1.5a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5M12 13v2.5"/>"#,
+        with_sprite!(
+            r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v1.5a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5M12 13v2.5"/>"#,
+            "M1 1h3v3H3v1h6V4H8V1h3v3h-1v2H7v2h1v3H4V8h1V6H2V4H1zM2 2v1h1V2zM9 2v1h1V2zM5 9v1h2V9z"
+        ),
     ),
-    ("activity", r#"<path d="M2 12h4l3-7 5 14 3-7h5"/>"#),
+    (
+        "activity",
+        with_sprite!(
+            r#"<path d="M2 12h4l3-7 5 14 3-7h5"/>"#,
+            "M1 6h2V4h1V2h1v2h1v3h1v1h1V6h1V5h2v1h-1v1H9v2H8v1H7V9H6V8H5V6H4v1H1z"
+        ),
+    ),
     (
         "external",
         r#"<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>"#,
@@ -331,7 +445,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "issue",
-        r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>"#,
+            "M3 1h6v1h1v1h1v6h-1v1H9v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v6h1v1h6V9h1V3H9V2zM5 5h2v2H5z"
+        ),
     ),
     (
         "issue-closed",
@@ -343,7 +460,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "branch",
-        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4.5-6 4.5-12 5"/>"#,
+        with_sprite!(
+            r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4.5-6 4.5-12 5"/>"#,
+            "M1 1h3v3H3v3h1V6h3V5h2V4H8V1h3v3h-1v2H8v1H5v1H4v3H1V8h1V4H1zM2 2v1h1V2zM9 2v1h1V2zM2 9v1h1V9z"
+        ),
     ),
     (
         "tag",
