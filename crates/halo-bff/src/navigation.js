@@ -45,4 +45,63 @@
     if (document.querySelector("dialog[open]") || event.target.isContentEditable) return;
     moveFocus(event);
   });
+
+  // The existing link or button stays the row's only primary keyboard target.
+  const rows = ".open-row, a.tile, a.ns-subcard";
+  const controls = "a, button, input, select, textarea, label, summary, [role=button], [role=link], [contenteditable], [inert]";
+  let press, pending;
+  function reset() {
+    clearTimeout(pending);
+    press = null;
+  }
+  document.addEventListener("pointerdown", event => {
+    reset();
+    const row = event.target.closest(rows);
+    if (!row || event.button !== 0 || !event.isPrimary) return;
+    press = {row, x: event.clientX, y: event.clientY, id: event.pointerId,
+      control: event.target.closest(controls), start: event.timeStamp};
+  }, true);
+  document.addEventListener("pointermove", event => {
+    if (!press || press.id !== event.pointerId || !event.buttons) return;
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8) press.moved = true;
+  }, {passive: true});
+  document.addEventListener("pointercancel", reset, true);
+  document.addEventListener("keydown", reset, true);
+  window.addEventListener("blur", reset);
+  document.addEventListener("click", event => {
+    const row = event.target.closest(rows);
+    if (!row || event.defaultPrevented || event.button !== 0) return;
+    const target = row.matches("a") ? row : row.querySelector(".row-target");
+    const control = event.target.closest(controls);
+    if (!target || (control && control !== target)) return;
+    if (event.detail === 0 && control) return;
+    const down = press;
+    press = null;
+    const selected = () => {
+      const selection = window.getSelection();
+      return selection && !selection.isCollapsed && selection.containsNode(row, true);
+    };
+    if (selected() || (down && (down.moved || down.row !== row || down.control !== control ||
+        (event.pointerType === "touch" && event.timeStamp - down.start > 500)))) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.altKey || event.shiftKey || event.metaKey || event.ctrlKey) return;
+    const text = event.pointerType === "mouse" && getComputedStyle(event.target).cursor === "text";
+    if (control) {
+      if (control !== row || !text) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (event.detail > 1) return;
+    const name = target.textContent;
+    const open = () => {
+      if (target.isConnected && target.textContent === name && !selected() &&
+          !target.closest("[aria-disabled=true], [inert]")) target.click();
+    };
+    // Let a second click select a word before opening from selectable text.
+    if (text) pending = setTimeout(open, 300);
+    else open();
+  }, true);
 })();

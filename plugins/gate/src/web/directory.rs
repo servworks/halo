@@ -169,7 +169,7 @@ pub(crate) fn PersonsListView(
                         let pname = p.name.clone();
                         let (clabel, ctone) = cred_badge(&p.credential_type);
                         rsx! {
-                            div { class: "id-row",
+                            div { class: "id-row open-row",
                                 div { class: "id-row-info",
                                     div { class: "id-row-title",
                                         b { "{p.display_name}" }
@@ -184,7 +184,7 @@ pub(crate) fn PersonsListView(
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "id-btn",
+                                    class: "id-btn row-target",
                                     onclick: move |_| on_select.call(pname.clone()),
                                     "Manage"
                                 }
@@ -726,7 +726,7 @@ pub(crate) fn GroupsListView(
                     {
                         let gname = g.name.clone();
                         rsx! {
-                            div { class: "id-row",
+                            div { class: "id-row open-row",
                                 div { class: "id-row-info",
                                     div { class: "id-row-title",
                                         b { "{g.name}" }
@@ -737,7 +737,7 @@ pub(crate) fn GroupsListView(
                                         if !g.description.is_empty() { span { "· {g.description}" } }
                                     }
                                 }
-                                button { r#type: "button", class: "id-btn", onclick: move |_| on_select.call(gname.clone()), "Manage" }
+                                button { r#type: "button", class: "id-btn row-target", onclick: move |_| on_select.call(gname.clone()), "Manage" }
                             }
                         }
                     }
@@ -1061,7 +1061,7 @@ pub(crate) fn OAuth2ListView(
                     {
                         let cname = cl.name.clone();
                         rsx! {
-                            div { class: "id-row",
+                            div { class: "id-row open-row",
                                 div { class: "id-row-info",
                                     div { class: "id-row-title",
                                         b { "{cl.display_name}" }
@@ -1074,7 +1074,7 @@ pub(crate) fn OAuth2ListView(
                                         span { "· {cl.redirect_urls.len()} redirects · {cl.scope_maps.len()} scope maps · {cl.claim_maps.len()} claim maps" }
                                     }
                                 }
-                                button { r#type: "button", class: "id-btn", onclick: move |_| on_select.call(cname.clone()), "Configure" }
+                                button { r#type: "button", class: "id-btn row-target", onclick: move |_| on_select.call(cname.clone()), "Configure" }
                             }
                         }
                     }

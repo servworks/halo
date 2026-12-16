@@ -267,10 +267,7 @@
     background-repeat: no-repeat;
     background-size: 4px 100%;
   }
-  & .site-account .item:is(:hover, :focus-visible), & .pick-item:is(:hover, :focus-visible) {
-    background-image: linear-gradient(90deg, var(--hover), transparent);
-    box-shadow: inset 2px 0 var(--primary);
-  }
+
   & .site-account .account-choice[aria-pressed=true] {
     color: var(--on-primary);
     background-color: var(--primary);
@@ -318,7 +315,7 @@
       content: "";
       inset: calc(50% - 1px) 90px auto 16px;
       height: 3px;
-      background: linear-gradient(90deg, transparent, var(--primary) 88%, transparent 88%) -56px center / 56px 1px,
+      background: linear-gradient(90deg, transparent, var(--primary) 86%, transparent) -56px center / 56px 1px,
         linear-gradient(90deg, transparent, var(--line-strong)) center / 100% 1px,
         var(--ts-tick) right center / 3px 3px;
       background-repeat: no-repeat;
@@ -372,10 +369,9 @@
     color: var(--mute);
     font-weight: 400;
   }
-  & .tabs > :is(a, button):hover { color: var(--fg); border-color: var(--line-strong); }
-  & .tabs > :is(a, button).on { color: var(--primary); border-color: currentColor; font-weight: 600; }
-  & :is(.tabs .on, .cast-switch button[aria-pressed=true]) {
-    background-image: linear-gradient(transparent 45%, var(--hover));
+  & .tabs > :is(a, button):hover { color: var(--fg); }
+  & .tabs > :is(a, button).on { color: var(--primary); font-weight: 600; }
+  & :is(.tabs .on, .cast-switch button[aria-pressed=true], .branch-tab.on, .clone-tab.active, .dash-tab.on) {
     text-shadow: 0 0 12px var(--ts-mark);
   }
   & .tabs .on :is(svg, .count:not(.fail,.warn)) { color: inherit; }
@@ -469,9 +465,28 @@
   & :is(.gate-identity > section, .id-self-card, .kpi, .id-kpi) {
     background-image: radial-gradient(ellipse 280px 115px at top left, var(--hover), transparent);
   }
-  & :is(.cast-row, .id-row, .it, .flex-item, .gbox-row):is(:hover, :focus-within) {
-    background-image: linear-gradient(90deg, var(--hover), transparent 40%);
-    box-shadow: inset 2px 0 var(--primary);
+  --ts-rail: linear-gradient(transparent, var(--primary) 23% 77%, transparent);
+  --ts-spill: radial-gradient(ellipse 100% 50% at left, var(--hover), transparent);
+  & :is(.cast-row, .id-row, .it, .flex-item, .gbox-row, .issue-row, .site-account .item, .pick-item):is(:hover, :focus-within) {
+    background-image: var(--ts-rail), var(--ts-spill);
+    background-size: 2px 100%, min(155px, 60%) 100%;
+    background-repeat: no-repeat;
+  }
+  & :is(.band .title, .repo-title-name, .id-title, .site-palette-head, .cast-tree h3) > svg,
+  & :is(.site-account .item, .btn, .gbtn, .id-btn, .iconbtn, .site-search-btn, .pick-item):is(:hover, :focus-visible):not(.primary, :disabled) > svg,
+  & :is(.cast-folder.on, .ns-tree-row.on, .id-side-link.on, .sm-item.active, .repo-book-row.on) > svg {
+    filter: drop-shadow(0 0 4px var(--line-strong));
+  }
+  & :is(.account-caption, .site-palette-group, .cast-tree h3, .tree-head, .ns-tree-title)::after,
+  & :is(.seg .on, .fpill.on, .gbtn.on, .cast-folder.on, .id-side-link.on, .sm-item.active) {
+    text-shadow: 0 0 9px var(--line-strong);
+  }
+  & .site-palette-head:focus-within {
+    box-shadow: none;
+    background-image: var(--lit-line), var(--lit-edge);
+    background-size: 100% 2px, 100% 50%;
+    background-position: bottom;
+    background-repeat: no-repeat;
   }
   & :is(input:not([type=checkbox],[type=radio],[type=range]), textarea, select):focus-visible {
     caret-color: var(--primary);
@@ -480,11 +495,12 @@
   & :is(.tile, .cache-card, .mesh-card, .kpi, .id-app-card, .theme-card, .probe-card):hover {
     border-color: var(--line-strong);
   }
-  & :is(.theme-card.on, .fpill.on, .seg .on, .gbtn.on, .repo-book-row.on, .ns-tree-row.on, .id-side-link.on, .site-palette-item.active) {
+  & :is(.theme-card.on, .fpill.on, .seg .on, .gbtn.on, .repo-book-row.on, .ns-tree-row.on,
+         .id-side-link.on, .site-palette-item.active, .cast-folder.on, .sm-item.active) {
     color: var(--primary);
-    background: var(--secondary-container);
+    background: var(--ts-rail) left / 3px 100% no-repeat, var(--secondary-container);
     border-color: var(--primary);
-    box-shadow: inset 3px 0 var(--primary);
+    box-shadow: none;
   }
   & :is(.btn, .gbtn, .id-btn):not(.primary, .ghost, .danger, .on) { background-color: var(--panel); }
   & :is(.btn, .gbtn, .id-btn, .fpill, .repo-rss-btn, .split-btn-act, .iconbtn, .site-search-btn, .site-switch-btn, button.small, button.primary) {
@@ -533,7 +549,7 @@
       opacity: 0;
     }
     & > span::before {
-      background: linear-gradient(to bottom right, transparent 35%, currentColor 36% 64%, transparent 65%) -36px 0 / 28px 100% no-repeat;
+      background: linear-gradient(115deg, transparent 10%, currentColor 48% 52%, transparent 90%) -36px 0 / 28px 100% no-repeat;
       animation: ts-glint 440ms cubic-bezier(.27,.75,.45,1), ts-shine 440ms linear;
     }
     & > .scan {
@@ -565,7 +581,7 @@
     border-radius: 0;
     box-shadow: var(--popup-shadow);
   }
-  & .site-palette-head { background: var(--page); }
+  & .site-palette-head { background-color: var(--page); }
   & .site-palette-head svg { color: var(--primary); }
 }
 
@@ -688,7 +704,7 @@
     font-weight: 500;
     transition: var(--m3-interaction);
   }
-  & :is(.tabs, .cast-switch) :is(a, button):hover { background-color: var(--hover); border-color: transparent; }
+  & :is(.tabs, .cast-switch) :is(a, button):hover { background-color: transparent; }
   & .cast-switch > button { position: relative; }
   & .tabs :is(a, button).on, & main .cast-switch button[aria-pressed=true] {
     color: var(--primary);
@@ -701,7 +717,7 @@
     inset: auto min(16px, 12%) -2px;
     height: 3px;
     border-radius: 4px 4px 0 0;
-    background: var(--primary);
+    background: var(--lit-line);
     transform: scaleX(0);
     pointer-events: none;
   }
@@ -1070,7 +1086,7 @@
       position: absolute;
       inset: auto 0 -2px;
       height: 3px;
-      background-color: var(--px-ink);
+      background: var(--lit-line);
       mask: var(--px-grid);
     }
   }
@@ -1141,6 +1157,74 @@
     border-color: var(--line-strong);
   }
   & :is(.site-palette, .ns-depth-seg .on, .cast-folder.on, .ns-tree-row.on, .id-side-link.on) { box-shadow: none; }
+}
+
+/* Keep the luminance falloff inside the scrollable tab and out of adjacent controls. */
+:root {
+  --light-ink: var(--primary, var(--px-ink));
+  --light-wash: color-mix(in srgb, var(--light-ink) 9%, transparent);
+  --light-rim: color-mix(in srgb, var(--light-ink) 24%, transparent);
+  --lit-line: linear-gradient(90deg, transparent, var(--light-ink) 20% 80%, transparent);
+  --lit-edge: radial-gradient(ellipse 50% 100% at bottom, var(--light-wash), transparent);
+  & :is(.tabs > :is(a, button), .cast-switch > button, .branch-tab, .dash-tab, .clone-tab) {
+    position: relative;
+    &:is(.on, .active, [aria-pressed=true], :hover, :focus-visible) {
+      border-bottom-color: transparent;
+      background-image: var(--lit-edge);
+      background-size: 100% 58%;
+      background-position: bottom;
+      background-repeat: no-repeat;
+    }
+  }
+  & :is(.branch-tab.on, .dash-tab.on, .clone-tab.active)::after,
+  &[data-style="tsugumori"] :is(.tabs > .on, .cast-switch > button[aria-pressed=true])::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 -2px;
+    height: 2px;
+    background: var(--lit-line);
+    pointer-events: none;
+  }
+}
+
+/* Frost only the transient surfaces. Opaque colors remain the fallback. */
+:root {
+  --glass-base: var(--raised);
+  --glass-shine: radial-gradient(ellipse 50% 30px at top, var(--light-wash), transparent);
+  --glass-rim: linear-gradient(90deg, transparent, var(--light-rim), transparent);
+  &[data-style="material"] { --glass-base: var(--menu-surface); }
+  & :is(.site-account[open] > div, .pick-menu, details.menu[open] > div, .branch-menu,
+         .goto-file-menu, .addfile-menu, .clone-menu) {
+    background-image: var(--glass-rim), var(--glass-shine);
+    background-size: 100% 1px, 100% 100%;
+    background-repeat: no-repeat;
+  }
+  & .open-row:is(:hover, :focus-within) {
+    & a.row-target { color: var(--light-ink); }
+    & :is(.flex-item-title, .cast-project, .issue-icon) > svg { color: var(--light-ink); }
+  }
+  & :is(.cache-card, .mesh-card, .id-app-card, .ns-subcard, a.tile):is(:hover, :focus-within) {
+    border-color: var(--light-rim);
+  }
+  & :is(.btn.primary, .gbtn.primary, .id-btn.primary, button.primary, .branch-btn, .addfile-btn):is(:hover, :focus-visible):not(:disabled, .danger) {
+    background-image: radial-gradient(ellipse 50% 88% at top, color-mix(in srgb, white 9%, transparent), transparent);
+  }
+}
+@supports (backdrop-filter: blur(1px)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    :root {
+      & .site-palette-backdrop[open]::before {
+        opacity: 1;
+        background-color: rgb(0 0 0 / 45%);
+        backdrop-filter: blur(3px);
+      }
+      & :is(.site-account[open] > div, .pick-menu, details.menu[open] > div, .branch-menu,
+             .goto-file-menu, .addfile-menu, .clone-menu) {
+        background-color: color-mix(in srgb, var(--glass-base) 92%, transparent);
+        backdrop-filter: blur(12px);
+      }
+    }
+  }
 }
 
 /* Action, navigation and disclosure motion */
@@ -1216,7 +1300,9 @@
     & .site-signal::after { animation: ts-relay 4.8s steps(1) infinite; }
     & header:has(:active) .site-signal::after { animation: ts-split 140ms steps(3); }
     & header nav .on::before { animation: ts-index 340ms steps(5); }
-    & .tabs .on { animation: ts-tab 270ms steps(6); }
+    & :is(.tabs .on, .cast-switch button[aria-pressed=true], .branch-tab.on, .clone-tab.active, .dash-tab.on)::after {
+      animation: ts-tab 270ms steps(6);
+    }
     & :is(.seg > .on, .fpill.on, .ns-tree-row.on, .id-side-link.on) { animation: ts-read 200ms var(--ts-ease); }
     & :is(.site-palette-item, .toast, .it) {
       animation: ts-decode 240ms var(--ts-ease) backwards;
@@ -1682,7 +1768,7 @@
   5%, 94% { clip-path: inset(55% 0 10%); translate: -2px; }
   10%, 98% { clip-path: inset(0); translate: 0; }
 }
-@keyframes ts-tab { from { box-shadow: inset 0 -5px var(--primary); } }
+@keyframes ts-tab { from { transform: scaleX(.24); opacity: .45; } }
 @keyframes ts-read { from { opacity: .4; translate: -5px 0; } }
 @keyframes m3-pulse { 50% { opacity: .46; } }
 @keyframes m3-swell { from { scale: .6 .3; } }

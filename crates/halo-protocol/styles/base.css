@@ -7,6 +7,20 @@ main { width: min(var(--site-page-width), calc(100% - 32px)); margin: 0 auto; pa
 a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 ::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 
+/* Larger pointer targets without an overlay above copyable text. */
+.open-row { cursor: pointer; touch-action: manipulation; }
+.open-row :is(span, time, b, small, code, dd, dt):not(:empty, :is(button, a, label, summary) *),
+:is(a.tile, a.ns-subcard) :is(dd, dt, .ns-subcard-meta) {
+  cursor: text;
+  user-select: text;
+}
+:is(.open-row a, a.tile, a.ns-subcard) { -webkit-user-drag: none; user-select: text; }
+.open-row:is(:hover, :focus-within) a.row-target {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
 /* Headings, breadcrumbs, and page summaries. */
 h1 { font-size: 30px; line-height: 1.2; font-weight: normal; letter-spacing: -0.01em; margin: 0;
   display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; }

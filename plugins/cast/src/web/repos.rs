@@ -545,10 +545,10 @@ fn RepoBrowser(
                             let owner = if repo.owner == path { "" } else { repo.owner.strip_prefix(&format!("{path}/")).unwrap_or(&repo.owner) };
                             let branch = run.map(run_target).filter(|s| !s.is_empty()).unwrap_or_else(|| repo.default_branch.clone());
                             rsx! {
-                                div { class: "cast-row",
+                                div { class: "cast-row open-row",
                                     div { class: "cast-project",
                                         Icon { name: "repo".to_owned(), size: 17 }
-                                        a { href: "#", title: "{repo.full_name}", onclick: move |e| {
+                                        a { class: "row-target", href: "#", title: "{repo.full_name}", onclick: move |e| {
                                                 e.prevent_default();
                                                 route.set(repo_target.clone());
                                             },
@@ -1315,9 +1315,10 @@ fn RepoDetailView(
                                         is_active_status(&b.status),
                                     );
                                     rsx! {
-                                        tr {
+                                        tr { class: "open-row",
                                             td { "data-label": "Build",
                                                 a {
+                                                    class: "row-target",
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();

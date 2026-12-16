@@ -213,14 +213,14 @@ fn IssuesSection(
                         let num = issue.number;
                         let is_open = issue.state == "open";
                         rsx! {
-                            div { class: "issue-row",
+                            div { class: "issue-row open-row",
                                 span { class: if is_open { "issue-icon open" } else { "issue-icon closed" },
                                     Icon { name: if is_open { "issue".to_owned() } else { "issue-closed".to_owned() }, size: 16 }
                                 }
                                 div { class: "issue-main",
                                     div { class: "issue-title-line",
                                         a {
-                                            class: "issue-title",
+                                            class: "issue-title row-target",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();
@@ -767,14 +767,14 @@ fn PatchesSection(
                             _ => StatusTone::None,
                         };
                         rsx! {
-                            div { class: "issue-row",
+                            div { class: "issue-row open-row",
                                 span { class: "issue-icon {patch.state}",
                                     Icon { name: icon.to_owned(), size: 16 }
                                 }
                                 div { class: "issue-main",
                                     div { class: "issue-title-line",
                                         a {
-                                            class: "issue-title",
+                                            class: "issue-title row-target",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();

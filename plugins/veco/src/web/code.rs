@@ -1627,9 +1627,9 @@ fn TreeView(
                                     let op = open_path.clone();
                                     let up = parent_dir.clone();
                                     rsx! {
-                                        div { class: "file-row",
+                                        div { class: "file-row open-row",
                                             a {
-                                                class: "file-name is-dir",
+                                                class: "file-name is-dir row-target",
                                                 href: "#",
                                                 onclick: move |e| {
                                                     e.prevent_default();
@@ -1654,9 +1654,9 @@ fn TreeView(
                                         let op = open_path.clone();
                                         let cls = if is_dir { "file-name is-dir" } else { "file-name" };
                                         rsx! {
-                                            div { class: "file-row",
+                                            div { class: "file-row open-row",
                                                 a {
-                                                    class: "{cls}",
+                                                    class: "{cls} row-target",
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();

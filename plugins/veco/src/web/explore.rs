@@ -255,11 +255,12 @@ fn render_repo_flex_row(
     let has_badges = r.private || r.archived || show_rad || !r.mirrors.is_empty();
 
     rsx! {
-        div { class: "flex-item",
+        div { class: "flex-item open-row",
             div { class: "flex-item-main",
                 div { class: "flex-item-title",
                     Icon { name: if r.private { "lock".to_owned() } else { "repo".to_owned() }, size: 16 }
                     a {
+                        class: "row-target",
                         href: "#",
                         onclick: move |e| {
                             e.prevent_default();
@@ -285,7 +286,7 @@ fn render_repo_flex_row(
                     }
                 }
                 if !r.description.is_empty() {
-                    p { class: "flex-item-desc", "{r.description}" }
+                    p { class: "flex-item-desc", span { "{r.description}" } }
                 }
                 if !r.topics.is_empty() {
                     div { class: "flex-item-topics",
@@ -1539,12 +1540,12 @@ pub fn ExplorePage(
                                 .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&o.name))
                                 .count();
                             rsx! {
-                                div { class: "flex-item",
+                                div { class: "flex-item open-row",
                                     span { class: "org-avatar", "{ch}" }
                                     div { class: "flex-item-main",
                                         div { class: "flex-item-title",
                                             a {
-                                                class: "org-list-name",
+                                                class: "org-list-name row-target",
                                                 href: "#",
                                                 onclick: move |e| {
                                                     e.prevent_default();
@@ -1557,7 +1558,7 @@ pub fn ExplorePage(
                                             }
                                         }
                                         if !o.description.is_empty() {
-                                            p { class: "flex-item-desc", "{o.description}" }
+                                            p { class: "flex-item-desc", span { "{o.description}" } }
                                         }
                                         div { class: "flex-item-meta",
                                             span { Icon { name: "repo".to_owned(), size: 13 } " {rcnt} repositories" }
@@ -2274,7 +2275,7 @@ pub fn GlobalWorkPage(
                             let is_open = item.issue.state == "open";
                             let t = transport.clone();
                             rsx! {
-                                div { class: "issue-row",
+                                div { class: "issue-row open-row",
                                     span { class: if is_open { "issue-icon open" } else { "issue-icon closed" },
                                         Icon { name: if is_open { "issue".to_owned() } else { "issue-closed".to_owned() }, size: 16 }
                                     }
@@ -2282,7 +2283,7 @@ pub fn GlobalWorkPage(
                                         div { class: "issue-title-line",
                                             span { class: "mute", "{item.repo}" }
                                             a {
-                                                class: "issue-title",
+                                                class: "issue-title row-target",
                                                 href: "#",
                                                 onclick: move |e| {
                                                     e.prevent_default();
@@ -2402,7 +2403,7 @@ pub fn GlobalWorkPage(
                         };
                         let t = transport.clone();
                         rsx! {
-                            div { class: "issue-row",
+                            div { class: "issue-row open-row",
                                 span { class: "issue-icon {item.patch.state}",
                                     Icon { name: icon.to_owned(), size: 16 }
                                 }
@@ -2410,7 +2411,7 @@ pub fn GlobalWorkPage(
                                     div { class: "issue-title-line",
                                         span { class: "mute", "{item.repo}" }
                                         a {
-                                            class: "issue-title",
+                                            class: "issue-title row-target",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();

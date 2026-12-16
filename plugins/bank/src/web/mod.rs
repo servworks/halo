@@ -712,10 +712,10 @@ pub fn BankView(
                                     let c1 = transport.clone();
                                     let c2 = transport.clone();
                                     rsx! {
-                                        article { class: "cache-card",
+                                        article { class: "cache-card open-row",
                                             div { class: "head",
                                                 a {
-                                                    class: "name",
+                                                    class: "name row-target",
                                                     href: "#",
                                                     onclick: move |e| {
                                                         e.prevent_default();

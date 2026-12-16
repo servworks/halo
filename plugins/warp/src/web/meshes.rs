@@ -511,10 +511,10 @@ pub fn MeshesOverview(
                         let id_inspect = net.id.clone();
                         let id_enroll = net.id.clone();
                         rsx! {
-                            article { class: "mesh-card",
+                            article { class: "mesh-card open-row",
                                 div { class: "head",
                                     a {
-                                        class: "name",
+                                        class: "name row-target",
                                         href: "#",
                                         onclick: move |e| {
                                             e.prevent_default();
@@ -592,10 +592,10 @@ pub fn MeshesOverview(
                         let name_inv = mesh.name.clone();
                         let local_ip = if mesh.local_ip.is_empty() { "—" } else { mesh.local_ip.as_str() };
                         rsx! {
-                            article { class: "mesh-card",
+                            article { class: "mesh-card open-row",
                                 div { class: "head",
                                     a {
-                                        class: "name",
+                                        class: "name row-target",
                                         href: "#",
                                         onclick: move |e| {
                                             e.prevent_default();
