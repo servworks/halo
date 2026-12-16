@@ -616,7 +616,6 @@ pub fn CodebaseTreemapView(
                                                                 let mut st = store.read().clone();
                                                                 if let Ok(b) = st.fetch_blob(&client, &rname, Some(&rref), &path).await {
                                                                     st.blob = Some(b);
-                                                                    st.load_symbols(&client, &rname, Some(&rref), &path).await;
                                                                     store.set(st);
                                                                 }
                                                             });

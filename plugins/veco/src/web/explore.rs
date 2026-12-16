@@ -211,7 +211,7 @@ fn child_matches_filter(node: &FolderNode, fq: &str) -> bool {
     node.children.values().any(|c| child_matches_filter(c, fq))
 }
 
-fn open_repo_action(
+pub(super) fn open_repo_action(
     repo_full_name: String,
     tab: RepoTab,
     transport: BrowserTransport,
@@ -677,8 +677,14 @@ fn NamespaceMainPane(
                             value: "{new_repo_tpl}",
                             onchange: move |e| new_repo_tpl.set(e.value()),
                             option { value: "", "None (empty repository)" }
-                            for r in &ov.repos {
-                                option { value: "{r.full_name}", "{r.full_name}" }
+                            for (marked,label) in [(true,"Templates"),(false,"Other repositories")]{
+                                if ov.repos.iter().any(|r|r.is_template==marked){
+                                    optgroup{label,
+                                        for r in ov.repos.iter().filter(|r|r.is_template==marked){
+                                            option { value: "{r.full_name}", "{r.full_name}" }
+                                        }
+                                    }
+                                }
                             }
                         }
                         label { "default branch" }
@@ -967,6 +973,7 @@ pub fn ProfilePage(
         .iter()
         .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&user.username))
         .collect();
+    let public_repos: Vec<_> = user_repos.iter().filter(|r| !r.private).collect();
     let starred_repos: Vec<&GitRepoSummary> = ov.repos.iter().filter(|r| r.starred).collect();
     let user_orgs: Vec<&GitOrgSummary> = ov
         .orgs
@@ -1184,6 +1191,7 @@ pub fn ProfilePage(
                         }
                     }
                 } else if tab() == "activity" {
+                    for name in [&username]{super::workspace::discovery::ContributionProfile{key:"{name}",user:name.clone()}}
                     if let Some(daily) = current.global_heatmap.data() {
                         visuals::ContributionHeatmapCard {
                             title: format!("{}'s contributions (last 52 weeks)", user.username),
@@ -1197,14 +1205,14 @@ pub fn ProfilePage(
                         div { class: "gbox-head",
                             span { class: "inline-actions",
                                 Icon { name: "activity".to_owned(), size: 15 }
-                                span { "Public Activity ({user_repos.len()})" }
+                                span { "Public repositories ({public_repos.len()})" }
                             }
                         }
-                        if user_repos.is_empty() {
-                            div { class: "gbox-body empty", "No public activity recorded." }
+                        if public_repos.is_empty() {
+                            div { class: "gbox-body empty", "No public repositories." }
                         } else {
                             div { class: "activity-list",
-                                for r in user_repos.iter().take(20) {
+                                for r in public_repos.iter().take(20) {
                                     {
                                         let full = r.full_name.clone();
                                         let t = transport.clone();
@@ -1756,8 +1764,14 @@ pub fn ExplorePage(
                                         value: "{nr_tpl}",
                                         onchange: move |e| nr_tpl.set(e.value()),
                                         option { value: "", "None (empty repository)" }
-                                        for r in repos {
-                                            option { value: "{r.full_name}", "{r.full_name}" }
+                                        for (marked,label) in [(true,"Templates"),(false,"Other repositories")]{
+                                            if repos.iter().any(|r|r.is_template==marked){
+                                                optgroup{label,
+                                                    for r in repos.iter().filter(|r|r.is_template==marked){
+                                                        option { value: "{r.full_name}", "{r.full_name}" }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     label { "default branch" }

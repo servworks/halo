@@ -1,5 +1,6 @@
 //! Repository collaboration views: Issues, Patches, Releases, and Wiki.
 
+use super::workspace::reviews::{ReviewDesk, use_progress};
 use crate::protocol::{
     BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseLinkReq,
     CreateReleaseReq, GitIssue, GitPatch, GitRepoSummary, IssueComment, MarkdownPreviewReq,
@@ -611,7 +612,7 @@ fn PatchesSection(
         && let Some(patch) = patches.iter().find(|p| p.number == num).cloned()
     {
         return rsx! {
-            PatchDetailView { repo, patch, signed_in, transport, store, on_flash }
+            for item in [patch]{PatchDetailView { key:"{repo.full_name}:{item.number}",repo:repo.clone(), patch:item, signed_in, transport:transport.clone(), store, on_flash }}
         };
     }
 
@@ -874,6 +875,13 @@ fn PatchDetailView(
         patch.id.clone()
     };
 
+    let progress = use_progress(
+        repo.full_name.clone(),
+        patch_id.clone(),
+        signed_in,
+        sub,
+        viewed_files,
+    );
     let rn_cmp = repo.full_name.clone();
     let base_cmp = patch.base_branch.clone();
     let head_cmp = patch.head_branch.clone();
@@ -1084,10 +1092,16 @@ fn PatchDetailView(
                     span { class: "label", "Files Changed" }
                     span { class: "count", "{effective_files.len()}" }
                 }
+                if signed_in{
+                    button{r#type:"button",class:if sub()=="review"{"on"}else{""},onclick:move |_|sub.set("review".to_owned()),
+                        Icon{name:"check".to_owned(),size:15}
+                        span{class:"label","Review"}
+                    }
+                }
             }
         }
 
-        if sub() == "commits" {
+        if sub()=="review" && signed_in { ReviewDesk{repo:repo.full_name.clone(),id:patch_id.clone()} } else if sub() == "commits" {
             div { class: "gbox",
                 div { class: "gbox-head",
                     span { "{patch_commits.len()} Commits in {patch.head_branch} → {patch.base_branch}" }
@@ -1475,7 +1489,7 @@ fn PatchDetailView(
                                                         if !s.remove(&fp_viewed) {
                                                             s.insert(fp_viewed.clone());
                                                         }
-                                                        viewed_files.set(s);
+                                                        if signed_in {progress.call((fp_viewed.clone(),s.contains(&fp_viewed)));} else {viewed_files.set(s);}
                                                     },
                                                 }
                                                 span { "Viewed" }

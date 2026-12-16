@@ -1306,6 +1306,7 @@ pub fn RepoSettingsSection(
                                     label { "topics" }
                                     input { placeholder: "rust, nix, forge", value: "{topics_in}", oninput: move |e| topics_in.set(e.value()) }
                                 }
+                                super::workspace::projects::TemplateToggle{repo:repo.full_name.clone(),enabled:repo.is_template}
                                 div { class: "options",
                                     label { class: "choice",
                                         input { r#type: "checkbox", checked: private(), onchange: move |_| private.set(!private()) }

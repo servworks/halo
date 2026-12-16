@@ -177,16 +177,17 @@ impl OidcManager {
 
     /// Validates the AES-256-GCM session cookie in-process (~50us, no loopback hop).
     pub fn read_session(&self, headers: &HeaderMap) -> Option<Identity> {
-        let cookies = parse_cookies_from_headers(headers);
-        let raw = cookies.get(&self.session_cookie)?;
-        let payload: SessionPayload = self.unseal(raw)?;
-        if payload.user.is_empty() || payload.exp <= unix_now() {
-            return None;
-        }
+        let payload = self.session_payload(headers)?;
         Some(Identity {
             user: Some(payload.user),
             roles: payload.roles.into_iter().collect(),
         })
+    }
+
+    fn session_payload(&self, headers: &HeaderMap) -> Option<SessionPayload> {
+        let cookies = parse_cookies_from_headers(headers);
+        let payload: SessionPayload = self.unseal(cookies.get(&self.session_cookie)?)?;
+        (!payload.user.is_empty() && payload.exp > unix_now()).then_some(payload)
     }
 
     pub fn forward_auth_response(&self, headers: &HeaderMap) -> Response {
@@ -488,6 +489,25 @@ impl OidcManager {
             ],
         )
     }
+}
+
+#[test]
+fn gate_link_requires_trusted_matching_subject() {
+    let mut config = HaloConfig::default_for("veco", "127.0.0.1:0".parse().unwrap());
+    let csrf = Arc::new(CsrfManager::new("test", None, false));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-preferred-username", "alice".parse().unwrap());
+    config.trust_proxy_headers = false;
+    let host = HaloHostAuth::new(config.clone(), None, csrf.clone());
+    assert_eq!(host.verified_subject(&headers, "alice"), None);
+    config.trust_proxy_headers = true;
+    let host = HaloHostAuth::new(config, None, csrf);
+    assert_eq!(host.verified_subject(&HeaderMap::new(), "alice"), None);
+    assert_eq!(host.verified_subject(&headers, "bob"), None);
+    assert_eq!(
+        host.verified_subject(&headers, "alice").as_deref(),
+        Some("alice")
+    );
 }
 
 /// HMAC-SHA256 CSRF manager bound to `(user, __Host-cookie nonce)`.
@@ -941,6 +961,22 @@ impl HaloHostAuth {
 impl HostAuth for HaloHostAuth {
     fn resolve_identity(&self, headers: &HeaderMap) -> Identity {
         resolve_identity(headers, &self.config, self.oidc.as_deref())
+    }
+
+    fn verified_subject(&self, headers: &HeaderMap, user: &str) -> Option<String> {
+        if let Some(manager) = &self.oidc {
+            let session = manager.session_payload(headers)?;
+            return (session.user == user && !session.sub.trim().is_empty()).then_some(session.sub);
+        }
+        if !self.config.trust_proxy_headers {
+            return None;
+        }
+        let sub = headers
+            .get("x-forwarded-preferred-username")?
+            .to_str()
+            .ok()?
+            .trim();
+        (!sub.is_empty() && sub == user).then(|| sub.to_owned())
     }
 
     fn check_same_origin(&self, headers: &HeaderMap) -> BffResult<()> {

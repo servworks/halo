@@ -429,6 +429,10 @@ pub struct CiCheck {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitRepoSummary {
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default)]
+    pub is_template: bool,
     pub owner: String,
     pub name: String,
     pub full_name: String,
@@ -1712,4 +1716,19 @@ pub fn language_color(lang: &str) -> &'static str {
         "assembly" => "#6e4c13",
         _ => "#6b7280",
     }
+}
+
+pub(crate) fn valid_uuid(uuid: &str) -> bool {
+    uuid.len() == 36
+        && uuid.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub(crate) fn immutable_target(uuid: &str, oid: &str) -> bool {
+    valid_uuid(uuid) && oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }

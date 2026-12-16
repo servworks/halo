@@ -56,7 +56,6 @@ pub struct VecoStore {
     pub root_entries: Vec<crate::protocol::TreeEntry>,
     pub all_files: Vec<String>,
     pub blob: Option<RepoBlobView>,
-    pub blob_symbols: Vec<SymbolItem>,
     pub pending_line: Option<usize>,
     pub commits: LoadState<Vec<GitCommitItem>>,
     pub graph: LoadState<Vec<GraphCommitItem>>,
@@ -153,7 +152,6 @@ impl VecoStore {
             self.commits_has_more = false;
             self.root_entries.clear();
             self.all_files.clear();
-            self.blob_symbols.clear();
             self.tree = LoadState::Loading;
             self.commits = LoadState::Idle;
             self.graph = LoadState::Idle;
@@ -666,13 +664,12 @@ impl VecoStore {
         }
     }
 
-    pub async fn load_symbols<T: HaloTransport + ?Sized>(
-        &mut self,
+    pub async fn fetch_symbols<T: HaloTransport + ?Sized>(
         api: &T,
         repo: &str,
         git_ref: Option<&str>,
         path: &str,
-    ) {
+    ) -> Vec<SymbolItem> {
         let mut url = format!(
             "/bff/v1/veco/repo/{}/symbols?path={}",
             encode_repo_id(repo),
@@ -682,10 +679,7 @@ impl VecoStore {
             url.push_str("&ref=");
             url.push_str(&encode_segment(r));
         }
-        match api.get_json::<Vec<SymbolItem>>(&url).await {
-            Ok(syms) => self.blob_symbols = syms,
-            Err(_) => self.blob_symbols.clear(),
-        }
+        api.get_json(&url).await.unwrap_or_default()
     }
 
     pub async fn load_treemap<T: HaloTransport + ?Sized>(

@@ -3,8 +3,11 @@
 mod code;
 mod collab;
 mod explore;
+mod reader;
+mod review;
 mod settings;
 mod visuals;
+mod workspace;
 
 use crate::highlight::{detect_language, highlight_line};
 use crate::protocol::{ForkRepoReq, GitRepoSummary, MirrorLink, RepoTab};
@@ -157,6 +160,7 @@ pub enum VecoPage {
     Org(String),
     OrgSettings(String),
     User(String),
+    Snippet(String),
     MirrorsHub,
     RadicleHub,
 }
@@ -284,6 +288,7 @@ pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
         VecoPage::Root => "/".to_owned(),
         VecoPage::Org(o) => format!("/org/{o}"),
         VecoPage::OrgSettings(o) => format!("/org/{o}/settings"),
+        VecoPage::Snippet(id) => format!("/-/snippets/{}", encode_segment(id)),
         VecoPage::User(u) => format!("/u/{u}"),
         VecoPage::MirrorsHub => "/mirrors".to_owned(),
         VecoPage::RadicleHub => "/radicle".to_owned(),
@@ -298,6 +303,11 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         .trim_matches('/');
     if trimmed.is_empty() {
         return VecoRoute::Root;
+    }
+    if let Some(id) = trimmed.strip_prefix("-/snippets/")
+        && crate::protocol::valid_uuid(id)
+    {
+        return VecoRoute::Page(VecoPage::Snippet(id.to_owned()));
     }
     if trimmed == "mirrors" {
         return VecoRoute::Page(VecoPage::MirrorsHub);
@@ -422,6 +432,12 @@ pub fn VecoView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut store = use_signal(VecoStore::default);
+    workspace::use_workspace(
+        transport.clone(),
+        store,
+        current_user.clone().unwrap_or_default(),
+        on_flash,
+    );
     let mut loaded = use_signal(|| false);
     let mut last_nav_seq = use_signal(|| *nav_seq.peek());
     let mut page = use_signal(VecoPage::default);
@@ -716,6 +732,18 @@ pub fn VecoView(
                 keys: "s".to_owned(),
                 label: "Focus repository code search".to_owned(),
             },
+            ShortcutHint {
+                keys: "f".to_owned(),
+                label: "Find in source · :42 or :42-60 for lines".to_owned(),
+            },
+            ShortcutHint {
+                keys: "w / z".to_owned(),
+                label: "Wrap lines / focus code".to_owned(),
+            },
+            ShortcutHint {
+                keys: "y".to_owned(),
+                label: "Copy file or selected line link".to_owned(),
+            },
         ]);
     });
 
@@ -857,6 +885,17 @@ pub fn VecoView(
             },
         ];
         if signed_in {
+            for (id, label) in workspace::SECTIONS {
+                items.push(PaletteItem {
+                    id: format!("veco:workspace:{id}"),
+                    label: label.to_owned(),
+                    description: "Developer workspace".to_owned(),
+                    icon: "repo".into(),
+                    kind: PaletteKind::Route,
+                    target: format!("tab:workspace:{id}"),
+                    is_current: false,
+                });
+            }
             items.push(PaletteItem {
                 id: "veco:new-repo".to_owned(),
                 label: "New Repository".to_owned(),
@@ -1029,6 +1068,13 @@ pub fn VecoView(
         };
     }
 
+    if signed_in && page() == VecoPage::Root && cur_tab_str.split(':').next() == Some("workspace") {
+        let start = cur_tab_str
+            .split_once(':')
+            .map(|(_, s)| s)
+            .unwrap_or("overview");
+        return rsx! {for section in [start]{workspace::Workspace {key:"workspace-{section}", start:section.to_owned(), user:current_user.clone().unwrap_or_default(),store}}};
+    }
     if cur_tab_str == "search" {
         return rsx! {
             explore::GlobalSearchPage {
@@ -1089,6 +1135,9 @@ pub fn VecoView(
         };
     }
 
+    if let VecoPage::Snippet(id) = page() {
+        return rsx! {for key in [id]{workspace::snippets::SharedSnippet{key:"{key}",id:key}}};
+    }
     if let VecoPage::User(username) = page() {
         return rsx! {
             explore::ProfilePage {
@@ -1346,6 +1395,7 @@ fn RepoShell(
                                 }
                             }
                         }
+                        if signed_in{workspace::WatchMenu{key:"{repo.full_name}",repo:repo.full_name.clone()}}
                         span { class: "split-btn-count", "{repo.watchers}" }
                     }
                     div { class: "split-btn",
@@ -2219,6 +2269,11 @@ mod route_tests {
                 repo: "bresilla/roc".to_owned(),
                 tab: RepoTab::Graph
             }
+        );
+        let id = "67e3ac56-2434-41d5-a8fe-8cd617b7c604";
+        assert_eq!(
+            parse_veco_url(&format!("/-/snippets/{id}")),
+            VecoRoute::Page(VecoPage::Snippet(id.into()))
         );
         assert_eq!(
             parse_veco_url("/u/bresilla"),

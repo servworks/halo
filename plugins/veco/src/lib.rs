@@ -2,6 +2,8 @@
 
 pub mod highlight;
 pub mod protocol;
+#[cfg(any(test, feature = "web"))]
+mod source;
 pub mod state;
 
 #[cfg(feature = "bff")]
@@ -20,6 +22,12 @@ pub fn manifest() -> PluginManifest {
     PluginManifest::compiled("veco", "veco", "Repositories & wikis", "repo")
         .with_url("https://veco.bresilla.com/")
         .with_sections(&[
+            (
+                "workspace",
+                "Workspace",
+                "repo",
+                "Your inbox, reviews and projects",
+            ),
             (
                 "profile",
                 "Profile",

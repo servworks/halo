@@ -198,6 +198,9 @@ impl TokenFileLoader {
 /// Auth/CSRF/origin validation bridge implemented by `halo-bff` and injected into every plugin.
 pub trait HostAuth: Send + Sync + 'static {
     fn resolve_identity(&self, headers: &HeaderMap) -> Identity;
+    fn verified_subject(&self, _headers: &HeaderMap, _user: &str) -> Option<String> {
+        None
+    }
     fn check_same_origin(&self, headers: &HeaderMap) -> BffResult<()>;
     fn verify_csrf(&self, headers: &HeaderMap) -> bool;
 }

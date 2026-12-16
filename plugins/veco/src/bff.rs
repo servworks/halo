@@ -1,5 +1,7 @@
 //! Veco BFF plugin: Unix-socket/HTTP client matching upstream `veco` API, Markdown sanitization, and syntect highlighting.
 
+mod workspace;
+
 use crate::highlight::{highlight_code, html_escape};
 pub use crate::markdown::render_markdown_safe;
 use crate::markdown::{
@@ -189,6 +191,18 @@ impl HaloBffPlugin for VecoPlugin {
             backend: Arc::clone(&self.backend),
         });
         Ok(Router::new()
+            .route("/r/{uuid}/blob/{oid}/{*path}", get(workspace::permalink))
+            .route(
+                "/bff/v1/veco/work/workspace/link-gate",
+                post(workspace::link_gate),
+            )
+            .route(
+                "/bff/v1/veco/work/{*path}",
+                get(workspace::handle)
+                    .post(workspace::handle)
+                    .patch(workspace::handle)
+                    .delete(workspace::handle),
+            )
             .route("/bff/v1/veco/overview", get(veco_overview))
             .route("/bff/v1/veco/events", get(veco_events_sse))
             .route("/bff/v1/veco/repos", post(veco_create_repo))
@@ -4704,7 +4718,7 @@ impl VecoBackend {
         }
         let mut path = format!("/api/v1/veco/activity/heatmap?days={d}");
         if !ow.is_empty() {
-            path.push_str("&owner=");
+            path.push_str("&public_only=true&owner=");
             path.push_str(&encode_segment(ow));
         }
         let Ok(val) = self.call_json("GET", &path, caller, None).await else {
@@ -7417,6 +7431,7 @@ fn parse_commit_detail(val: serde_json::Value) -> GitCommitItem {
 fn parse_compare_result(base: &str, head: &str, val: serde_json::Value) -> CompareResult {
     let commits: Vec<GitCommitItem> = val
         .get("commits")
+        .or_else(|| val.get("ahead_commits"))
         .and_then(|a| a.as_array())
         .map(|arr| arr.iter().cloned().map(parse_commit).collect())
         .unwrap_or_default();
@@ -7445,11 +7460,11 @@ fn parse_compare_result(base: &str, head: &str, val: serde_json::Value) -> Compa
         .unwrap_or_else(|| files.iter().map(|f| f.deletions).sum());
     CompareResult {
         base: {
-            let b = s(&val, "base");
+            let b = s_any(&val, &["base", "base_oid"]);
             if b.is_empty() { base.to_owned() } else { b }
         },
         head: {
-            let h = s(&val, "head");
+            let h = s_any(&val, &["head", "head_oid"]);
             if h.is_empty() { head.to_owned() } else { h }
         },
         commits,
@@ -8032,6 +8047,11 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
         .map(str::to_owned);
 
     GitRepoSummary {
+        uuid: s(rec, "uuid"),
+        is_template: rec
+            .get("is_template")
+            .and_then(|b| b.as_bool())
+            .unwrap_or_default(),
         owner,
         name,
         full_name,
@@ -8896,6 +8916,18 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_diff_uses_veco_compare_fields() {
+        let result = parse_compare_result(
+            "",
+            "",
+            serde_json::json!({"base_oid":"old","head_oid":"new","ahead_commits":[{"oid":"new","subject":"Update greeting"}]}),
+        );
+        assert_eq!(result.base, "old");
+        assert_eq!(result.head, "new");
+        assert_eq!(result.commits[0].sha, "new");
+    }
 
     #[test]
     fn derives_nested_folder_chains() {

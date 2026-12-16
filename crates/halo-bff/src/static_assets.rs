@@ -514,6 +514,16 @@ const INIT_JS: &str = concat!(
       }
     }
     if(el&&(el.closest("input,textarea,select")||el.isContentEditable))return;
+    if(!e.repeat && !e.shiftKey && ["f","w","z","y"].includes(e.key)){
+      var source=document.querySelector(".repo-main .code-wrap");
+      var action=source&&source.querySelector(e.key==="f"?".source-find input":'[data-reader="'+e.key+'"]');
+      if(action){
+        e.preventDefault();
+        if(e.key==="f"){action.focus();action.select();}
+        else action.click();
+        return;
+      }
+    }
     if(e.key==="s"||e.key==="S"){
       var s=document.querySelector(".side-search input");
       if(s){e.preventDefault();s.focus();s.select();}
