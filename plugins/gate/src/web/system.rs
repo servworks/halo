@@ -676,7 +676,7 @@ fn PqTokensPanel(
                 EmptyState { icon: "key".to_owned(), title: "No matching PQ tokens".to_owned() }
             } else {
                 div { class: "id-table-wrap",
-                    table { class: "id-table",
+                    table { class: "id-table record-table",
                         thead {
                             tr {
                                 th { "Subject / Label" }
@@ -704,28 +704,28 @@ fn PqTokensPanel(
                                     };
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "Subject / Label",
                                                 div { b { "{t.sub}" } }
                                                 if let Some(n) = &t.name {
                                                     div { class: "mute", style: "font-size:var(--site-font-tiny)", "{n}" }
                                                 }
                                             }
-                                            td { Badge { label: t.alg.clone(), tone: StatusTone::Ok } }
-                                            td {
+                                            td { "data-label": "Algorithm", Badge { label: t.alg.clone(), tone: StatusTone::Ok } }
+                                            td { "data-label": "Audiences",
                                                 div { class: "id-chips",
                                                     for aud in &t.audiences {
                                                         span { class: "id-chip", "{aud}" }
                                                     }
                                                 }
                                             }
-                                            td { RelativeTime { ts: Some(t.created_at) } }
-                                            td {
+                                            td { "data-label": "Created", RelativeTime { ts: Some(t.created_at) } }
+                                            td { "data-label": "Expires",
                                                 RelativeTime { ts: Some(t.expires_at) }
                                                 if is_expired && !is_rev {
                                                     span { style: "margin-left:6px", Badge { label: "expired", tone: StatusTone::Warn } }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Status",
                                                 if is_rev {
                                                     Badge { label: "revoked", tone: StatusTone::Fail }
                                                 } else if is_protected {
@@ -734,13 +734,13 @@ fn PqTokensPanel(
                                                     Badge { label: "active", tone: StatusTone::Ok }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "JTI",
                                                 span { class: "id-inline",
                                                     code { class: "id-mono", title: "{t.jti}", "{short_jti}" }
                                                     CopyButton { text: t.jti.clone(), title: "Copy JTI".to_owned() }
                                                 }
                                             }
-                                            td { style: "text-align:right",
+                                            td { "data-label": "", style: "text-align:right",
                                                 if !is_rev && !is_protected {
                                                     ConfirmButton {
                                                         label: "Revoke".to_owned(),
@@ -1174,7 +1174,7 @@ fn RevocationsPanel(snap: GateSnapshot) -> Element {
                 }
             } else {
                 div { class: "id-table-wrap",
-                    table { class: "id-table",
+                    table { class: "id-table record-table",
                         thead {
                             tr {
                                 th { "JTI" }
@@ -1194,22 +1194,22 @@ fn RevocationsPanel(snap: GateSnapshot) -> Element {
                                     };
                                     rsx! {
                                         tr {
-                                            td {
+                                            td { "data-label": "JTI",
                                                 span { class: "id-inline",
                                                     code { class: "id-mono", "{r.jti}" }
                                                     CopyButton { text: r.jti.clone(), title: "Copy JTI".to_owned() }
                                                 }
                                             }
-                                            td { b { "{r.sub.as_deref().unwrap_or(\"unknown\")}" } }
-                                            td { RelativeTime { ts: Some(r.revoked_at) } }
-                                            td {
+                                            td { "data-label": "Subject", b { "{r.sub.as_deref().unwrap_or(\"unknown\")}" } }
+                                            td { "data-label": "Revoked", RelativeTime { ts: Some(r.revoked_at) } }
+                                            td { "data-label": "Original Expiry",
                                                 if let Some(exp) = r.expires_at {
                                                     RelativeTime { ts: Some(exp) }
                                                 } else {
                                                     span { class: "mute", "—" }
                                                 }
                                             }
-                                            td { Badge { label: state_lbl, tone: state_tone } }
+                                            td { "data-label": "State", Badge { label: state_lbl, tone: state_tone } }
                                         }
                                     }
                                 }

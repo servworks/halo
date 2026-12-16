@@ -994,7 +994,7 @@ fn GateSshKeysPanel(
                     hint: "Add an OpenSSH key above to enable `gate login --ssh`.".to_owned(),
                 }
             } else {
-                table { class: "id-table",
+                table { class: "id-table record-table",
                     thead {
                         tr {
                             th { "Name" }
@@ -1012,24 +1012,24 @@ fn GateSshKeysPanel(
                                 let created_ts = k.created_at.as_deref().and_then(|s| s.parse::<i64>().ok());
                                 rsx! {
                                     tr {
-                                        td { b { "{k.name}" } }
+                                        td { "data-label": "Name", b { "{k.name}" } }
                                         if is_admin {
-                                            td { span { class: "id-chip", "{k.subject}" } }
+                                            td { "data-label": "Subject", span { class: "id-chip", "{k.subject}" } }
                                         }
-                                        td {
+                                        td { "data-label": "Fingerprint",
                                             span { class: "id-inline",
                                                 code { class: "id-mono", "{k.fingerprint}" }
                                                 CopyButton { text: k.fingerprint.clone(), title: "Copy fingerprint".to_owned() }
                                             }
                                         }
-                                        td {
+                                        td { "data-label": "Created",
                                             if let Some(ts) = created_ts {
                                                 RelativeTime { ts: Some(ts) }
                                             } else {
                                                 span { class: "mute", "{k.created_at.as_deref().unwrap_or(\"—\")}" }
                                             }
                                         }
-                                        td { style: "text-align:right",
+                                        td { "data-label": "", style: "text-align:right",
                                             ConfirmButton {
                                                 label: "Delete".to_owned(),
                                                 on_confirm: move |_| {

@@ -244,27 +244,30 @@ pub(crate) fn GlobalPinsPage(
                         hint: "Select a different cache or source, or pin a store path to keep it available.",
                     }
                 } else {
-                    table {
+                    table { class: "record-table selectable",
                         thead {
                             tr {
                                 if is_admin {
                                     th { class: "checkbox-cell",
-                                        input {
-                                            r#type: "checkbox",
-                                            title: "Select all visible pins",
-                                            checked: all_selected,
-                                            onchange: move |e| {
-                                                let mut set = selected_pins.write();
-                                                if e.checked() {
-                                                    for n in &visible_names {
-                                                        set.insert(n.clone());
+                                        label {
+                                            input {
+                                                r#type: "checkbox",
+                                                title: "Select all visible pins",
+                                                checked: all_selected,
+                                                onchange: move |e| {
+                                                    let mut set = selected_pins.write();
+                                                    if e.checked() {
+                                                        for n in &visible_names {
+                                                            set.insert(n.clone());
+                                                        }
+                                                    } else {
+                                                        for n in &visible_names {
+                                                            set.remove(n);
+                                                        }
                                                     }
-                                                } else {
-                                                    for n in &visible_names {
-                                                        set.remove(n);
-                                                    }
-                                                }
-                                            },
+                                                },
+                                            }
+                                            span { "Select all visible pins" }
                                         }
                                     }
                                 }
@@ -299,9 +302,10 @@ pub(crate) fn GlobalPinsPage(
                                     rsx! {
                                         tr {
                                             if is_admin {
-                                                td { class: "checkbox-cell",
+                                                td { "data-label": "Select", class: "checkbox-cell",
                                                     input {
                                                         r#type: "checkbox",
+                                                        aria_label: "Select {p.name}",
                                                         checked: is_checked,
                                                         onchange: move |e| {
                                                             let mut set = selected_pins.write();
@@ -314,14 +318,14 @@ pub(crate) fn GlobalPinsPage(
                                                     }
                                                 }
                                             }
-                                            td { b { "{p.name}" } }
-                                            td {
+                                            td { "data-label": "Pin", b { "{p.name}" } }
+                                            td { "data-label": "Target",
                                                 div { class: "path-cell", title: "{p.store_path}",
                                                     span { class: "pname", "{short_name}" }
                                                     small { "{short_hash}" }
                                                 }
                                             }
-                                            td {
+                                            td { "data-label": "Caches",
                                                 if caches_list.is_empty() {
                                                     span { class: "mute", "none" }
                                                 } else {
@@ -345,12 +349,12 @@ pub(crate) fn GlobalPinsPage(
                                                     }
                                                 }
                                             }
-                                            td { Badge { label: src_label, tone: src_tone } }
-                                            td { class: "num", "{p.closure_count} paths" }
-                                            td { class: "mute", "{fmt_when(Some(&p.updated_at))}" }
-                                            td { class: "mute", "{p.updated_by.as_deref().unwrap_or(\"—\")}" }
+                                            td { "data-label": "Source", Badge { label: src_label, tone: src_tone } }
+                                            td { "data-label": "Closure", class: "num", "{p.closure_count} paths" }
+                                            td { "data-label": "Updated", class: "mute", "{fmt_when(Some(&p.updated_at))}" }
+                                            td { "data-label": "By", class: "mute", "{p.updated_by.as_deref().unwrap_or(\"—\")}" }
                                             if is_admin {
-                                                td { class: "num",
+                                                td { "data-label": "", class: "num",
                                                     ConfirmButton {
                                                         label: "Unpin".to_owned(),
                                                         on_confirm: move |_| {

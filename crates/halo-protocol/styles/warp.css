@@ -1,5 +1,4 @@
-.kpi .meter { height: 5px; border-radius: 999px; background: var(--panel); overflow: hidden; margin-top: 2px; }
-.kpi .meter > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.kpi .meter { margin-top: 2px; }
 .kpi .meter.ok > i { background: var(--ok); }
 .kpi .meter.warn > i { background: var(--warn); }
 
@@ -14,8 +13,6 @@
 .mesh-card .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); font-size: var(--site-font-small); }
 .mesh-card .stats span { display: grid; gap: 2px; }
 .mesh-card .stats small { color: var(--mute); font-size: var(--site-font-tiny); }
-.mesh-card .meter { height: 6px; border-radius: 999px; background: var(--panel); overflow: hidden; }
-.mesh-card .meter i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .mesh-card .meter.p2p i { background: var(--ok); }
 .mesh-card .cidr-row { display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--site-radius); padding: 4px 10px; font-size: var(--site-font-tiny); color: var(--mute); justify-content: space-between; }
 .mesh-card .cidr-row code { color: var(--fg); font-family: var(--site-code-font); }
@@ -36,10 +33,6 @@ form.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3
 form.inline { display: inline-flex; gap: var(--s2); align-items: center; margin: 0; }
 .inline-actions { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 .inline-actions form { margin: 0; }
-.tag-list { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-.tag-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-size: var(--site-font-tiny); }
-.tag-chip button { border: 0; background: transparent; color: var(--mute); padding: 0 2px; cursor: pointer; font-size: var(--site-font-tiny); line-height: 1; }
-.tag-chip button:hover { color: var(--bad); }
 .sim-result { padding: var(--s3) var(--s4); border-radius: var(--site-radius); border: 1px solid var(--line); background: var(--panel); margin-top: var(--s3); display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; font-size: var(--site-font-small); }
 .sim-result.ok { border-color: color-mix(in srgb, var(--ok) 45%, transparent); background: color-mix(in srgb, var(--ok) 10%, var(--raised)); }
 .sim-result.fail { border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 10%, var(--raised)); }

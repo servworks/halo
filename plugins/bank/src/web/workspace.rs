@@ -503,28 +503,31 @@ fn CachePathsTab(
                             if list.items.is_empty() {
                                 div { class: "empty", "No store paths match this filter." }
                             } else {
-                                table {
+                                table { class: "record-table selectable",
                                     thead {
                                         tr {
                                             if is_admin {
                                                 th { class: "checkbox-cell",
-                                                    input {
-                                                        r#type: "checkbox",
-                                                        title: "Select all deletable paths on page",
-                                                        checked: all_deletable_selected,
-                                                        disabled: deletable_on_page.is_empty(),
-                                                        onchange: move |e| {
-                                                            let mut set = selected_paths.write();
-                                                            if e.checked() {
-                                                                for sp in &deletable_on_page {
-                                                                    set.insert(sp.clone());
+                                                    label {
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            title: "Select all deletable paths on page",
+                                                            checked: all_deletable_selected,
+                                                            disabled: deletable_on_page.is_empty(),
+                                                            onchange: move |e| {
+                                                                let mut set = selected_paths.write();
+                                                                if e.checked() {
+                                                                    for sp in &deletable_on_page {
+                                                                        set.insert(sp.clone());
+                                                                    }
+                                                                } else {
+                                                                    for sp in &deletable_on_page {
+                                                                        set.remove(sp);
+                                                                    }
                                                                 }
-                                                            } else {
-                                                                for sp in &deletable_on_page {
-                                                                    set.remove(sp);
-                                                                }
-                                                            }
-                                                        },
+                                                            },
+                                                        }
+                                                        span { "Select all deletable paths" }
                                                     }
                                                 }
                                             }
@@ -561,10 +564,11 @@ fn CachePathsTab(
                                                 rsx! {
                                                     tr {
                                                         if is_admin {
-                                                            td { class: "checkbox-cell",
+                                                            td { "data-label": "Select", class: "checkbox-cell",
                                                                 if !locked {
                                                                     input {
                                                                         r#type: "checkbox",
+                                                                        aria_label: "Select {p.name}",
                                                                         checked: is_checked,
                                                                         onchange: move |e| {
                                                                             let mut set = selected_paths.write();
@@ -578,7 +582,7 @@ fn CachePathsTab(
                                                                 }
                                                             }
                                                         }
-                                                        td {
+                                                        td { "data-label": "Store path",
                                                             div { class: "path-cell", title: "{p.store_path}",
                                                                 a {
                                                                     href: "#",
@@ -599,18 +603,18 @@ fn CachePathsTab(
                                                                 }
                                                             }
                                                         }
-                                                        td { Badge { label: st_label, tone: st_tone } }
-                                                        td {
+                                                        td { "data-label": "Retention", Badge { label: st_label, tone: st_tone } }
+                                                        td { "data-label": "System",
                                                             if p.system.is_empty() {
                                                                 span { class: "mute", "—" }
                                                             } else {
                                                                 span { class: "chip", "{p.system}" }
                                                             }
                                                         }
-                                                        td { class: "num", "{format_bytes(p.nar_size_bytes)}" }
-                                                        td { class: "mute", "{fmt_when(Some(&p.created_at))}" }
+                                                        td { "data-label": "NAR size", class: "num", "{format_bytes(p.nar_size_bytes)}" }
+                                                        td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&p.created_at))}" }
                                                         if is_admin {
-                                                            td { class: "num",
+                                                            td { "data-label": "", class: "num",
                                                                 div { class: "row-actions",
                                                                     button {
                                                                         r#type: "button",
@@ -666,6 +670,7 @@ fn CachePathsTab(
                                 div { class: "pager",
                                     if cur_page > 1 {
                                         a {
+                                            class: "btn small ghost",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();
@@ -686,6 +691,7 @@ fn CachePathsTab(
                                     span { class: "mute", "page {cur_page} of {total_pages}" }
                                     if cur_page < total_pages {
                                         a {
+                                            class: "btn small ghost",
                                             href: "#",
                                             onclick: move |e| {
                                                 e.prevent_default();

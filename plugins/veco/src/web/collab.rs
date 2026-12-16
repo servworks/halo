@@ -2639,7 +2639,7 @@ fn reader_pager<'a>(
                             rsx! {
                                 if book {
                                     a {
-                                        class: "repo-book-pager {rel}", rel: "{rel}", href: "#book/{slug}",
+                                        class: "gbtn repo-book-pager {rel}", rel: "{rel}", href: "#book/{slug}",
                                         onclick: move |e| {
                                             e.prevent_default();
                                             on_open.call(slug.clone());
@@ -2648,7 +2648,7 @@ fn reader_pager<'a>(
                                     }
                                 } else {
                                     button {
-                                        class: "repo-book-pager {rel}", r#type: "button",
+                                        class: "gbtn repo-book-pager {rel}", r#type: "button",
                                         onclick: move |_| on_open.call(slug.clone()),
                                         {caption}
                                     }
@@ -2666,7 +2666,7 @@ fn reader_pager<'a>(
 fn reader_toggle(mut expanded: Signal<bool>) -> Element {
     rsx! {
         button {
-            class: "repo-book-disclosure", r#type: "button",
+            class: "gbtn sm ghost repo-book-disclosure", r#type: "button",
             aria_controls: "reader-index", aria_expanded: expanded(),
             onclick: move |_| expanded.toggle(),
             if expanded() { "Hide" } else { "Browse" }
@@ -3031,7 +3031,7 @@ fn WikiSection(
                                             let hid = hit.heading_id.clone().unwrap_or_default();
                                             rsx! {
                                                 a {
-                                                    class: "repo-book-hit",
+                                                    class: "gbtn repo-book-hit",
                                                     href: "#book/{sl}",
                                                     onclick: move |e| {
                                                         e.prevent_default();

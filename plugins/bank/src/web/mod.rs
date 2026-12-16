@@ -515,7 +515,7 @@ pub fn BankView(
                                     if hits.is_empty() {
                                         div { class: "empty", "No store paths matched across permitted caches." }
                                     } else {
-                                        table {
+                                        table { class: "record-table",
                                             thead {
                                                 tr {
                                                     th { "Cache" }
@@ -536,7 +536,7 @@ pub fn BankView(
                                                         let c_chip = transport.clone();
                                                         rsx! {
                                                             tr {
-                                                                td {
+                                                                td { "data-label": "Cache",
                                                                     a {
                                                                         class: "chip",
                                                                         href: "#",
@@ -555,7 +555,7 @@ pub fn BankView(
                                                                         "{h.cache}"
                                                                     }
                                                                 }
-                                                                td {
+                                                                td { "data-label": "Store path",
                                                                     div { class: "path-cell", title: "{h.store_path}",
                                                                         a {
                                                                             href: "#",
@@ -569,15 +569,15 @@ pub fn BankView(
                                                                         small { "{shash}" }
                                                                     }
                                                                 }
-                                                                td {
+                                                                td { "data-label": "System",
                                                                     if h.system.is_empty() {
                                                                         span { class: "mute", "—" }
                                                                     } else {
                                                                         span { class: "chip", "{h.system}" }
                                                                     }
                                                                 }
-                                                                td { class: "num", "{format_bytes(h.nar_size_bytes)}" }
-                                                                td { class: "mute", "{fmt_when(Some(&h.created_at))}" }
+                                                                td { "data-label": "NAR size", class: "num", "{format_bytes(h.nar_size_bytes)}" }
+                                                                td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&h.created_at))}" }
                                                             }
                                                         }
                                                     }

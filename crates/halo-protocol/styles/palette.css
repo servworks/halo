@@ -218,7 +218,7 @@
 }
 .site-palette-here {
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: var(--site-radius-small);
   color: var(--accent-ink);
   background: color-mix(in srgb, var(--site-accent) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--site-accent) 32%, transparent);

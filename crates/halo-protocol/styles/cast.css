@@ -8,9 +8,9 @@
 .cast-chevron { flex: none; margin-inline: 3px; color: var(--mute); }
 .cast-dir[open] > summary > .cast-chevron { transform: rotate(90deg); }
 .cast-subtree { margin-left: 16px; border-left: 1px solid var(--line); }
-.cast-folder { flex: 1; text-decoration: none; padding: 8px 9px 8px 25px; color: var(--fg); font-size: var(--site-font-small); }
+.cast-folder { flex: 1; box-sizing: border-box; min-height: var(--control-height); text-decoration: none; padding: 4px 8px 4px 25px; color: var(--fg); font-size: var(--site-font-small); }
 .cast-dir > summary > .cast-folder { padding-left: 5px; }
-.cast-folder small { margin-left: auto; color: var(--mute); font-variant-numeric: tabular-nums; }
+.cast-folder small { margin-left: auto; }
 .cast-folder span, .cast-tree h3 { overflow-wrap: anywhere; }
 .cast-folder svg { flex: none; color: var(--accent-ink); }
 .cast-folder:hover, .cast-dir > summary:hover, .cast-row:hover { background: var(--hover); }
@@ -139,7 +139,7 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .tile .foot details.reveal[open] { flex-basis: 100%; }
 .tile .foot form.inline { display: inline-flex; }
 .prio-seg { display: inline-flex; align-items: stretch; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--site-radius-small); white-space: nowrap; }
-.prio-seg .prio-btn { margin: 0; padding: 2px 8px; border: 0; border-right: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); border-radius: 0; background: transparent; color: var(--mute); font-size: var(--site-font-tiny); line-height: 1.5; cursor: pointer; min-height: 0; }
+.prio-seg .prio-btn { margin: 0; padding: 2px 8px; border: 0; border-right: 1px solid color-mix(in srgb, var(--fg) 12%, transparent); border-radius: 0; background: transparent; color: var(--mute); font-size: var(--site-font-tiny); line-height: 1.5; cursor: pointer; min-height: calc(var(--control-compact) - 2px); }
 .prio-seg .prio-btn:last-child { border-right: 0; }
 .prio-seg .prio-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
 .prio-seg .prio-btn.on { color: var(--fg); background: color-mix(in srgb, var(--fg) 14%, transparent); font-weight: 600; cursor: default; }
@@ -151,7 +151,7 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 
 
 /* Status badges & separator */
-.cast-badge-img { height: 20px; vertical-align: middle; border-radius: 3px; }
+.cast-badge-img { height: 20px; vertical-align: middle; border-radius: var(--site-radius-small); }
 .badge-preview { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
 .badge-preview input { flex: 1; min-width: 180px; }
 .badge-snippet { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: var(--s2); align-items: center; font-size: var(--site-font-small); }
@@ -172,8 +172,8 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .wf-row:hover { background: var(--hover); }
 .wf-label { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .wf-label code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--site-font-tiny); }
-.wf-track { position: relative; height: 14px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); overflow: hidden; }
-.wf-bar { position: absolute; top: 1px; bottom: 1px; border-radius: 3px; background: var(--mute); min-width: 4px; }
+.wf-track { position: relative; height: 14px; border-radius: var(--site-radius-small); background: var(--panel); border: 1px solid var(--line); overflow: hidden; }
+.wf-bar { position: absolute; top: 1px; bottom: 1px; border-radius: var(--site-radius-small); background: var(--mute); min-width: 4px; }
 .wf-bar.ok { background: var(--ok); }
 .wf-bar.warn { background: var(--warn); }
 .wf-bar.fail { background: var(--bad); }
@@ -217,7 +217,7 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 .ansi-cyan { color: light-dark(#0e7c7b, #38d9c0); }
 
 @media (max-width: 1060px), (any-pointer: coarse) {
-  .cast-folder, .wf-row, .log-group > summary { box-sizing: border-box; min-height: 44px; }
+  .wf-row, .log-group > summary { box-sizing: border-box; min-height: 44px; }
   .cast-chevron { margin-inline: 10px; }
   .cast-project a, a.cast-result { padding-block: 6px; }
   .cast-branch { overflow-wrap: anywhere; }
