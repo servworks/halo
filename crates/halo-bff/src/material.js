@@ -4,19 +4,21 @@
   const enabled = () => document.documentElement.dataset.style === "material" && !reduced.matches;
   const controls = [
     ".btn", ".gbtn", ".id-btn", ".fpill", ".iconbtn", ".theme-card", ".account-choice",
-    ".cast-folder", ".ns-tree-row", ".id-side-link", ".site-account > summary",
+    ".cast-folder", ".ns-tree-row", ".id-side-link", ".site-account > summary", ".repo-rss-btn",
+    ".sm-item", ".repo-book-row", ".tree-file", ".branch-item", ".addfile-item", ".goto-file-item",
+    ".cast-dir > summary", ".tree-dir > summary", ".sm-group > summary", ".ns-subcard", ".id-app-card",
     "button.primary", "button.ghost", "button.small", "button.danger", ".prio-btn",
     ".branch-btn", ".addfile-btn", ".clone-pop > summary", ".blob-icon-btn", ".ns-icon-btn", ".split-btn-act",
     "details.reveal > summary", "details.menu > summary", "button[type=submit]", ".actions > button",
     ".site-switch-btn", ".site-search-btn", ".pick-button", ".pick-item", ".site-account .item",
-    ".live-pill button", ".toast-x", ".site-palette-item",
+    ".live-pill button", ".toast-x", ".site-palette-item", ".site-palette-kbd", ".who > a.item",
     ":is(header nav,.tabs,.seg,.cast-switch) > :is(button,a)"
   ].join(",");
 
   function ripple(event) {
     if (!enabled()) return;
     const target = event.target.closest(controls);
-    if (!target || target.matches(":disabled,[aria-disabled=true]")) return;
+    if (!target || event.target.closest(":disabled,[aria-disabled=true],[inert]")) return;
     const rect = target.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const keyboard = event.type === "keydown";
@@ -24,7 +26,7 @@
     target.style.setProperty("--ink-y", keyboard ? "50%" : 100 * (event.clientY - rect.top) / rect.height + "%");
     if (target.hasAttribute("data-m3-ink")) {
       for (const animation of target.getAnimations({subtree: true})) {
-        if (animation.animationName === "m3-ripple") animation.currentTime = 0;
+        if (["m3-ripple", "m3-fade"].includes(animation.animationName)) animation.currentTime = 0;
       }
     }
     target.setAttribute("data-m3-ink", "");
@@ -36,7 +38,7 @@
     if (!event.repeat && (event.key === " " || event.key === "Enter")) ripple(event);
   });
   function clearInk(event) {
-    if (event.animationName !== "m3-ripple") return;
+    if (event.animationName !== "m3-fade") return;
     event.target.removeAttribute("data-m3-ink");
     event.target.style.removeProperty("--ink-x");
     event.target.style.removeProperty("--ink-y");

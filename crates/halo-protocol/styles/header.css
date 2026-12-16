@@ -89,6 +89,21 @@ header nav button.on {
   color: var(--fg);
   background: color-mix(in srgb, var(--site-accent) var(--site-nav-active), transparent);
 }
+/* Decoration only occupies the spare space before the account controls. */
+header .site-signal {
+  container: signal / inline-size;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-right: calc(-1 * var(--site-header-gap));
+  align-self: stretch;
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+header .site-signal::before, header .site-signal::after {
+  position: absolute;
+}
 header .who {
   margin-left: auto;
   display: flex;
@@ -137,6 +152,7 @@ header:has(> nav > :nth-child(5)) { flex-wrap: wrap; }
 .account-styles, .account-modes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--s1); }
 .account-appearance .account-choice {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   gap: 5px;
   min-width: 0;
@@ -159,36 +175,74 @@ header:has(> nav > :nth-child(5)) { flex-wrap: wrap; }
 .account-modes { background: var(--page); border-radius: var(--site-radius-small); }
 .account-sample {
   display: block;
+  position: relative;
   box-sizing: border-box;
-  width: 42px;
+  width: min(58px, 85%);
   height: 24px;
+  overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: 4px;
-  --ink: linear-gradient(var(--accent-ink) 0 0);
-  --row: linear-gradient(var(--mute) 0 0);
-  background: var(--ink) 4px 4px / 11px 3px, var(--row) 4px 11px / 31px 1px,
-    var(--row) 4px 15px / 21px 1px, var(--page);
+  color: var(--accent-ink);
+  background: var(--page);
+}
+.account-sample::before, .account-sample::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.account-sample.pixel::before {
+  inset: auto 0 0;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(0 100%, 0 66%, 10% 66%, 10% 33%, 20% 33%, 20% 16%, 30% 16%, 30% 33%,
+    40% 33%, 40% 66%, 55% 66%, 55% 33%, 65% 33%, 65% 0, 76% 0, 76% 33%, 86% 33%, 86% 66%, 100% 66%, 100% 100%);
+}
+.account-sample.pixel::after {
+  top: 3px;
+  left: 40%;
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  clip-path: polygon(0 30%,30% 30%,30% 0,70% 0,70% 30%,100% 30%,100% 70%,70% 70%,70% 100%,30% 100%,30% 70%,0 70%);
+}
+.account-sample.tsugumori { border-radius: 0; }
+.account-sample.tsugumori::before {
+  --ink: linear-gradient(currentColor 0 0);
+  inset: 2px;
+  background: var(--ink) top left, var(--ink) top left, var(--ink) bottom right, var(--ink) bottom right;
+  background-size: 7px 1px, 1px 7px;
   background-repeat: no-repeat;
 }
-.account-sample.pixel {
-  background: var(--ink) 4px 4px / 14px 5px,
-    repeating-linear-gradient(90deg, var(--accent-ink) 0 3px, transparent 3px 4px) 4px 14px / 23px 4px,
-    var(--row) 4px 14px / 32px 4px, var(--page);
-  background-repeat: no-repeat;
+.account-sample.tsugumori::after {
+  content: "設定" / "";
+  inset: 0;
+  font: 500 11px/22px "Halo Register", sans-serif;
+  letter-spacing: 1px;
+  text-align: center;
 }
-.account-sample.tsugumori {
-  border-radius: 0;
-  background: var(--ink) 0 0 / 8px 2px, var(--ink) 0 0 / 2px 8px,
-    var(--ink) right bottom / 8px 2px, var(--ink) right bottom / 2px 8px,
-    repeating-linear-gradient(90deg, var(--accent-ink) 0 3px, transparent 3px 4px) center / 24px 6px, var(--page);
-  background-repeat: no-repeat;
+.account-sample.material { border-radius: 8px; }
+.account-sample.material::before, .account-sample.material::after {
+  width: 52%;
+  height: 36px;
+  border-radius: 45%;
+  background: currentColor;
+  top: 6px;
+  left: 5%;
+  rotate: 36deg;
 }
-.account-sample.material {
-  border-radius: 7px;
-  background: radial-gradient(circle at 10px 11px, var(--accent-ink) 5px, transparent 5.5px),
-    var(--row) 19px 9px / 16px 1px, var(--row) 19px 13px / 11px 1px, var(--panel);
-  background-repeat: no-repeat;
+.account-sample.material::after { left: 42%; top: 3px; opacity: .48; rotate: -26deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .account-choice:is(:hover, :focus-visible) .pixel::before { animation: sample-fall 320ms steps(5); }
+  .account-choice:is(:hover, :focus-visible) .pixel::after { animation: sample-fall 240ms 120ms steps(4) backwards; }
+  .account-choice:is(:hover, :focus-visible) .tsugumori::before { animation: sample-lock 340ms ease-out; }
+  .account-choice:is(:hover, :focus-visible) .tsugumori::after { animation: sample-decode 420ms steps(1); }
+  .account-choice:is(:hover, :focus-visible) .material::before { animation: sample-roll 600ms ease-out; }
+  .account-choice:is(:hover, :focus-visible) .material::after { animation: sample-roll 600ms 90ms ease-out; }
 }
+@keyframes sample-fall { from { opacity: 0; translate: 0 -12px; } }
+@keyframes sample-lock { from { inset: -4px; } 55% { inset: 4px; } }
+@keyframes sample-decode { 0%, 42% { opacity: .28; } 18%, 62% { opacity: 1; } }
+@keyframes sample-roll { 48% { transform: translateY(-4px) rotate(45deg); } }
 header .site-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: var(--site-radius); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--page) 60%, transparent); color: var(--mute); font-size: var(--site-font-tiny); cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease; }
 header .site-search-btn:hover { color: var(--fg); border-color: var(--accent); filter: none; }
 header .site-search-btn svg { width: 13px; height: 13px; flex: none; }

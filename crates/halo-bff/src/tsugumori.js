@@ -3,7 +3,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const root = document.documentElement;
   const app = document.getElementById("main");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
-  const heading = ".repo-title-name, .band > .head > .title, .id-head > .id-title, .org-band-title, h2.profile-name";
+  const heading = ".repo-title-name, .band > .head > .title, .id-head > .id-title, .org-band-title, h2.profile-name, #gate-title";
   const symbols = "!<>-_/[]{}=+*^?#";
   const random = (low, high) => low + Math.random() * (high - low);
   const segmenter = typeof Intl.Segmenter === "function" && new Intl.Segmenter();
@@ -80,7 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (brand) visible.observe(brand);
     }
     const next = app.querySelector(heading);
-    const labels = next ? (next.matches(".profile-name") ? [next] :
+    const labels = next ? (next.matches(".profile-name, #gate-title") ? [next] :
       [...next.querySelectorAll(":scope > :is(a, strong, span:not([class]))")]) : [];
     const key = labels.map(el => el.textContent).join("/");
     if (title === next && key === signature && labels.every((el,i) => el === parts[i])) return;

@@ -178,6 +178,15 @@ pub struct ToastItem {
     pub flash: Flash,
 }
 
+impl ToastItem {
+    pub fn timeout_ms(&self) -> Option<i32> {
+        match self.flash.kind {
+            FlashKind::Info | FlashKind::Success => Some(4500),
+            FlashKind::Warn | FlashKind::Error => None,
+        }
+    }
+}
+
 fn write_clipboard(text: &str) -> impl Future<Output = bool> + use<> {
     let write = web_sys::window()
         .map(|w| w.navigator().clipboard())
@@ -514,6 +523,7 @@ pub fn page_now_secs() -> i64 {
 #[component]
 pub fn CopyButton(text: String, #[props(default = "Copy".to_owned())] title: String) -> Element {
     let mut result = use_signal(|| None::<bool>);
+    let mut latest = use_signal(|| 0u64);
     let (cls, icon, label) = match result() {
         Some(true) => ("iconbtn done", "check", "Copied"),
         Some(false) => ("iconbtn failed", "x", "Copy failed"),
@@ -527,11 +537,19 @@ pub fn CopyButton(text: String, #[props(default = "Copy".to_owned())] title: Str
             aria_label: "{label}",
             aria_live: "polite",
             onclick: move |_| {
+                let attempt = *latest.peek() + 1;
+                latest.set(attempt);
                 let write = write_clipboard(&text);
                 spawn(async move {
-                    result.set(Some(write.await));
+                    let copied = write.await;
+                    if *latest.peek() != attempt {
+                        return;
+                    }
+                    result.set(Some(copied));
                     sleep_ms(1400).await;
-                    result.set(None);
+                    if *latest.peek() == attempt {
+                        result.set(None);
+                    }
                 });
             },
             Icon { name: icon.to_owned(), size: 15 }
@@ -580,21 +598,25 @@ pub fn ToastStack(toasts: Vec<ToastItem>, on_dismiss: EventHandler<u64>) -> Elem
             for t in toasts {
                 {
                     let id = t.id;
-                    let cls = match t.flash.kind {
-                        FlashKind::Success => "toast ok",
-                        FlashKind::Warn => "toast warn",
-                        FlashKind::Error => "toast fail",
-                        FlashKind::Info => "toast",
+                    let (cls, icon) = match t.flash.kind {
+                        FlashKind::Success => ("toast ok", "check"),
+                        FlashKind::Warn => ("toast warn", "warning"),
+                        FlashKind::Error => ("toast fail", "x"),
+                        FlashKind::Info => ("toast", "info"),
                     };
                     rsx! {
                         div { key: "{id}", class: "{cls}",
+                            Icon { name: icon.to_owned(), class: "toast-icon".to_owned() }
                             span { "{t.flash.message}" }
+                            if let Some(ms) = t.timeout_ms() {
+                                i { class: "toast-clock", aria_hidden: "true", style: "animation-duration: {ms}ms" }
+                            }
                             button {
                                 r#type: "button",
                                 class: "toast-x",
                                 aria_label: "Dismiss",
                                 onclick: move |_| on_dismiss.call(id),
-                                "×"
+                                Icon { name: "x".to_owned(), size: 14 }
                             }
                         }
                     }
@@ -1289,6 +1311,7 @@ pub fn Header(
                     }
                 }
             }
+            div { class: "site-signal", aria_hidden: "true" }
             div { class: "who",
                 button {
                     r#type: "button",
@@ -1359,7 +1382,10 @@ pub fn Header(
                                 }
                             }
                             hr { class: "acct-sep" }
-                            a { class: "item", href: "{sign_out_url}", "Sign out" }
+                            a { class: "item", href: "{sign_out_url}",
+                                Icon { name: "sign-out".to_owned(), size: 14 }
+                                "Sign out"
+                            }
                         }
                     }
                 } else {
@@ -1371,6 +1397,21 @@ pub fn Header(
                         div { AccountAppearance {} }
                     }
                 }
+            }
+        }
+    }
+}
+
+fn palette_text(text: &str, query: &str, label: bool) -> Element {
+    if query.trim().is_empty() {
+        return rsx! { "{text}" };
+    }
+    rsx! {
+        for (part, hit) in halo_core::palette::match_parts(text, query, label) {
+            if hit {
+                mark { "{part}" }
+            } else {
+                "{part}"
             }
         }
     }
@@ -1529,9 +1570,9 @@ pub fn CommandPalette(
                                                         on_close.call(());
                                                     },
                                                     Icon { name: item.icon.clone(), size: 16 }
-                                                    span { class: "site-palette-name", "{item.label}" }
+                                                    span { class: "site-palette-name", {palette_text(&item.label, &state.query, true)} }
                                                     if !item.description.is_empty() {
-                                                        span { class: "site-palette-desc", "{item.description}" }
+                                                        span { class: "site-palette-desc", {palette_text(&item.description, &state.query, false)} }
                                                     }
                                                     if current {
                                                         span { class: "site-palette-here", "Current" }
@@ -1557,8 +1598,8 @@ pub fn CommandPalette(
                                                         on_close.call(());
                                                     },
                                                     Icon { name: item.icon.clone(), size: 16 }
-                                                    span { class: "site-palette-name", "{item.label}" }
-                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                    span { class: "site-palette-name", {palette_text(&item.label, &state.query, true)} }
+                                                    span { class: "site-palette-desc", {palette_text(&item.description, &state.query, false)} }
                                                 }
                                             }
                                         }
@@ -1580,8 +1621,8 @@ pub fn CommandPalette(
                                                     href: "{target}",
                                                     aria_current: if item.is_current && services_only { "page" },
                                                     Icon { name: item.icon.clone(), size: 16 }
-                                                    span { class: "site-palette-name", "{item.label}" }
-                                                    span { class: "site-palette-desc", "{item.description}" }
+                                                    span { class: "site-palette-name", {palette_text(&item.label, &state.query, true)} }
+                                                    span { class: "site-palette-desc", {palette_text(&item.description, &state.query, false)} }
                                                     span { class: "site-palette-meta",
                                                         if item.is_current {
                                                             span { class: "site-palette-here", "This site" }

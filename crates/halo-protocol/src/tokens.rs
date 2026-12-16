@@ -236,6 +236,14 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     ("pin", r#"<path d="M12 17v5M8 3h8l-1 6 3 4H6l3-4z"/>"#),
     ("check", r#"<path d="M5 12l5 5 9-10"/>"#),
+    (
+        "sign-out",
+        r#"<path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>"#,
+    ),
+    (
+        "warning",
+        r#"<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3h.01"/>"#,
+    ),
     ("x", r#"<path d="M6 6l12 12M18 6L6 18"/>"#),
     (
         "search",

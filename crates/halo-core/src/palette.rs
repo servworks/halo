@@ -40,6 +40,53 @@ pub struct PaletteState {
     dynamic_items: Vec<PaletteItem>,
 }
 
+/// Split a palette field into original text and highlighted runs.
+pub fn match_parts<'a>(text: &'a str, query: &str, fuzzy_label: bool) -> Vec<(&'a str, bool)> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || text.is_empty() {
+        return vec![(text, false)];
+    }
+    let lower = text.to_lowercase();
+    let mut matched = vec![false; lower.len()];
+    for word in query.split_whitespace() {
+        for (start, _) in lower.match_indices(word) {
+            matched[start..start + word.len()].fill(true);
+        }
+    }
+    if !matched.contains(&true) {
+        if !fuzzy_label || query.contains(char::is_whitespace) {
+            return vec![(text, false)];
+        }
+        let mut wanted = query.chars().peekable();
+        for (i, ch) in lower.char_indices() {
+            if wanted.peek() == Some(&ch) {
+                matched[i] = true;
+                wanted.next();
+            }
+        }
+        if wanted.peek().is_some() {
+            return vec![(text, false)];
+        }
+    }
+    // Lowercasing can expand one source character into several bytes.
+    let mut runs = Vec::new();
+    let (mut start, mut offset, mut hit) = (0, 0, false);
+    for (i, ch) in text.char_indices() {
+        let end = offset + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        let next = matched[offset..end].contains(&true);
+        if next != hit {
+            if i > start {
+                runs.push((&text[start..i], hit));
+            }
+            start = i;
+            hit = next;
+        }
+        offset = end;
+    }
+    runs.push((&text[start..], hit));
+    runs
+}
+
 fn fuzzy_score(item: &PaletteItem, q: &str) -> Option<u32> {
     let label = item.label.to_lowercase();
     if label == q {

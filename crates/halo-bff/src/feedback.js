@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const control = "button, [role=button], .btn, .gbtn, .id-btn, .fpill, .iconbtn, .repo-rss-btn, " +
     ".split-btn-act, .blob-icon-btn, .ns-icon-btn, .ns-subcard, .ns-tree-row, .cast-folder, .id-side-link, " +
     ".cast-dir > summary, .tree-dir > summary, .tree-file, .repo-book-row, .profile-org-tile, .dash-repo-item, " +
-    ".sm-item, .sm-group > summary, .branch-item, .addfile-item, .goto-file-item, .pick-item, .site-account .item, " +
+    ".sm-item, .sm-group > summary, .branch-item, .addfile-item, .goto-file-item, .pick-item, .site-account .item, .site-palette-item, " +
     ".branch-btn, .addfile-btn, .clone-pop > summary, .tabs > a, .seg > a, .site-account > summary, " +
     "details.reveal > summary, details.menu > summary";
   const disabled = ":disabled, [aria-disabled=true], [inert]";
@@ -67,18 +67,26 @@ document.addEventListener("DOMContentLoaded", () => {
       bounds.observe(button);
       state.observe(button, {attributes:true, attributeFilter:["disabled", "aria-disabled", "inert"]});
       place();
-      const until = performance.now() + 480;
-      function follow(now) {
-        place();
-        if (target && now < until) frame = requestAnimationFrame(follow);
-      }
-      frame = requestAnimationFrame(follow);
     }
     if (!target) return;
+    cancelAnimationFrame(frame);
+    const until = performance.now() + 480;
+    function follow(now) {
+      place();
+      if (target && now < until) frame = requestAnimationFrame(follow);
+    }
+    frame = requestAnimationFrame(follow);
     const sweep = document.createElement("span");
     reticle.classList.toggle("down", press);
     if (press) sweep.className = "scan";
     reticle.replaceChildren(sweep);
+    if (press && reticle.classList.contains("pixel-feedback")) {
+      for (let column = 1; column <= 5; column++) {
+        const pixel = document.createElement("i");
+        pixel.style.setProperty("--column", column);
+        reticle.append(pixel);
+      }
+    }
   }
 
   for (const type of ["pointerover", "pointerdown", "focusin", "keydown"]) {

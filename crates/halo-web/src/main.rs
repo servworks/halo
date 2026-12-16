@@ -15,7 +15,7 @@ use halo_plugin::{
     },
     web::{BrowserTransport, WebHost},
 };
-use halo_protocol::{Flash, FlashKind, PluginManifest, SessionInfo, normalize_plugin_id};
+use halo_protocol::{Flash, PluginManifest, SessionInfo, normalize_plugin_id};
 use registry::WebPluginRegistry;
 use wasm_bindgen::{JsCast, closure::Closure};
 
@@ -462,21 +462,22 @@ fn App() -> Element {
     let on_flash = EventHandler::new(move |f: Flash| {
         let id = toast_seq() + 1;
         toast_seq.set(id);
-        let auto_dismiss = matches!(f.kind, FlashKind::Info | FlashKind::Success);
+        let toast = ToastItem { id, flash: f };
+        let timeout = toast.timeout_ms();
         {
             let mut list = toasts.write();
-            list.push(ToastItem { id, flash: f });
+            list.push(toast);
             while list.len() > 4 {
                 list.remove(0);
             }
         }
-        if auto_dismiss && let Some(win) = web_sys::window() {
+        if let (Some(ms), Some(win)) = (timeout, web_sys::window()) {
             let cb = Closure::once_into_js(move || {
                 toasts.write().retain(|t| t.id != id);
             });
             let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
                 cb.as_ref().unchecked_ref(),
-                4500,
+                ms,
             );
         }
     });

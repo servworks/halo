@@ -104,6 +104,28 @@ fn formatters_and_validators_enforce_all_invariants() {
 }
 
 #[test]
+fn palette_highlights_preserve_case_unicode_and_fuzzy_runs() {
+    use halo_core::palette::match_parts;
+
+    assert_eq!(
+        match_parts("İnfo / 構築", "INFO 構", false),
+        [("İnfo / ", false), ("構", true), ("築", false)]
+    );
+    assert_eq!(
+        match_parts("İnfo", "i fo", false),
+        [("İ", true), ("n", false), ("fo", true)]
+    );
+    assert_eq!(
+        match_parts("Cast", "csT", true),
+        [("C", true), ("a", false), ("st", true)]
+    );
+    assert_eq!(match_parts("Cast", "cst", false), [("Cast", false)]);
+    assert_eq!(match_parts("Cast", "csz", true), [("Cast", false)]);
+    assert_eq!(match_parts("Gate", "   ", true), [("Gate", false)]);
+    assert_eq!(match_parts("veco", "vec eco", true), [("veco", true)]);
+}
+
+#[test]
 fn palette_groups_mixed_entries_and_ranks_multiword_queries() {
     let mut palette = PaletteState::for_plugins("veco", &[], vec![]);
     let entry = |label: &str, kind| PaletteItem {
