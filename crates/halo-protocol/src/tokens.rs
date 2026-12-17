@@ -695,6 +695,10 @@ pub fn generate_css_for_app(app_id: &str) -> String {
     css.push('\n');
     css.push_str(PALETTE_CSS);
     css.push('\n');
+    if matches!(app_id, "bank" | "cast") {
+        css.push_str(include_str!("../styles/operations.css"));
+        css.push('\n');
+    }
     match app_id {
         "info" => css.push_str(INFO_CSS),
         "silo" => css.push_str(SILO_CSS),

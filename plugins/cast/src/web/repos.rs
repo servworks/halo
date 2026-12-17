@@ -169,7 +169,6 @@ pub fn ReposRouter(
             match tab {
                 RepoTab::Builds => rsx! {
                     RepoDetailView {
-                        key: "{full_name}",
                         store,
                         repo,
                         all_runs: ov.runs,
@@ -200,7 +199,6 @@ pub fn ReposRouter(
             run_id,
         } => rsx! {
             build::BuildDetailView {
-                key: "{run_id}",
                 store,
                 forge,
                 owner,
@@ -210,7 +208,6 @@ pub fn ReposRouter(
                 is_admin,
                 route,
                 live_enabled,
-                log_stream,
                 on_flash,
             }
         },
@@ -339,7 +336,7 @@ fn folder_rows(
                     a {
                         class: if active { "cast-folder on" } else { "cast-folder" },
                         aria_current: if active { "page" } else { "false" },
-                        href: "#",
+                        href: "#tab={target.section()}",
                         title: "{path}",
                         onclick: move |e| {
                             e.prevent_default();
@@ -473,7 +470,7 @@ fn RepoBrowser(
                 h3 { "Folders" }
                 a {
                     class: if path.is_empty() { "cast-folder on" } else { "cast-folder" },
-                    href: "#",
+                    href: "/",
                     onclick: move |e| {
                         e.prevent_default();
                         expanded.set(false);
@@ -548,7 +545,7 @@ fn RepoBrowser(
                                 div { class: "cast-row open-row",
                                     div { class: "cast-project",
                                         Icon { name: "repo".to_owned(), size: 17 }
-                                        a { class: "row-target", href: "#", title: "{repo.full_name}", onclick: move |e| {
+                                        a { class: "row-target", href: "#tab=repo:{repo.full_name}", title: "{repo.full_name}", onclick: move |e| {
                                                 e.prevent_default();
                                                 route.set(repo_target.clone());
                                             },
@@ -566,7 +563,7 @@ fn RepoBrowser(
                                             let build_target = RepoRoute::Build { forge: repo.forge.clone(), owner: repo.owner.clone(), name: repo.name.clone(), run_id: b.id.clone() };
                                             let took = fmt_took(b.started_at.as_deref(), b.finished_at.as_deref(), is_active_status(&b.status));
                                             rsx! {
-                                                a { class: "cast-result", href: "#", onclick: move |e| {
+                                                a { class: "cast-result", href: "#tab=build:{b.id}:{repo.full_name}", onclick: move |e| {
                                                         e.prevent_default();
                                                         route.set(build_target.clone());
                                                     },
@@ -574,7 +571,7 @@ fn RepoBrowser(
                                                     Badge { label: b.status.clone(), tone: status_tone(&b.status) }
                                                 }
                                                 span { class: "cast-duration", "{took}" }
-                                                time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(&b.created_at)}" }
+                                                time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(b.started_at.as_deref().unwrap_or(&b.created_at))}" }
                                             }
                                         }
                                     } else {
@@ -721,7 +718,11 @@ fn RepoDetailView(
                 "succeeded" => status_tone(&b.status) == StatusTone::Ok,
                 _ => true,
             };
-            let branch_ok = bf.is_empty() || b.branch.to_ascii_lowercase().contains(&bf);
+            let branch_ok = bf.is_empty()
+                || run_target(b).to_ascii_lowercase().contains(&bf)
+                || b.commit.to_ascii_lowercase().contains(&bf)
+                || b.id.contains(&bf)
+                || run_label(b.number, &b.id).contains(&bf);
             status_ok && branch_ok
         })
         .collect();
@@ -758,8 +759,6 @@ fn RepoDetailView(
     let f_tab = forge.clone();
     let o_tab = repo.owner.clone();
     let n_tab = repo.name.clone();
-    let full_tab = repo.full_name.clone();
-    let c_tab = transport.clone();
 
     let full_trig = repo.full_name.clone();
     let f_trig = forge.clone();
@@ -779,9 +778,6 @@ fn RepoDetailView(
     let full_live = repo.full_name.clone();
     let c_live = transport.clone();
 
-    let full_bquery = repo.full_name.clone();
-    let c_bquery = transport.clone();
-
     let full_ref_trig = repo.full_name.clone();
     let f_ref_trig = forge.clone();
     let o_ref_trig = repo.owner.clone();
@@ -795,7 +791,9 @@ fn RepoDetailView(
     let c_disp = transport.clone();
     let wf_inputs_for_submit = workflow_inputs.clone();
 
-    let section_note = if failed_total > 0 {
+    let section_note = if filtered_runs.len() != total_all {
+        format!("{} of {total_all} shown", filtered_runs.len())
+    } else if failed_total > 0 {
         format!(
             "{} · {failed_total} failed",
             plural(total_all, "build", "builds")
@@ -822,18 +820,11 @@ fn RepoDetailView(
             },
             on_tab: move |tid: String| {
                 if tid == "rules" && is_admin {
-                    let client = c_tab.clone();
-                    let full = full_tab.clone();
                     route.set(RepoRoute::Repo {
                         forge: f_tab.clone(),
                         owner: o_tab.clone(),
                         name: n_tab.clone(),
                         tab: RepoTab::Rules,
-                    });
-                    spawn(async move {
-                        let mut st = store.read().clone();
-                        st.load_repo_rules(&client, &full).await;
-                        store.set(st);
                     });
                 }
             },
@@ -846,13 +837,13 @@ fn RepoDetailView(
                     on_refresh: move |_| {
                         let client = c_live.clone();
                         let full = full_live.clone();
-                        let br = branch_filter().trim().to_owned();
                         spawn(async move {
                             let mut st = store.read().clone();
                             st.refresh(&client).await;
-                            let br_opt = (!br.is_empty()).then_some(br.as_str());
-                            st.load_repo_runs(&client, &full, br_opt).await;
-                            store.set(st);
+                            st.load_repo_runs(&client,&full,None).await;
+                            let mut live=store.write();
+                            live.overview=st.overview;
+                            if let Some(runs)=st.repo_runs.remove(&full){live.repo_runs.insert(full,runs);}
                         });
                     },
                 }
@@ -1169,7 +1160,7 @@ fn RepoDetailView(
                                 dt { "build" }
                                 dd {
                                     a {
-                                        href: "#",
+                                        href: "#tab=build:{l.id}:{repo.full_name}",
                                         onclick: move |e| {
                                             e.prevent_default();
                                             let id = lid.clone();
@@ -1229,7 +1220,7 @@ fn RepoDetailView(
                 }
             }
         }
-        section { class: "set",
+        section { class: "set cast-history",
             h3 {
                 "Builds"
                 span { class: "note", "{section_note}" }
@@ -1258,26 +1249,8 @@ fn RepoDetailView(
                         }
                     }
                     span { class: "spacer" }
-                    form {
-                        class: "row inline",
-                        onsubmit: move |e: Event<FormData>| {
-                            e.prevent_default();
-                            let client = c_bquery.clone();
-                            let full = full_bquery.clone();
-                            let br = branch_filter().trim().to_owned();
-                            spawn(async move {
-                                let mut st = store.read().clone();
-                                let br_opt = (!br.is_empty()).then_some(br.as_str());
-                                st.load_repo_runs(&client, &full, br_opt).await;
-                                store.set(st);
-                            });
-                        },
-                        input {
-                            placeholder: "Filter branch…",
-                            value: "{branch_filter}",
-                            oninput: move |e| branch_filter.set(e.value()),
-                        }
-                        button { r#type: "submit", class: "ghost", "Fetch" }
+                    halo_plugin::kit::FilterField{
+                        placeholder:"Branch, tag, build or commit…",value:branch_filter(),on_filter:move |q|branch_filter.set(q)
                     }
                 }
                 if filtered_runs.is_empty() {
@@ -1294,10 +1267,10 @@ fn RepoDetailView(
                             tr {
                                 th { "build" }
                                 th { "status" }
-                                th { "for" }
+                                th { "Target" }
                                 th { "commit" }
                                 th { "started" }
-                                th { class: "num", "took" }
+                                th { class: "num", "Duration" }
                             }
                         }
                         tbody {
@@ -1319,7 +1292,7 @@ fn RepoDetailView(
                                             td { "data-label": "Build",
                                                 a {
                                                     class: "row-target",
-                                                    href: "#",
+                                                    href: "#tab=build:{b.id}:{repo.full_name}",
                                                     onclick: move |e| {
                                                         e.prevent_default();
                                                         let id = bid.clone();
@@ -1339,7 +1312,7 @@ fn RepoDetailView(
                                                 if short_sha.is_empty() { "—" } else { code { "{short_sha}" } }
                                             }
                                             td { "data-label": "Started", span { class: "mute", "{fmt_when(&b.created_at)}" } }
-                                            td { "data-label": "Took", class: "num", "{took}" }
+                                            td { "data-label": "Duration", class: "num", "{took}" }
                                         }
                                     }
                                 }

@@ -69,9 +69,16 @@ fn scroll_to_log_line(line_no: usize) {
     }
 }
 
+fn timeline_bar(offset: i64, duration: i64, span: f64) -> (f64, f64) {
+    let left = (offset as f64 / span * 100.0).min(98.8);
+    let width = (duration.max(1) as f64 / span * 100.0)
+        .max(1.2)
+        .min(100.0 - left);
+    (left, width)
+}
+
 #[component]
 fn BuildWaterfall(jobs: Vec<JobDetail>, on_select_job: EventHandler<JobDetail>) -> Element {
-    let mut hovered_info = use_signal(|| Option::<String>::None);
     let now = now_secs();
 
     struct WfItem {
@@ -119,16 +126,13 @@ fn BuildWaterfall(jobs: Vec<JobDetail>, on_select_job: EventHandler<JobDetail>) 
             h3 {
                 "Timeline"
                 span { class: "note", "{items.len()} jobs · span {total_disp}" }
-                if let Some(info) = hovered_info() {
-                    span { class: "note wf-hover-info", "{info}" }
-                }
+
             }
             div { class: "wf-list",
                 for item in items {
                     {
-                        let left_pct = ((item.start - min_start) as f64 / total_span) * 100.0;
                         let dur = (item.end - item.start).max(0);
-                        let width_pct = (((dur.max(1) as f64) / total_span) * 100.0).clamp(1.2, 100.0 - left_pct);
+                        let (left_pct,width_pct)=timeline_bar(item.start-min_start,dur,total_span);
                         let tone = status_tone(&item.job.status);
                         let bar_cls = format!("wf-bar {}", tone.css_class());
                         let dur_disp = fmt_secs_compact(dur);
@@ -137,18 +141,21 @@ fn BuildWaterfall(jobs: Vec<JobDetail>, on_select_job: EventHandler<JobDetail>) 
                             "{} ({}) · {} · builder: {} · {}",
                             item.job.attr, item.job.system, item.job.status, bname, dur_disp
                         );
-                        let tip_hover = tip.clone();
+                        let platform=format!("{}.",item.job.system);
+                        let attr=item.job.attr.replacen(&platform,"",1);
                         let j_click = item.job.clone();
                         rsx! {
                             div {
                                 class: "wf-row",
                                 title: "{tip}",
-                                onmouseenter: move |_| hovered_info.set(Some(tip_hover.clone())),
-                                onmouseleave: move |_| hovered_info.set(None),
+                                role:"button",tabindex:0,aria_label:"Open log for {tip}",
+                                onkeydown:{let job=j_click.clone();move|e:KeyboardEvent|{
+                                    if e.key()==Key::Enter || e.key()==Key::Character(" ".into()){e.prevent_default();on_select_job.call(job.clone());}
+                                }},
                                 onclick: move |_| on_select_job.call(j_click.clone()),
                                 div { class: "wf-label",
                                     span { class: "chip", "{item.job.system}" }
-                                    code { "{item.job.attr}" }
+                                    code { "{attr}" }
                                 }
                                 div { class: "wf-track",
                                     div {
@@ -179,11 +186,12 @@ pub fn BuildDetailView(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     mut live_enabled: Signal<bool>,
-    log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut selected_attempts_job = use_signal(|| Option::<(String, String)>::None);
+    let mut attempts = use_signal(|| LoadState::Idle);
     let mut manifest_opened = use_signal(|| false);
+    let mut job_filter = use_signal(String::new);
     let load_id = run_id.clone();
     let load_client = transport.clone();
     use_future(move || {
@@ -199,7 +207,6 @@ pub fn BuildDetailView(
     });
 
     let current = store.read().clone();
-    let full_name = format!("{owner}/{name}");
     let tabs = repo_band_tabs(is_admin, RepoTab::Builds, None, false);
 
     let f_c = forge.clone();
@@ -208,8 +215,6 @@ pub fn BuildDetailView(
     let f_t = forge.clone();
     let o_t = owner.clone();
     let n_t = name.clone();
-    let full_t = full_name.clone();
-    let c_t = transport.clone();
 
     let Some(detail) = current.active_run.data().filter(|d| d.run.id == run_id) else {
         return rsx! {
@@ -296,7 +301,23 @@ pub fn BuildDetailView(
     if none_n > 0 {
         note_parts.push(format!("{none_n} other"));
     }
-    let attr_note = note_parts.join(" · ");
+    let mut attr_note = note_parts.join(" · ");
+    let query = job_filter().trim().to_lowercase();
+    let job_count = sorted_jobs.len();
+    if !query.is_empty() {
+        sorted_jobs.retain(|job| {
+            [
+                job.attr.as_str(),
+                job.system.as_str(),
+                job.status.as_str(),
+                job.builder.as_deref().unwrap_or_default(),
+                job.pin.as_deref().unwrap_or_default(),
+            ]
+            .iter()
+            .any(|text| text.to_lowercase().contains(&query))
+        });
+        attr_note = format!("{} of {job_count} shown", sorted_jobs.len());
+    }
 
     let rid_restart = detail.run.id.clone();
     let rid_cancel = detail.run.id.clone();
@@ -308,20 +329,15 @@ pub fn BuildDetailView(
     let n_eval = name.clone();
     let c_restart = transport.clone();
     let c_cancel = transport.clone();
-    let c_eval = transport.clone();
     let c_live = transport.clone();
     let c_manifest = transport.clone();
-    let eval_slot = log_stream.clone();
 
     let f_wf = forge.clone();
     let o_wf = owner.clone();
     let n_wf = name.clone();
     let r_wf = run_id.clone();
-    let c_wf = transport.clone();
-    let slot_wf = log_stream.clone();
 
     let open_job_log = move |job: JobDetail| {
-        let jactive = is_active_status(&job.status);
         let id = job.id.clone();
         route.set(RepoRoute::Log {
             forge: f_wf.clone(),
@@ -332,24 +348,6 @@ pub fn BuildDetailView(
             job_id: Some(id.clone()),
             is_eval: false,
         });
-        if jactive {
-            open_log_stream(store, &slot_wf, "job", id);
-        } else {
-            close_log_stream(store, &slot_wf);
-            let client = c_wf.clone();
-            spawn(async move {
-                let st = store.read().clone();
-                let text = st
-                    .job_log(&client, &id)
-                    .await
-                    .unwrap_or_else(|_| "no log for this attribute (yet)".to_owned());
-                let mut w = store.write();
-                w.active_log_job = Some(id);
-                w.active_log_kind = Some("job".to_owned());
-                w.log_buffer = text;
-                w.log_streaming = false;
-            });
-        }
     };
 
     rsx! {
@@ -382,18 +380,11 @@ pub fn BuildDetailView(
             },
             on_tab: move |tid: String| {
                 if tid == "rules" && is_admin {
-                    let client = c_t.clone();
-                    let full = full_t.clone();
                     route.set(RepoRoute::Repo {
                         forge: f_t.clone(),
                         owner: o_t.clone(),
                         name: n_t.clone(),
                         tab: RepoTab::Rules,
-                    });
-                    spawn(async move {
-                        let mut st = store.read().clone();
-                        st.load_repo_rules(&client, &full).await;
-                        store.set(st);
                     });
                 } else if tid == "builds" {
                     route.set(RepoRoute::Repo {
@@ -416,98 +407,85 @@ pub fn BuildDetailView(
                         spawn(async move {
                             let mut st = store.read().clone();
                             st.load_run(&client, id).await;
-                            store.set(st);
+                            store.write().active_run = st.active_run;
                         });
                     },
                 }
                 Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) }
                 span { "{target}" }
                 if !detail.run.commit.is_empty() {
-                    code { "{detail.run.commit}" }
+                    code { title:"{detail.run.commit}", "{detail.run.commit.chars().take(10).collect::<String>()}" }
                 }
-                span { "started {fmt_when(started_stamp)}" }
-                span { "took {run_took_disp}" }
-                if detail.run.eval_log_id.is_some() {
-                    button {
-                        r#type: "button", class: "ghost small",
-                        onclick: move |_| {
-                            let id = rid_eval.clone();
-                            route.set(RepoRoute::Log {
-                                forge: f_eval.clone(),
-                                owner: o_eval.clone(),
-                                name: n_eval.clone(),
-                                run_id: id.clone(),
-                                attr: "eval".to_owned(),
-                                job_id: None,
-                                is_eval: true,
-                            });
-                            if run_active {
-                                open_log_stream(store, &eval_slot, "eval", id);
-                            } else {
-                                close_log_stream(store, &eval_slot);
-                                let client = c_eval.clone();
-                                spawn(async move {
-                                    let st = store.read().clone();
-                                    let text = st
-                                        .run_log(&client, &id)
-                                        .await
-                                        .unwrap_or_else(|_| "no eval log (yet)".to_owned());
-                                    let mut w = store.write();
-                                    w.active_log_job = Some(id);
-                                    w.active_log_kind = Some("eval".to_owned());
-                                    w.log_buffer = text;
-                                    w.log_streaming = false;
-                                });
+                span { title:"{started_stamp}","Started {fmt_when(started_stamp)} · {run_took_disp}" }
+                if is_admin || detail.run.eval_log_id.is_some() {
+                    div { class: "actions build-controls",
+                        if detail.run.eval_log_id.is_some() {
+                            button {
+                                r#type: "button", class: "ghost small",
+                                onclick: move |_| {
+                                    let id = rid_eval.clone();
+                                    route.set(RepoRoute::Log {
+                                        forge: f_eval.clone(),
+                                        owner: o_eval.clone(),
+                                        name: n_eval.clone(),
+                                        run_id: id.clone(),
+                                        attr: "eval".to_owned(),
+                                        job_id: None,
+                                        is_eval: true,
+                                    });
+                                },
+                                "Eval log"
                             }
-                        },
-                        "Eval log"
+                        }
+                        if is_admin {
+                            button {
+                                r#type: "button",
+                                class: "primary small",
+                                onclick: move |_| {
+                                    let client = c_restart.clone();
+                                    let id = rid_restart.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.restart_run(&client, &id).await {
+                                            Ok(res) => {
+                                                let next_id = res.redirect.filter(|value| !value.is_empty()).unwrap_or(id);
+                                                if let RepoRoute::Build{forge,owner,name,run_id}=route(){
+                                                    if run_id!=next_id{route.set(RepoRoute::Build{forge,owner,name,run_id:next_id});}
+                                                    else{st.load_run(&client,next_id).await;store.write().active_run = st.active_run;}
+                                                }
+                                                on_flash.call(Flash::success(res.message));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                    });
+                                },
+                                "Restart build"
+                            }
+                            if run_active {
+                                ConfirmButton {
+                                    label: "Cancel build".to_owned(),
+                                    class: "danger small".to_owned(),
+                                    on_confirm: move |_| {
+                                        let client = c_cancel.clone();
+                                        let id = rid_cancel.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.cancel_run(&client, &id).await {
+                                                Ok(res) => {
+                                                    st.load_run(&client, id).await;
+                                                    store.write().active_run = st.active_run;
+                                                    on_flash.call(Flash::success(res.message));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             },
-        }
-        if is_admin {
-            div { class: "actions",
-                button {
-                    r#type: "button",
-                    class: "primary",
-                    onclick: move |_| {
-                        let client = c_restart.clone();
-                        let id = rid_restart.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            match st.restart_run(&client, &id).await {
-                                Ok(res) => {
-                                    let next_id = res.redirect.clone().unwrap_or(id);
-                                    st.load_run(&client, next_id).await;
-                                    store.set(st);
-                                    on_flash.call(Flash::success(res.message));
-                                }
-                                Err(e) => on_flash.call(Flash::error(e.message)),
-                            }
-                        });
-                    },
-                    "Restart"
-                }
-                ConfirmButton {
-                    label: "Cancel".to_owned(),
-                    class: "danger small".to_owned(),
-                    on_confirm: move |_| {
-                        let client = c_cancel.clone();
-                        let id = rid_cancel.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            match st.cancel_run(&client, &id).await {
-                                Ok(res) => {
-                                    st.load_run(&client, id).await;
-                                    store.set(st);
-                                    on_flash.call(Flash::success(res.message));
-                                }
-                                Err(e) => on_flash.call(Flash::error(e.message)),
-                            }
-                        });
-                    }
-                }
-            }
         }
         if let Some(err) = &detail.run.error {
             section { class: "set danger",
@@ -520,11 +498,16 @@ pub fn BuildDetailView(
                 span { "{w.level}: {w.message} ×{w.count}" }
             }
         }
+        if job_count > 6 || !query.is_empty() {
+            div{class:"toolbar",halo_plugin::kit::FilterField{
+                placeholder:"Filter jobs by attribute, platform, builder or status…",value:job_filter(),on_filter:move|q|job_filter.set(q)
+            }}
+        }
         BuildWaterfall {
             jobs: sorted_jobs.clone(),
             on_select_job: open_job_log,
         }
-        section { class: "set",
+        section { class: "set cast-jobs",
             h3 {
                 "Attributes"
                 if !attr_note.is_empty() {
@@ -533,7 +516,7 @@ pub fn BuildDetailView(
             }
             div {
                 if sorted_jobs.is_empty() {
-                    div { class: "empty", "nothing evaluated yet" }
+                    div { class: "empty", if job_count==0{"No jobs evaluated yet."}else{"No matching jobs."} }
                 } else {
                     table { class: "record-table",
                         thead {
@@ -541,7 +524,7 @@ pub fn BuildDetailView(
                                 th { "attribute" }
                                 th { "system" }
                                 th { "status" }
-                                th { class: "num", "took" }
+                                th { class: "num", "Duration" }
                                 th { class: "num", "" }
                             }
                         }
@@ -587,8 +570,6 @@ pub fn BuildDetailView(
                                     let n_l = name.clone();
                                     let r_l = run_id.clone();
                                     let r_redo = run_id.clone();
-                                    let slot_l = log_stream.clone();
-                                    let c_l = transport.clone();
                                     let c_redo = transport.clone();
                                     let c_att = transport.clone();
                                     let err_short = job.error.as_deref().map(|e| short_error(e, 240));
@@ -602,8 +583,6 @@ pub fn BuildDetailView(
                                     let n_re = name.clone();
                                     let r_re = run_id.clone();
                                     let attr_re = job.attr.clone();
-                                    let c_re = transport.clone();
-                                    let slot_re = log_stream.clone();
                                     rsx! {
                                         tr {
                                             td { "data-label": "Attribute",
@@ -693,7 +672,6 @@ pub fn BuildDetailView(
                                                                 title: "Open reused prior build/log",
                                                                 onclick: move |e| {
                                                                     e.prevent_default();
-                                                                    let client = c_re.clone();
                                                                     if let Some(prior_run) = rf_run.clone() {
                                                                         route.set(RepoRoute::Build {
                                                                             forge: f_re.clone(),
@@ -701,13 +679,7 @@ pub fn BuildDetailView(
                                                                             name: n_re.clone(),
                                                                             run_id: prior_run.clone(),
                                                                         });
-                                                                        spawn(async move {
-                                                                            let mut st = store.read().clone();
-                                                                            st.load_run(&client, prior_run).await;
-                                                                            store.set(st);
-                                                                        });
                                                                     } else if let Some(prior_job) = rf_job.clone() {
-                                                                        close_log_stream(store, &slot_re);
                                                                         route.set(RepoRoute::Log {
                                                                             forge: f_re.clone(),
                                                                             owner: o_re.clone(),
@@ -716,18 +688,6 @@ pub fn BuildDetailView(
                                                                             attr: attr_re.clone(),
                                                                             job_id: Some(prior_job.clone()),
                                                                             is_eval: false,
-                                                                        });
-                                                                        spawn(async move {
-                                                                            let st = store.read().clone();
-                                                                            let text = st
-                                                                                .job_log(&client, &prior_job)
-                                                                                .await
-                                                                                .unwrap_or_else(|_| "no log for reused job".to_owned());
-                                                                            let mut w = store.write();
-                                                                            w.active_log_job = Some(prior_job);
-                                                                            w.active_log_kind = Some("job".to_owned());
-                                                                            w.log_buffer = text;
-                                                                            w.log_streaming = false;
                                                                         });
                                                                     }
                                                                 },
@@ -767,7 +727,7 @@ pub fn BuildDetailView(
                                                                             match st.retry_publication(&client, &id).await {
                                                                                 Ok(res) => {
                                                                                     st.load_run(&client, run_ref).await;
-                                                                                    store.set(st);
+                                                                                    store.write().active_run = st.active_run;
                                                                                     on_flash.call(Flash::success(res.message));
                                                                                 }
                                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
@@ -781,7 +741,7 @@ pub fn BuildDetailView(
                                                     }
                                                 }
                                             }
-                                            td { "data-label": "Took", class: "num", "{took}" }
+                                            td { "data-label": "Duration", class: "num", "{took}" }
                                             td { "data-label": "", class: "num",
                                                 span { class: "actions",
                                                     button {
@@ -797,24 +757,6 @@ pub fn BuildDetailView(
                                                                 job_id: Some(id.clone()),
                                                                 is_eval: false,
                                                             });
-                                                            if jactive {
-                                                                open_log_stream(store, &slot_l, "job", id);
-                                                            } else {
-                                                                close_log_stream(store, &slot_l);
-                                                                let client = c_l.clone();
-                                                                spawn(async move {
-                                                                    let st = store.read().clone();
-                                                                    let text = st
-                                                                        .job_log(&client, &id)
-                                                                        .await
-                                                                        .unwrap_or_else(|_| "no log for this attribute (yet)".to_owned());
-                                                                    let mut w = store.write();
-                                                                    w.active_log_job = Some(id);
-                                                                    w.active_log_kind = Some("job".to_owned());
-                                                                    w.log_buffer = text;
-                                                                    w.log_streaming = false;
-                                                                });
-                                                            }
                                                         },
                                                         "Log"
                                                     }
@@ -825,16 +767,19 @@ pub fn BuildDetailView(
                                                             let id = jid_att.clone();
                                                             let attr = jattr_att.clone();
                                                             let client = c_att.clone();
+                                                            attempts.set(LoadState::Loading);
                                                             selected_attempts_job.set(Some((id.clone(), attr)));
                                                             spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                let _ = st.load_job_attempts(&client, &id).await;
-                                                                store.set(st);
+                                                                let mut st=CastStore::default();
+                                                                let result=st.load_job_attempts(&client,&id).await;
+                                                                if selected_attempts_job.peek().as_ref().is_some_and(|(active,_)|active==&id){
+                                                                    attempts.set(match result{Ok(items)=>LoadState::Ready(items),Err(e)=>LoadState::Error(e)});
+                                                                }
                                                             });
                                                         },
                                                         "Attempts ({job.attempts})"
                                                     }
-                                                    if is_admin {
+                                                    if is_admin && !jactive {
                                                         button {
                                                             r#type: "button",
                                                             class: if job.status == "interrupted" || job.status == "failed" {
@@ -852,7 +797,7 @@ pub fn BuildDetailView(
                                                                     match st.restart_job(&client, &id).await {
                                                                         Ok(_) => {
                                                                             st.load_run(&client, run_ref).await;
-                                                                            store.set(st);
+                                                                            store.write().active_run = st.active_run;
                                                                             on_flash.call(Flash::success(format!("{attr}: restart sent")));
                                                                         }
                                                                         Err(e) => on_flash.call(Flash::error(e.message)),
@@ -873,24 +818,19 @@ pub fn BuildDetailView(
                 }
             }
         }
-        if let Some((att_job_id, att_job_attr)) = selected_attempts_job() {
-            {
-                let attempts_list = current.job_attempts.get(&att_job_id).cloned().unwrap_or_default();
-                rsx! {
-                    section { class: "set",
-                        h3 {
-                            "Attempts & Security Observations"
-                            span { class: "note", "{att_job_attr}" }
-                            button {
-                                r#type: "button",
-                                class: "ghost small",
-                                style: "float: right;",
-                                onclick: move |_| selected_attempts_job.set(None),
-                                "Close"
-                            }
-                        }
-                        div {
-                            if attempts_list.is_empty() {
+        if let Some((_, att_job_attr)) = selected_attempts_job() {
+            halo_plugin::kit::ModalLayer {
+                label:"Job attempts",on_close:move |_|selected_attempts_job.set(None),
+                div { class:"modal-card modal-wide cast-attempts",onclick:move|e|e.stop_propagation(),
+                    div {class:"toolbar",
+                        strong {"Attempts & observations"}
+                        span{class:"spacer"}
+                        button{r#type:"button",class:"ghost small",onclick:move |_|selected_attempts_job.set(None),"Close"}
+                    }
+                    code{"{att_job_attr}"}
+                    if let LoadState::Error(e)=attempts(){div{class:"flash fail","{e.message}"}}
+                    else if let LoadState::Ready(attempts_list)=attempts(){
+                        if attempts_list.is_empty() {
                                 div { class: "empty", "no attempt records found for this job" }
                             } else {
                                 table { class: "record-table obs-table",
@@ -973,9 +913,10 @@ pub fn BuildDetailView(
                                                                         let client = c_obs.clone();
                                                                         let id = aid_load.clone();
                                                                         spawn(async move {
-                                                                            let mut st = store.read().clone();
-                                                                            let _ = st.load_attempt_observations(&client, &id).await;
-                                                                            store.set(st);
+                                                                            match CastStore::default().load_attempt_observations(&client,&id).await{
+                                                                                Ok(obs)=>{store.write().attempt_observations.insert(id,obs);}
+                                                                                Err(e)=>on_flash.call(Flash::error(e.message)),
+                                                                            }
                                                                         });
                                                                     },
                                                                     "Load observations"
@@ -989,8 +930,7 @@ pub fn BuildDetailView(
                                     }
                                 }
                             }
-                        }
-                    }
+                        }else{div{class:"mute",role:"status","Loading attempts…"}}
                 }
             }
         }
@@ -999,12 +939,13 @@ pub fn BuildDetailView(
             ontoggle: move |_| {
                 if !manifest_opened() {
                     manifest_opened.set(true);
+                    store.write().active_manifests=LoadState::Loading;
                     let client = c_manifest.clone();
                     let id = rid_manifest.clone();
                     spawn(async move {
                         let mut st = store.read().clone();
                         st.load_run_manifests(&client, &id).await;
-                        store.set(st);
+                        store.write().active_manifests=st.active_manifests;
                     });
                 }
             },
@@ -1123,7 +1064,7 @@ fn LogLineRow(line: LogLine, is_match: bool, is_active_match: bool) -> Element {
 
 #[component]
 pub fn LogView(
-    store: Signal<CastStore>,
+    mut store: Signal<CastStore>,
     forge: String,
     owner: String,
     name: String,
@@ -1142,6 +1083,54 @@ pub fn LogView(
     let mut word_wrap = use_signal(|| true);
     let mut active_match_idx = use_signal(|| 0usize);
     let mut active_error_idx = use_signal(|| 0usize);
+    let load_client = transport.clone();
+    let load_run = run_id.clone();
+    let load_job = job_id.clone();
+    let slot = log_stream.clone();
+    let cleanup = slot.clone();
+    let mut pending = use_signal(|| true);
+    use_drop(move || cleanup.close());
+    use_future(move || {
+        let client = load_client.clone();
+        let run = load_run.clone();
+        let job = load_job.clone();
+        let slot = slot.clone();
+        async move {
+            close_log_stream(store, &slot);
+            let mut state = store.peek().clone();
+            if state.active_run.data().is_none_or(|d| d.run.id != run) {
+                state.load_run(&client, run.clone()).await;
+                store.write().active_run = state.active_run.clone();
+            }
+            let active = state
+                .active_run
+                .data()
+                .is_some_and(|d| match job.as_deref() {
+                    Some(id) => d
+                        .jobs
+                        .iter()
+                        .any(|j| j.id == id && is_active_status(&j.status)),
+                    None => is_active_status(&d.run.status),
+                });
+            let id = job.unwrap_or(run);
+            let kind = if is_eval { "eval" } else { "job" };
+            if active {
+                open_log_stream(store, &slot, kind, id);
+            } else {
+                let result = if is_eval {
+                    state.run_log(&client, &id).await
+                } else {
+                    state.job_log(&client, &id).await
+                };
+                let mut live = store.write();
+                live.active_log_job = Some(id);
+                live.active_log_kind = Some(kind.to_owned());
+                live.log_buffer =
+                    result.unwrap_or_else(|e| format!("Could not load log: {}", e.message));
+            }
+            pending.set(false);
+        }
+    });
 
     let current = store.read().clone();
     let run_num = current
@@ -1151,10 +1140,11 @@ pub fn LogView(
         .and_then(|d| d.run.number);
     let label = run_label(run_num, &run_id);
     let tabs = repo_band_tabs(is_admin, RepoTab::Builds, None, false);
-    let full_name = format!("{owner}/{name}");
 
     let streaming = current.log_streaming;
-    let raw_text = if current.log_buffer.is_empty() && !streaming {
+    let raw_text = if pending() {
+        "Loading log…".to_owned()
+    } else if current.log_buffer.is_empty() && !streaming {
         "no log for this attribute (yet)".to_owned()
     } else {
         current.log_buffer.clone()
@@ -1222,11 +1212,11 @@ pub fn LogView(
     let f_t = forge.clone();
     let o_t = owner.clone();
     let n_t = name.clone();
-    let full_t = full_name.clone();
-    let c_t = transport.clone();
     let slot_t = log_stream.clone();
 
-    let stream_target = if is_eval {
+    let stream_target = if pending() {
+        None
+    } else if is_eval {
         Some(run_id.clone())
     } else {
         job_id.clone()
@@ -1286,18 +1276,11 @@ pub fn LogView(
             on_tab: move |tid: String| {
                 close_log_stream(store, &slot_t);
                 if tid == "rules" && is_admin {
-                    let client = c_t.clone();
-                    let full = full_t.clone();
                     route.set(RepoRoute::Repo {
                         forge: f_t.clone(),
                         owner: o_t.clone(),
                         name: n_t.clone(),
                         tab: RepoTab::Rules,
-                    });
-                    spawn(async move {
-                        let mut st = store.read().clone();
-                        st.load_repo_rules(&client, &full).await;
-                        store.set(st);
                     });
                 } else if tid == "builds" {
                     route.set(RepoRoute::Repo {
@@ -1486,6 +1469,17 @@ pub fn LogView(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_jobs_fit_at_the_end_of_a_timeline() {
+        for (start, duration) in [(0, 1000), (0, 0), (500, 100), (999, 1), (1000, 0)] {
+            let (left, width) = super::timeline_bar(start, duration, 1000.0);
+            assert!(width > 0.0 && left + width <= 100.0);
         }
     }
 }

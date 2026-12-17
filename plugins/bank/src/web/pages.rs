@@ -35,11 +35,14 @@ pub(crate) fn GlobalPinsPage(
     is_admin: bool,
     #[props(default = false)] open_create: bool,
     on_open_cache_pins: EventHandler<String>,
+    on_open_path: EventHandler<(String, String)>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut cache_filter = use_signal(String::new);
     let mut source_filter = use_signal(String::new);
-    let mut pin_cache = use_signal(|| "packages".to_owned());
+    let mut query = use_signal(String::new);
+    let search = query().trim().to_lowercase();
+    let mut pin_cache = use_signal(String::new);
     let mut pin_name = use_signal(String::new);
     let mut pin_path = use_signal(String::new);
     let mut selected_pins = use_signal(BTreeSet::<String>::new);
@@ -69,14 +72,15 @@ pub(crate) fn GlobalPinsPage(
                         p.source.as_str()
                     };
                     let matches_src = sf.is_empty() || src == sf;
-                    matches_cache && matches_src
+                    matches_cache && matches_src && super::matches_pin(p, &search)
                 })
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
 
-    let sel_set = selected_pins();
+    let mut sel_set = selected_pins();
+    sel_set.retain(|name| filtered_pins.iter().any(|p| &p.name == name));
     let visible_names: Vec<String> = filtered_pins.iter().map(|p| p.name.clone()).collect();
     let all_selected =
         !visible_names.is_empty() && visible_names.iter().all(|n| sel_set.contains(n));
@@ -95,7 +99,7 @@ pub(crate) fn GlobalPinsPage(
                 button {
                     r#type: "button",
                     class: if cf.is_empty() { "fpill on" } else { "fpill" },
-                    onclick: move |_| cache_filter.set(String::new()),
+                    onclick: move |_| {selected_pins.write().clear();cache_filter.set(String::new())},
                     "All caches"
                 }
                 for cname in &cache_names {
@@ -106,7 +110,7 @@ pub(crate) fn GlobalPinsPage(
                             button {
                                 r#type: "button",
                                 class: if on { "fpill on" } else { "fpill" },
-                                onclick: move |_| cache_filter.set(c.clone()),
+                                onclick: move |_| {selected_pins.write().clear();pin_cache.set(c.clone());cache_filter.set(c.clone())},
                                 "{cname}"
                             }
                         }
@@ -122,7 +126,7 @@ pub(crate) fn GlobalPinsPage(
                             button {
                                 r#type: "button",
                                 class: if on { "fpill on" } else { "fpill" },
-                                onclick: move |_| source_filter.set(v.clone()),
+                                onclick: move |_| {selected_pins.write().clear();source_filter.set(v.clone())},
                                 "{label}"
                             }
                         }
@@ -130,8 +134,9 @@ pub(crate) fn GlobalPinsPage(
                 }
             }
         }
-        if is_admin {
-            div { class: "toolbar",
+        div { class: "toolbar",
+            halo_plugin::kit::FilterField{placeholder:"Filter pins by name, path or author…",value:query(),on_filter:move |q|{selected_pins.write().clear();query.set(q)}}
+            if is_admin {
                 details { class: "reveal", open: open_create,
                     summary {
                         Icon { name: "pin".to_owned(), size: 15 }
@@ -147,8 +152,9 @@ pub(crate) fn GlobalPinsPage(
                                     select {
                                         value: "{pin_cache}",
                                         onchange: move |e| pin_cache.set(e.value()),
+                                        option { value: "", disabled:true, "Choose a cache…" }
                                         for cn in &cache_names {
-                                            option { value: "{cn}", "{cn}" }
+                                            option { value: "{cn}", selected:pin_cache()==*cn, "{cn}" }
                                         }
                                     }
                                 }
@@ -163,13 +169,14 @@ pub(crate) fn GlobalPinsPage(
                                     rsx! {
                                         button {
                                             r#type: "button",
+                                            disabled: pin_cache().trim().is_empty() || pin_name().trim().is_empty() || pin_path().trim().is_empty(),
                                             onclick: move |_| {
                                                 let client = c.clone();
-                                                let chosen_cache = if !cache_names.is_empty() && !cache_names.contains(&pin_cache()) {
-                                                    cache_names[0].clone()
-                                                } else {
-                                                    pin_cache()
-                                                };
+                                                let chosen_cache = pin_cache().trim().to_owned();
+                                                if chosen_cache.is_empty() || (!cache_names.is_empty() && !cache_names.contains(&chosen_cache)) {
+                                                    on_flash.call(Flash::error("Choose a cache for this pin"));
+                                                    return;
+                                                }
                                                 let req = PutPinReq {
                                                     cache: chosen_cache,
                                                     name: pin_name().trim().to_owned(),
@@ -200,7 +207,8 @@ pub(crate) fn GlobalPinsPage(
         }
         if is_admin && sel_count > 0 {
             {
-                let c_bulk = transport.clone();
+                let visible_selection=sel_set.clone();
+                    let c_bulk = transport.clone();
                 rsx! {
                     div { class: "bulk-bar",
                         span { b { "{sel_count}" } " pin(s) selected" }
@@ -215,7 +223,7 @@ pub(crate) fn GlobalPinsPage(
                                 label: format!("Unpin {sel_count} selected"),
                                 on_confirm: move |_| {
                                     let client = c_bulk.clone();
-                                    let names: Vec<String> = selected_pins().into_iter().collect();
+                                    let names: Vec<String> = visible_selection.clone().into_iter().collect();
                                     spawn(async move {
                                         let mut st = store.read().clone();
                                         match st.bulk_delete_pins(&client, names).await {
@@ -292,6 +300,9 @@ pub(crate) fn GlobalPinsPage(
                                     } else {
                                         Vec::new()
                                     };
+                                    let target = caches_list.iter().find(|c| **c == cf).or_else(|| caches_list.first()).cloned();
+                                    let can_open = target.is_some();
+                                    let path=p.store_path.clone();
                                     let is_gh = p.source == "github";
                                     let src_label = if is_gh { "GitHub" } else { "CI" };
                                     let src_tone = if is_gh { StatusTone::None } else { StatusTone::Ok };
@@ -300,7 +311,7 @@ pub(crate) fn GlobalPinsPage(
                                     let is_checked = sel_set.contains(&p.name);
                                     let c = transport.clone();
                                     rsx! {
-                                        tr {
+                                        tr { class: if can_open { "open-row" } else { "" },
                                             if is_admin {
                                                 td { "data-label": "Select", class: "checkbox-cell",
                                                     input {
@@ -321,7 +332,12 @@ pub(crate) fn GlobalPinsPage(
                                             td { "data-label": "Pin", b { "{p.name}" } }
                                             td { "data-label": "Target",
                                                 div { class: "path-cell", title: "{p.store_path}",
-                                                    span { class: "pname", "{short_name}" }
+                                                    if let Some(cn)=target{
+                                                        a{class:"pname path-link row-target",href:"#tab=cache:{cn}",onclick:move|e|{
+                                                            e.prevent_default();
+                                                            on_open_path.call((cn.clone(),path.clone()));
+                                                        },"{short_name}"}
+                                                    }else{span { class:"pname","{short_name}" }}
                                                     small { "{short_hash}" }
                                                 }
                                             }
@@ -336,7 +352,7 @@ pub(crate) fn GlobalPinsPage(
                                                                 rsx! {
                                                                     a {
                                                                         class: "chip",
-                                                                        href: "#",
+                                                                        href: "#tab=cache:{cname}:pins",
                                                                         onclick: move |e| {
                                                                             e.prevent_default();
                                                                             on_open_cache_pins.call(target.clone());
@@ -350,7 +366,7 @@ pub(crate) fn GlobalPinsPage(
                                                 }
                                             }
                                             td { "data-label": "Source", Badge { label: src_label, tone: src_tone } }
-                                            td { "data-label": "Closure", class: "num", "{p.closure_count} paths" }
+                                            td { "data-label": "Closure", class: "num", "{super::closure_label(p.closure_count)}" }
                                             td { "data-label": "Updated", class: "mute", "{fmt_when(Some(&p.updated_at))}" }
                                             td { "data-label": "By", class: "mute", "{p.updated_by.as_deref().unwrap_or(\"—\")}" }
                                             if is_admin {
@@ -733,6 +749,8 @@ pub(crate) fn GlobalTokensPage(
 
 #[component]
 pub(crate) fn MaintenancePage(
+    section: String,
+    on_section: EventHandler<String>,
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     is_admin: bool,
@@ -758,6 +776,10 @@ pub(crate) fn MaintenancePage(
             div { class: "flash fail", "{err}" }
         },
         LoadState::Ready(ov) => {
+            let page = match section.as_str() {
+                "health" | "cleanup" => section.as_str(),
+                _ => "storage",
+            };
             let total_chunks = (ov.storage.valid_chunks + ov.storage.deleted_chunks).max(1);
             let del_ratio = ov.storage.deleted_chunks as f64 / total_chunks as f64;
             let (_, del_tone) = bar_state(del_ratio);
@@ -857,11 +879,14 @@ pub(crate) fn MaintenancePage(
             let t_gc = transport.clone();
 
             rsx! {
-                PageBand {
-                    title: "Admin & Maintenance".to_owned(),
-                    icon: "activity".to_owned(),
-                    summary: rsx! { Badge { label: summary_label, tone: summary_tone } },
-                }
+            PageBand {
+                title: "Admin & Maintenance".to_owned(),
+                tabs:halo_plugin::kit::BandTab::sections(page,&[("storage","Storage","database"),("health","Service health","activity"),("cleanup","Cleanup","trash")]),
+                on_tab:move|id:String|on_section.call(if id=="storage"{"artifacts".into()}else{format!("artifacts:{id}")}),
+                icon: "activity".to_owned(),
+                summary: rsx! { Badge { label: summary_label, tone: summary_tone } },
+            }
+            if page == "storage" {
                 div { class: "kpis",
                     div { class: "kpi",
                         span { class: "label", "Compression & Dedup" }
@@ -917,6 +942,86 @@ pub(crate) fn MaintenancePage(
                         }
                     }
                 }
+                if !ov.analytics.top_paths.is_empty() {
+                    section { class: "set",
+                        h3 {
+                            "Top 15 largest store paths"
+                            span { class: "note", "click any row to inspect closure" }
+                        }
+                        div {
+                            table { class: "record-table",
+                                thead {
+                                    tr {
+                                        th { "Cache" }
+                                        th { "Store path" }
+                                        th { "System" }
+                                        th { class: "num", "NAR size" }
+                                        th { "Pushed" }
+                                    }
+                                }
+                                tbody {
+                                    for tp in &ov.analytics.top_paths {
+                                        {
+                                            let cname = tp.cache.clone();
+                                            let sp = tp.store_path.clone();
+                                            let shash = &tp.hash[..tp.hash.floor_char_boundary(14)];
+                                            rsx! {
+                                                tr { class:"open-row",
+                                                    td { "data-label": "Cache", span { class: "chip", "{tp.cache}" } }
+                                                    td { "data-label": "Store path",
+                                                        div { class: "path-cell", title: "{tp.store_path}",
+                                                            a {
+                                                                href: "#tab=cache:{tp.cache}",
+                                                                class: "pname path-link row-target",
+                                                                onclick: move |e| {
+                                                                    e.prevent_default();
+                                                                    on_open_path.call((cname.clone(), sp.clone()));
+                                                                },
+                                                                "{tp.name}"
+                                                            }
+                                                            small { "{shash}" }
+                                                        }
+                                                    }
+                                                    td { "data-label": "System",
+                                                        if tp.system.is_empty() {
+                                                            span { class: "mute", "—" }
+                                                        } else {
+                                                            span { class: "chip", "{tp.system}" }
+                                                        }
+                                                    }
+                                                    td { "data-label": "NAR size", class: "num", "{format_bytes(tp.nar_size_bytes)}" }
+                                                    td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&tp.created_at))}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !ov.artifacts.is_empty() {
+                    section { class: "set",
+                        h3 { "Recent Generic Artifacts ({ov.artifacts.len()})" }
+                        div {
+                            table { class: "record-table",
+                                thead { tr { th { "Cache" } th { "Path" } th { "Kind" } th { class: "num", "Size" } th { "Created" } } }
+                                tbody {
+                                    for a in ov.artifacts.iter().take(25) {
+                                        tr {
+                                            td { "data-label": "Cache", span { class: "chip", "{a.cache}" } }
+                                            td { "data-label": "Path", code { "{a.path}" } }
+                                            td { "data-label": "Kind", Badge { label: a.kind.clone(), tone: StatusTone::None } }
+                                            td { "data-label": "Size", class: "num", "{format_bytes(a.size_bytes)}" }
+                                            td { "data-label": "Created", class: "mute", "{fmt_when(Some(&a.created_at))}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if page == "health" {
                 section { class: "set",
                     h3 {
                         StatusDot { tone: if readyz_ok { StatusTone::Ok } else { StatusTone::Fail } }
@@ -968,223 +1073,145 @@ pub(crate) fn MaintenancePage(
                                     ("4xx", m.http_4xx, "var(--warn)"),
                                     ("5xx", m.http_5xx, "var(--bad)"),
                                 ]
-                                .into_iter()
-                                .filter(|(_, v, _)| *v > 0)
-                                .map(|(lbl, v, col)| BarSegment {
-                                    label: lbl.to_owned(),
-                                    value: v as f64,
-                                    display: format_count(v),
-                                    color: col.to_owned(),
-                                })
-                                .collect();
-                                let total_reqs = m.http_2xx + m.http_3xx + m.http_4xx + m.http_5xx;
-                                rsx! {
-                                    div { style: "margin-top: 14px;",
-                                        p { class: "mute", style: "margin: 0 0 8px;",
-                                            "HTTP requests since start ({format_count(total_reqs)} total): 2xx={m.http_2xx} · 3xx={m.http_3xx} · 4xx={m.http_4xx} · 5xx={m.http_5xx}"
-                                        }
-                                        if !http_segs.is_empty() {
-                                            SegmentedBar { segments: http_segs }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                section { class: "set",
-                    h3 {
-                        StatusDot { tone: gc_dot_tone }
-                        "Garbage collection"
-                    }
-                    div {
-                        p { class: "mute",
-                            "Nightly cleanup deletes unpinned builds older than 24h from pruned caches ("
-                            code { "/bresilla" }
-                            ", "
-                            code { "/packages" }
-                            ") while keeping every pinned closure intact."
-                        }
-                        div { class: "toolbar",
-                            button {
-                                r#type: "button",
-                                class: "ghost",
-                                onclick: move |_| {
-                                    let c = t_preview.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        if let Err(e) = st.preview_prune(&c, None).await {
-                                            on_flash.call(Flash::error(e.message));
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                Icon { name: "eye".to_owned(), size: 15 }
-                                "Preview prune (dry-run)"
-                            }
-                            button {
-                                r#type: "button",
-                                onclick: move |_| {
-                                    let c = t_gc_all.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.trigger_gc_all(&c).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                "Prune unpinned & run GC"
-                            }
-                            button {
-                                r#type: "button",
-                                class: "ghost",
-                                onclick: move |_| {
-                                    let c = t_clean.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.prune_unpinned(&c, None).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                "Prune unpinned only"
-                            }
-                            button {
-                                r#type: "button",
-                                class: "ghost",
-                                onclick: move |_| {
-                                    let c = t_gc.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.trigger_gc(&c).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                "Free deleted chunks only"
-                            }
-                        }
-                        match &current.prune_preview {
-                            LoadState::Loading => rsx! { SkeletonRows { count: 3 } },
-                            LoadState::Error(err) => rsx! { div { class: "flash fail", "{err}" } },
-                            LoadState::Ready(prev) => rsx! {
-                                div { class: "preview-box",
-                                    div { class: "preview-head",
-                                        b { "Dry-run preview: {prev.count} path(s) would be pruned" }
-                                        Badge { label: format!("{} reclaimable (uncompressed)", format_bytes(prev.reclaimable_bytes)), tone: if prev.count > 0 { StatusTone::Warn } else { StatusTone::Ok } }
-                                    }
-                                    if !prev.sample_paths.is_empty() {
-                                        table {
-                                            thead { tr { th { "Cache" } th { "Store path" } th { class: "num", "NAR size" } th { "Created" } } }
-                                            tbody {
-                                                for sp in &prev.sample_paths {
-                                                    {
-                                                        let (sname, shash) = store_path_parts(&sp.store_path);
-                                                        rsx! {
-                                                            tr {
-                                                                td { span { class: "chip", "{sp.cache}" } }
-                                                                td {
-                                                                    div { class: "path-cell", title: "{sp.store_path}",
-                                                                        span { class: "pname", "{sname}" }
-                                                                        small { "{shash}" }
-                                                                    }
-                                                                }
-                                                                td { class: "num", "{format_bytes(sp.nar_size_bytes)}" }
-                                                                td { class: "mute", "{fmt_when(Some(&sp.created_at))}" }
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                    .into_iter()
+                                    .filter(|(_, v, _)| *v > 0)
+                                    .map(|(lbl, v, col)| BarSegment {
+                                        label: lbl.to_owned(),
+                                        value: v as f64,
+                                        display: format_count(v),
+                                        color: col.to_owned(),
+                                    })
+                                        .collect();
+                                    let total_reqs = m.http_2xx + m.http_3xx + m.http_4xx + m.http_5xx;
+                                    rsx! {
+                                        div { style: "margin-top: 14px;",
+                                            p { class: "mute", style: "margin: 0 0 8px;",
+                                                "HTTP requests since start ({format_count(total_reqs)} total): 2xx={m.http_2xx} · 3xx={m.http_3xx} · 4xx={m.http_4xx} · 5xx={m.http_5xx}"
+                                            }
+                                            if !http_segs.is_empty() {
+                                                SegmentedBar { segments: http_segs }
                                             }
                                         }
                                     }
                                 }
-                            },
-                            LoadState::Idle => rsx! {},
+                            }
                         }
                     }
-                }
-                if !ov.analytics.top_paths.is_empty() {
+                } else {
                     section { class: "set",
                         h3 {
-                            "Top 15 largest store paths"
-                            span { class: "note", "click any row to inspect closure" }
+                            StatusDot { tone: gc_dot_tone }
+                            "Garbage collection"
                         }
                         div {
-                            table {
-                                thead {
-                                    tr {
-                                        th { "Cache" }
-                                        th { "Store path" }
-                                        th { "System" }
-                                        th { class: "num", "NAR size" }
-                                        th { "Pushed" }
-                                    }
+                            p { class: "mute",
+                                "Nightly cleanup removes unpinned builds older than 24 hours from caches with pruning enabled. Pinned closures are kept."
+                                for cache in ov.caches.iter().filter(|c|c.pruned){
+                                    " " code { "/{cache.name}" }
                                 }
-                                tbody {
-                                    for tp in &ov.analytics.top_paths {
-                                        {
-                                            let cname = tp.cache.clone();
-                                            let sp = tp.store_path.clone();
-                                            let shash = &tp.hash[..tp.hash.len().min(14)];
-                                            rsx! {
-                                                tr {
-                                                    td { span { class: "chip", "{tp.cache}" } }
-                                                    td {
-                                                        div { class: "path-cell", title: "{tp.store_path}",
-                                                            a {
-                                                                href: "#",
-                                                                class: "pname path-link",
-                                                                onclick: move |e| {
-                                                                    e.prevent_default();
-                                                                    on_open_path.call((cname.clone(), sp.clone()));
-                                                                },
-                                                                "{tp.name}"
+                            }
+                            div { class: "toolbar",
+                                button {
+                                    r#type: "button",
+                                    class: "ghost",
+                                    onclick: move |_| {
+                                        let c = t_preview.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            if let Err(e) = st.preview_prune(&c, None).await {
+                                                on_flash.call(Flash::error(e.message));
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    Icon { name: "eye".to_owned(), size: 15 }
+                                    "Preview prune (dry-run)"
+                                }
+                                button {
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let c = t_gc_all.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.trigger_gc_all(&c).await {
+                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Prune unpinned & run GC"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ghost",
+                                    onclick: move |_| {
+                                        let c = t_clean.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.prune_unpinned(&c, None).await {
+                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Prune unpinned only"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ghost",
+                                    onclick: move |_| {
+                                        let c = t_gc.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.trigger_gc(&c).await {
+                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Free deleted chunks only"
+                                }
+                            }
+                            match &current.prune_preview {
+                                LoadState::Loading => rsx! { SkeletonRows { count: 3 } },
+                                LoadState::Error(err) => rsx! { div { class: "flash fail", "{err}" } },
+                                LoadState::Ready(prev) => rsx! {
+                                    div { class: "preview-box",
+                                        div { class: "preview-head",
+                                            b { "Dry-run preview: {prev.count} path(s) would be pruned" }
+                                            Badge { label: format!("{} reclaimable (uncompressed)", format_bytes(prev.reclaimable_bytes)), tone: if prev.count > 0 { StatusTone::Warn } else { StatusTone::Ok } }
+                                        }
+                                        if !prev.sample_paths.is_empty() {
+                                            table { class: "record-table",
+                                                thead { tr { th { "Cache" } th { "Store path" } th { class: "num", "NAR size" } th { "Created" } } }
+                                                tbody {
+                                                    for sp in &prev.sample_paths {
+                                                        {
+                                                            let (sname, shash) = store_path_parts(&sp.store_path);
+                                                            rsx! {
+                                                                tr {
+                                                                    td { "data-label": "Cache", span { class: "chip", "{sp.cache}" } }
+                                                                    td { "data-label": "Store path",
+                                                                        div { class: "path-cell", title: "{sp.store_path}",
+                                                                            span { class: "pname", "{sname}" }
+                                                                            small { "{shash}" }
+                                                                        }
+                                                                    }
+                                                                    td { "data-label": "NAR size", class: "num", "{format_bytes(sp.nar_size_bytes)}" }
+                                                                    td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&sp.created_at))}" }
+                                                                }
                                                             }
-                                                            small { "{shash}" }
                                                         }
                                                     }
-                                                    td {
-                                                        if tp.system.is_empty() {
-                                                            span { class: "mute", "—" }
-                                                        } else {
-                                                            span { class: "chip", "{tp.system}" }
-                                                        }
-                                                    }
-                                                    td { class: "num", "{format_bytes(tp.nar_size_bytes)}" }
-                                                    td { class: "mute", "{fmt_when(Some(&tp.created_at))}" }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-                if !ov.artifacts.is_empty() {
-                    section { class: "set",
-                        h3 { "Recent Generic Artifacts ({ov.artifacts.len()})" }
-                        div {
-                            table {
-                                thead { tr { th { "Cache" } th { "Path" } th { "Kind" } th { class: "num", "Size" } th { "Created" } } }
-                                tbody {
-                                    for a in ov.artifacts.iter().take(25) {
-                                        tr {
-                                            td { span { class: "chip", "{a.cache}" } }
-                                            td { code { "{a.path}" } }
-                                            td { Badge { label: a.kind.clone(), tone: StatusTone::None } }
-                                            td { class: "num", "{format_bytes(a.size_bytes)}" }
-                                            td { class: "mute", "{fmt_when(Some(&a.created_at))}" }
-                                        }
-                                    }
-                                }
+                                },
+                                LoadState::Idle => rsx! {},
                             }
                         }
                     }
@@ -1315,7 +1342,7 @@ pub(crate) fn BankSshKeysPage(
                                 hint: "Register an SSH public key to log in with `bank login --ssh`.".to_owned(),
                             }
                         } else {
-                            table {
+                            table { class: "record-table",
                                 thead {
                                     tr {
                                         th { "Name" }
@@ -1334,23 +1361,23 @@ pub(crate) fn BankSshKeysPage(
                                             let subj = if k.subject.is_empty() { "—" } else { k.subject.as_str() };
                                             rsx! {
                                                 tr {
-                                                    td { b { "{k.name}" } }
-                                                    td { span { class: "chip", "{subj}" } }
-                                                    td {
+                                                    td { "data-label": "Name", b { "{k.name}" } }
+                                                    td { "data-label": "Subject", span { class: "chip", "{subj}" } }
+                                                    td { "data-label": "Role",
                                                         Badge {
                                                             label: if k.admin { "admin" } else { "user" },
                                                             tone: if k.admin { StatusTone::Warn } else { StatusTone::None },
                                                         }
                                                     }
-                                                    td {
+                                                    td { "data-label": "Fingerprint",
                                                         span { class: "hash-pill",
                                                             code { "{k.fingerprint}" }
                                                             CopyButton { text: k.fingerprint.clone(), title: "Copy fingerprint".to_owned() }
                                                         }
                                                     }
-                                                    td { class: "mute", "{fmt_when(Some(&k.created_at))}" }
+                                                    td { "data-label": "Added", class: "mute", "{fmt_when(Some(&k.created_at))}" }
                                                     if is_admin {
-                                                        td { class: "num",
+                                                        td { "data-label": "", class: "num",
                                                             ConfirmButton {
                                                                 label: "Delete".to_owned(),
                                                                 on_confirm: move |_| {

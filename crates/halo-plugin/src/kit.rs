@@ -414,6 +414,22 @@ pub struct BandTab {
     pub active: bool,
 }
 
+impl BandTab {
+    pub fn sections(active: &str, items: &[(&str, &str, &str)]) -> Vec<Self> {
+        items
+            .iter()
+            .map(|&(id, label, icon)| Self {
+                id: id.into(),
+                label: label.into(),
+                icon: icon.into(),
+                count: None,
+                tone: StatusTone::None,
+                active: active == id,
+            })
+            .collect()
+    }
+}
+
 #[component]
 pub fn PageBand(
     title: String,

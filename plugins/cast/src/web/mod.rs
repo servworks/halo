@@ -49,7 +49,7 @@ impl HaloWebPlugin for CastWebPlugin {
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
-            "new-repo" | "repo" | "build" => "repos",
+            "new-repo" | "repo" | "folder" | "rules" | "build" | "log" => "repos",
             "new-builder" => "builders",
             "new-secret" => "settings",
             section => section,
@@ -141,6 +141,103 @@ pub enum RepoRoute {
         job_id: Option<String>,
         is_eval: bool,
     },
+}
+
+impl RepoRoute {
+    fn section(&self) -> String {
+        match self {
+            Self::Home => "repos".into(),
+            Self::Owner { forge, owner } => format!("folder:{}:{owner}", encode_segment(forge)),
+            Self::Repo {
+                owner, name, tab, ..
+            } => {
+                let part = if *tab == RepoTab::Rules {
+                    "rules"
+                } else {
+                    "repo"
+                };
+                format!("{part}:{owner}/{name}")
+            }
+            Self::Build {
+                owner,
+                name,
+                run_id,
+                ..
+            } => format!("build:{run_id}:{owner}/{name}"),
+            Self::Log {
+                owner,
+                name,
+                run_id,
+                attr,
+                job_id,
+                ..
+            } => format!(
+                "log:{run_id}:{}:{owner}/{name}:{}",
+                job_id.as_deref().unwrap_or("eval"),
+                encode_segment(attr)
+            ),
+        }
+    }
+
+    fn from_section(section: &str, ov: &crate::protocol::CastOverview) -> Option<Self> {
+        use crate::protocol::{is_valid_identifier, split_repo};
+        use halo_protocol::routes::decode_percent;
+        let parts: Vec<_> = section.split(':').collect();
+        let full = match parts.as_slice() {
+            ["folder", forge, owner] if halo_core::format::validate_namespace_path(owner) => {
+                return Some(Self::Owner {
+                    forge: decode_percent(forge),
+                    owner: (*owner).into(),
+                });
+            }
+            ["repo" | "rules", full] | ["build", _, full] | ["log", _, _, full, _] => *full,
+            ["build", id] => {
+                let run = ov.runs.iter().find(|r| r.id == *id)?;
+                &ov.repos
+                    .iter()
+                    .find(|rp| rp.full_name == run.repo || rp.id == run.repo_id)?
+                    .full_name
+            }
+            _ => return None,
+        };
+        let (owner, name) = split_repo(full)?;
+        let repo = ov.repos.iter().find(|r| r.full_name == full);
+        let forge = repo
+            .map(|r| r.forge.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "pull_based".into());
+        let (owner, name) = (owner.to_owned(), name.to_owned());
+        match parts.as_slice() {
+            [kind @ ("rules" | "repo"), _] => Some(Self::Repo {
+                forge,
+                owner,
+                name,
+                tab: if *kind == "rules" {
+                    RepoTab::Rules
+                } else {
+                    RepoTab::Builds
+                },
+            }),
+            ["build", id, ..] if is_valid_identifier(id) => Some(Self::Build {
+                forge,
+                owner,
+                name,
+                run_id: (*id).into(),
+            }),
+            ["log", id, job, _, attr] if is_valid_identifier(id) && is_valid_identifier(job) => {
+                Some(Self::Log {
+                    forge,
+                    owner,
+                    name,
+                    run_id: (*id).into(),
+                    attr: decode_percent(attr),
+                    job_id: (*job != "eval").then(|| (*job).into()),
+                    is_eval: *job == "eval",
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 pub fn status_tone(status: &str) -> StatusTone {
@@ -360,6 +457,7 @@ pub fn download_text_file(filename: &str, text: &str) {
 
 pub struct ActiveLogStream {
     source: web_sys::EventSource,
+    _on_error: Closure<dyn FnMut()>,
     _on_log: Closure<dyn FnMut(web_sys::MessageEvent)>,
 }
 
@@ -415,6 +513,7 @@ pub fn open_log_stream(
         )
     };
     if let Ok(es) = web_sys::EventSource::new(&url) {
+        let source = es.clone();
         let on_log = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
             if let Some(text) = ev.data().as_string()
                 && let Ok(parsed) = serde_json::from_str::<LogStreamEvent>(&text)
@@ -423,6 +522,7 @@ pub fn open_log_stream(
                 if let Ok(mut w) = store.try_write() {
                     w.apply_log_event(parsed);
                     if is_done {
+                        source.close();
                         w.log_streaming = false;
                     }
                 }
@@ -434,10 +534,27 @@ pub fn open_log_stream(
             }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
         let _ = es.add_event_listener_with_callback("log", on_log.as_ref().unchecked_ref());
+        let source = es.clone();
+        let on_error = Closure::wrap(Box::new(move || {
+            if source.ready_state() == web_sys::EventSource::CLOSED
+                && let Ok(mut w) = store.try_write()
+            {
+                w.log_streaming = false;
+                if w.log_buffer.is_empty() {
+                    w.log_buffer = "Log stream closed. Select Follow to reconnect.".into();
+                }
+            }
+        }) as Box<dyn FnMut()>);
+        es.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         *slot.0.borrow_mut() = Some(ActiveLogStream {
+            _on_error: on_error,
             source: es,
             _on_log: on_log,
         });
+    } else {
+        let mut w = store.write();
+        w.log_streaming = false;
+        w.log_buffer = "Could not open log stream.".into();
     }
 }
 
@@ -538,90 +655,31 @@ pub fn CastView(
     });
 
     let mut loaded = use_signal(|| false);
-    let mut admin_loaded = use_signal(|| false);
     let live_enabled = use_signal(|| true);
     let mut feed_tick = use_signal(|| 0u64);
     let mut route = use_signal(|| RepoRoute::Home);
-    let mut last_nav_seq = use_signal(|| nav_seq);
+    let mut last_nav_seq = use_signal(|| None::<u64>);
+    let mut mirrored = use_signal(|| RepoRoute::Home);
     let mut open_add_repo = use_signal(|| false);
-    let mut open_add_builder = use_signal(|| false);
-    let mut open_add_secret = use_signal(|| false);
 
-    // Handle top-level nav / palette / header "+" create transitions.
-    if last_nav_seq() != nav_seq {
-        last_nav_seq.set(nav_seq);
-        open_add_repo.set(false);
-        open_add_builder.set(false);
-        open_add_secret.set(false);
-        close_log_stream(store, &log_stream);
-
-        if active_tab == "new-repo" {
-            open_add_repo.set(true);
-            route.set(RepoRoute::Home);
-        } else if active_tab == "new-builder" {
-            open_add_builder.set(true);
-            route.set(RepoRoute::Home);
-        } else if active_tab == "new-secret" {
-            open_add_secret.set(true);
-            route.set(RepoRoute::Home);
-        } else if let Some(full_repo) = active_tab.strip_prefix("repo:") {
-            if let Some((owner, name)) = crate::protocol::split_repo(full_repo) {
-                let forge = store
-                    .read()
-                    .overview
-                    .data()
-                    .and_then(|ov| ov.repos.iter().find(|r| r.full_name == full_repo))
-                    .map(|r| {
-                        if r.forge.is_empty() {
-                            "pull_based".to_owned()
-                        } else {
-                            r.forge.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| "pull_based".to_owned());
-                route.set(RepoRoute::Repo {
-                    forge,
-                    owner: owner.to_owned(),
-                    name: name.to_owned(),
-                    tab: RepoTab::Builds,
-                });
-            }
-        } else if let Some(run_id) = active_tab.strip_prefix("build:") {
-            let rid = run_id.to_owned();
-            let (forge, owner, name) = store
-                .read()
-                .overview
-                .data()
-                .and_then(|ov| {
-                    let run = ov.runs.iter().find(|r| r.id == rid)?;
-                    let repo = ov
-                        .repos
-                        .iter()
-                        .find(|rp| rp.full_name == run.repo || rp.id == run.repo_id)?;
-                    let f = if repo.forge.is_empty() {
-                        "pull_based".to_owned()
-                    } else {
-                        repo.forge.clone()
-                    };
-                    Some((f, repo.owner.clone(), repo.name.clone()))
-                })
-                .unwrap_or_else(|| {
-                    (
-                        "pull_based".to_owned(),
-                        "cast".to_owned(),
-                        "build".to_owned(),
-                    )
-                });
-            route.set(RepoRoute::Build {
-                forge,
-                owner,
-                name,
-                run_id: rid.clone(),
-            });
-        } else {
-            route.set(RepoRoute::Home);
-        }
+    if last_nav_seq() != Some(nav_seq)
+        && let Some(ov) = store.read().overview.data()
+    {
+        last_nav_seq.set(Some(nav_seq));
+        open_add_repo.set(active_tab == "new-repo");
+        let target = RepoRoute::from_section(&active_tab, ov).unwrap_or(RepoRoute::Home);
+        log_stream.close();
+        mirrored.set(target.clone());
+        route.set(target);
     }
+    use_effect(move || {
+        let current = route();
+        if *mirrored.peek() != current {
+            on_section.call(current.section());
+            mirrored.set(current);
+            open_add_repo.set(false);
+        }
+    });
 
     let effective_tab = CastWebPlugin.nav_section(&active_tab).to_owned();
 
@@ -732,27 +790,22 @@ pub fn CastView(
     });
 
     let t_adm = transport.clone();
-    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
-        if is_admin && !admin_loaded() {
-            admin_loaded.set(true);
-            let c = t_adm.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_builders(&c).await;
-                st.load_daemon_secrets(&c).await;
-                st.load_secrets(&c, None).await;
-                st.load_pins(&c).await;
-                st.load_metrics(&c).await;
-                let mut current = store.write();
-                current.builders = st.builders;
-                current.daemon_secrets = st.daemon_secrets;
-                current.secrets = st.secrets;
-                current.secrets_scope = st.secrets_scope;
-                current.pins = st.pins;
-                current.metrics = st.metrics;
-            });
-        }
-    }));
+    use_effect(use_reactive(
+        (&is_admin, &effective_tab),
+        move |(admin, tab)| {
+            if !admin {
+                return;
+            }
+            let client = t_adm.clone();
+            if tab == "builders" {
+                spawn(async move {
+                    let mut st = CastStore::default();
+                    st.load_builders(&client).await;
+                    store.write().builders = st.builders;
+                });
+            }
+        },
+    ));
 
     if effective_tab == "ssh" {
         return rsx! {
@@ -768,10 +821,11 @@ pub fn CastView(
     if effective_tab == "builders" {
         return rsx! {
             builders::BuildersPage {
+                systems:active_tab=="builders:systems",on_section,
                 store,
                 transport: transport.clone(),
                 is_admin,
-                auto_open_add: open_add_builder(),
+                auto_open_add: active_tab=="new-builder",
                 on_flash,
             }
         };
@@ -783,7 +837,9 @@ pub fn CastView(
                 store,
                 transport: transport.clone(),
                 is_admin,
-                auto_open_add_secret: open_add_secret(),
+                section:if active_tab=="new-secret"||active_tab=="secrets"{"jobs".to_owned()}else{active_tab.strip_prefix("settings:").unwrap_or("overview").to_owned()},
+                on_section,
+                auto_open_add_secret:active_tab=="new-secret",
                 on_flash,
             }
         };
@@ -792,29 +848,76 @@ pub fn CastView(
     if effective_tab == "queues" {
         return rsx! {
             queues::QueuesPage {
+                section:active_tab.strip_prefix("queues:").unwrap_or("all").to_owned(),
+                on_section,
                 feed_tick,
                 store,
                 transport: transport.clone(),
                 is_admin,
                 route,
-                on_section,
                 live_enabled,
-                log_stream: log_stream.clone(),
                 on_flash,
             }
         };
     }
 
+    let view_key = match route() {
+        RepoRoute::Home | RepoRoute::Owner { .. } => "browser".into(),
+        detail => detail.section(),
+    };
     rsx! {
-        repos::ReposRouter {
-            store,
-            transport: transport.clone(),
-            is_admin,
-            route,
-            live_enabled,
-            auto_open_add_repo: open_add_repo(),
-            log_stream: log_stream.clone(),
-            on_flash,
+        for key in [view_key]{
+            repos::ReposRouter {
+                key:"{key}",
+                store,
+                transport: transport.clone(),
+                is_admin,
+                route,
+                live_enabled,
+                auto_open_add_repo: open_add_repo(),
+                log_stream: log_stream.clone(),
+                on_flash,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::CastOverview;
+
+    #[test]
+    fn nested_cast_pages_round_trip_without_recent_builds() {
+        let overview = CastOverview::default();
+        for section in [
+            "folder:veco:team/tools",
+            "repo:team/tools/cli",
+            "rules:team/tools/cli",
+            "build:r-12:team/tools/cli",
+            "log:r-12:eval:team/tools/cli:eval",
+            "log:r-12:job-4:team/tools/cli:release%3A%3Ax86_64-linux.default",
+        ] {
+            let target = RepoRoute::from_section(section, &overview).unwrap();
+            assert_eq!(target.section(), section);
+            assert_eq!(CastWebPlugin.nav_section(section), "repos");
+        }
+    }
+
+    #[test]
+    fn invalid_detail_links_are_not_requests() {
+        let overview = CastOverview::default();
+        for section in [
+            "repo:team//tool",
+            "repo:team/../cli",
+            "build::team/tool",
+            "log:r-1:bad/id:team/tool:attr",
+            "folder:veco:../private",
+        ] {
+            assert!(
+                RepoRoute::from_section(section, &overview).is_none(),
+                "{section}"
+            );
         }
     }
 }

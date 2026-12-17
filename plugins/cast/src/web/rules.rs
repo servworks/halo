@@ -43,7 +43,7 @@ fn parse_cache_rules(raw: &str) -> Result<Vec<(String, String)>, String> {
 
 #[component]
 pub fn RepoRulesView(
-    store: Signal<CastStore>,
+    mut store: Signal<CastStore>,
     repo: RepoSummary,
     all_runs: Vec<RunSummary>,
     transport: BrowserTransport,
@@ -67,6 +67,22 @@ pub fn RepoRulesView(
     let o_tab = repo.owner.clone();
     let n_tab = repo.name.clone();
 
+    let client = transport.clone();
+    let full = repo.full_name.clone();
+    use_resource(use_reactive((&is_admin,), move |(admin,)| {
+        let c = client.clone();
+        let name = full.clone();
+        async move {
+            if !admin {
+                return;
+            }
+            let mut st = CastStore::default();
+            st.load_repo_rules(&c, &name).await;
+            let mut current = store.write();
+            current.repo_settings_for = name;
+            current.repo_settings = st.repo_settings;
+        }
+    }));
     let current = store.read().clone();
 
     rsx! {
@@ -98,7 +114,7 @@ pub fn RepoRulesView(
         }
         if !is_admin {
             div { class: "card empty", "only cast admins on gate.bresilla.com may do that" }
-        } else {
+        } else if current.repo_settings_for!=repo.full_name {div{class:"card mute","Loading repository rules…"}}else {
             match &current.repo_settings {
                 LoadState::Ready(settings) => rsx! {
                     RepoRulesForm {

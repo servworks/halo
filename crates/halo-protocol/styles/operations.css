@@ -1,0 +1,65 @@
+/* Build and cache workspaces */
+.band .head { padding-block: 10px; gap: 10px var(--s4); }
+.band .title > a { color: var(--mute); }
+.band .title > strong { color: var(--fg); }
+.band .summary { row-gap: 6px; }
+.band .summary :is(code, .chip), .record-table .chip { height: auto; overflow-wrap: anywhere; white-space: normal; }
+main > :is(.grid, section.set, .actions, .toolbar, .filter-pills, .kpis) { margin-block-end: var(--s4); }
+main > :is(.toolbar,.actions,.filter-pills) { row-gap: var(--s2); }
+main :is(section.set, .grid, .stack, .tile, .panel, .fields, .toolbar, .actions, .row, .split-2) > * { min-width: 0; }
+main :is(section.set, .tile, .panel, .fields) { overflow-wrap: anywhere; }
+main :is(.toolbar, .tb, .filter-pills) :is(.fpill, .filter-field input) { font-size: var(--site-font-small); }
+main :is(.tile,section.set) > h3 { font-size: var(--site-font-normal, 14px); font-weight: 600; }
+main section.set > h3 { line-height: 1.5; }
+main section.set > h3 .note { font-size: var(--site-font-small); margin-inline-start: var(--s2); }
+main section.set > h3 .note::before { content: none; }
+main :is(.fields, .stack, .panel) :is(input:not([type=checkbox],[type=radio]),select,textarea) { box-sizing: border-box; max-width: 100%; }
+main :is(.actions, .toolbar, .tb, .summary, .row-actions) > :is(button,summary,.btn), main .reveal > summary { white-space: normal; text-align: center; }
+main .record-table :is(td,th) { overflow-wrap: anywhere; }
+main .record-table th { font-weight: 600; }
+main .record-table td :is(.actions,.row-actions,.chips) { flex-wrap: wrap; }
+main .record-table td .actions { row-gap: 6px; }
+main .record-table :is(code, time, .num) { font-variant-numeric: tabular-nums; }
+main .record-table td > code { font-family: var(--site-code-font); font-size: var(--site-font-tiny); }
+main .record-table .open-row:focus-within { outline: 1px solid var(--accent); outline-offset: -2px; }
+@media (min-width:1061px) {
+  main .record-table th { text-transform: none; white-space: nowrap; }
+  main .record-table th::first-letter { text-transform: uppercase; }
+  main .record-table td code { white-space: normal; }
+  main .record-table td:has(> .actions, > .row-actions) { text-align: end; }
+  main .record-table td[data-label="Updated"], main .record-table td[data-label="Pushed"] { white-space: nowrap; }
+}
+@media (max-width:1060px) {
+  main .record-table tbody > tr { min-width: 0; }
+  main .record-table tbody td { min-width: 0; }
+  main .record-table td[data-label] { font-size: var(--site-font-small); }
+  main .record-table td[data-label]:not([data-label=""])::before { flex-basis: 84px; }
+  main .record-table td[data-label=""]:not(:empty) { padding-top: var(--s2); }
+  main .record-table td[data-label=""] :is(.actions,.row-actions) { max-width: 100%; }
+  main .record-table td code, main .record-table td .chip { overflow-wrap: anywhere; white-space: normal; }
+}
+@media (max-width:700px) {
+  .band .title { font-size: 16px; gap: 6px; }
+  .band .head:has(+ .tabs) { padding-block-end: var(--s1); }
+  main section.set > h3 .note { display: block; margin: 3px 0 0; }
+  main :is(.toolbar,.actions,.tb,.row-actions) { gap: 6px; }
+  main .toolbar > .filter-field { flex-basis: 100%; }
+  main .record-table td[data-label=""] :is(.actions,.row-actions) { gap: 6px; }
+}
+
+main section.set > h3:has(> button) { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2); }
+main section.set > h3 > button { margin-inline-start:auto; }
+@media (max-width:760px) {
+  .band .tabs { flex-wrap:wrap; overflow:visible; animation:none; mask-image:none; }
+  .band .tabs:has(> button:nth-child(4)) {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px;
+  }
+  .band .tabs:has(> button:nth-child(5)) { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .band .tabs button { min-width:0; justify-content:center; padding-inline:4px; gap:4px; font-size:var(--site-font-small); }
+  .band .tabs:not(:has(> button:nth-child(4))) button { flex:1 1 auto; }
+}
+@media (max-width:480px) {
+  .band .tabs:has(> button:nth-child(5)) button { padding-inline:1px; gap:3px; }
+  .band .tabs:has(> button:nth-child(5)) button svg { display:none; }
+  .band .tabs button { height:auto; min-height:40px; white-space:normal; overflow-wrap:anywhere; }
+}

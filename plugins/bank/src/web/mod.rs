@@ -44,6 +44,7 @@ impl HaloWebPlugin for BankWebPlugin {
         match tab.split(':').next().unwrap_or(tab) {
             "new-cache" | "cache" => "caches",
             "new-pin" => "pins",
+            "new-token" => "tokens",
             section => section,
         }
     }
@@ -89,6 +90,7 @@ impl HaloWebPlugin for BankWebPlugin {
             BankView {
                 transport: host.transport,
                 active_tab: host.active_tab,
+                on_section: host.on_section,
                 nav_seq: host.nav_seq,
                 is_admin,
                 on_flash,
@@ -118,27 +120,41 @@ pub(crate) fn state_badge(state: Option<PathRetentionState>) -> (&'static str, S
 pub(crate) fn store_path_parts(store_path: &str) -> (&str, &str) {
     let base = store_path.strip_prefix("/nix/store/").unwrap_or(store_path);
     let short_name = base.split_once('-').map(|(_, n)| n).unwrap_or(store_path);
-    let short_hash = &base[..base.len().min(14)];
+    let short_hash = &base[..base.floor_char_boundary(14)];
     (short_name, short_hash)
+}
+
+fn matches_pin(p: &crate::protocol::PinEntry, query: &str) -> bool {
+    query.is_empty()
+        || [
+            p.name.as_str(),
+            p.store_path.as_str(),
+            p.updated_by.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .any(|value| value.to_lowercase().contains(query))
+}
+
+fn closure_label(count: u64) -> String {
+    format!("{count} {}", if count == 1 { "path" } else { "paths" })
 }
 
 #[component]
 pub fn BankView(
     transport: BrowserTransport,
     active_tab: String,
+    on_section: EventHandler<String>,
     nav_seq: u64,
     is_admin: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut store = use_signal(BankStore::default);
     let mut loaded = use_signal(|| false);
-    let mut tokens_loaded = use_signal(|| false);
-    let mut pin_token_loaded = use_signal(|| false);
     let mut filter_q = use_signal(String::new);
     let mut global_q = use_signal(String::new);
     let mut vis_filter = use_signal(|| "all".to_owned());
-    let mut selected_cache = use_signal(|| Option::<String>::None);
-    let mut cache_subtab = use_signal(|| "paths".to_owned());
+    let mut find_paths = use_signal(|| false);
+    let mut search_version = use_signal(|| 0u64);
     let mut inspect_path = use_signal(|| Option::<String>::None);
     let mut last_nav_seq = use_signal(|| nav_seq);
     let mut cache_name = use_signal(String::new);
@@ -147,12 +163,18 @@ pub fn BankView(
     if nav_seq != last_nav_seq() {
         last_nav_seq.set(nav_seq);
         inspect_path.set(None);
-        if let Some(cname) = active_tab.strip_prefix("cache:") {
-            selected_cache.set(Some(cname.to_owned()));
-            cache_subtab.set("paths".to_owned());
-        } else {
-            selected_cache.set(None);
-        }
+    }
+    let target = active_tab
+        .strip_prefix("cache:")
+        .map(|tail| tail.split_once(':').unwrap_or((tail, "paths")));
+    if let Some((name, _)) = target
+        && store.peek().active_cache.as_deref() != Some(name)
+    {
+        let mut st = store.write();
+        st.active_cache = Some(name.into());
+        st.reset_path_filters();
+        st.reset_cache_substates();
+        st.paths = LoadState::Idle;
     }
 
     // Register bank shortcuts once.
@@ -182,29 +204,28 @@ pub fn BankView(
         }
     });
 
+    let token_page = is_admin && matches!(active_tab.as_str(), "tokens" | "new-token");
+    let need_tokens = token_page || is_admin && matches!(target, Some((_, "settings:access")));
     let t_tok = transport.clone();
-    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
-        if is_admin && !tokens_loaded() {
-            tokens_loaded.set(true);
-            let c = t_tok.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_tokens(&c).await;
+    use_resource(use_reactive((&need_tokens,), move |(needed,)| {
+        let client = t_tok.clone();
+        async move {
+            if needed {
+                let mut st = BankStore::default();
+                st.load_tokens(&client).await;
                 store.write().tokens = st.tokens;
-            });
+            }
         }
     }));
-
     let t_pin_tok = transport.clone();
-    use_effect(use_reactive((&is_admin,), move |(is_admin,)| {
-        if is_admin && !pin_token_loaded() {
-            pin_token_loaded.set(true);
-            let c = t_pin_tok.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_pin_token(&c).await;
+    use_resource(use_reactive((&token_page,), move |(needed,)| {
+        let client = t_pin_tok.clone();
+        async move {
+            if needed {
+                let mut st = BankStore::default();
+                st.load_pin_token(&client).await;
                 store.write().pin_token = st.pin_token;
-            });
+            }
         }
     }));
 
@@ -235,7 +256,7 @@ pub fn BankView(
             }
             for p in ov.pins.iter().take(12) {
                 let target_tab = if !p.cache.is_empty() {
-                    format!("tab:cache:{}", p.cache)
+                    format!("tab:cache:{}:pins", p.cache)
                 } else {
                     "tab:pins".to_owned()
                 };
@@ -259,31 +280,9 @@ pub fn BankView(
 
     let current = store.read().clone();
 
-    let open_cache_path = {
-        let t_open = transport.clone();
-        move |(cname, sp): (String, String)| {
-            let client = t_open.clone();
-            {
-                let mut st = store.write();
-                if st.active_cache.as_deref() != Some(cname.as_str()) {
-                    st.reset_path_filters();
-                    st.reset_cache_substates();
-                    st.paths = LoadState::Loading;
-                }
-                st.active_cache = Some(cname.clone());
-            }
-            selected_cache.set(Some(cname.clone()));
-            cache_subtab.set("paths".to_owned());
-            inspect_path.set(Some(sp));
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_paths(&client, cname, 1).await;
-                let mut dst = store.write();
-                dst.active_cache = st.active_cache;
-                dst.path_page = st.path_page;
-                dst.paths = st.paths;
-            });
-        }
+    let open_cache_path = move |(cache, path): (String, String)| {
+        inspect_path.set(Some(path));
+        on_section.call(format!("cache:{cache}"));
     };
 
     if active_tab == "ssh" {
@@ -297,23 +296,26 @@ pub fn BankView(
         };
     }
 
-    if let Some(sel) = selected_cache()
+    if let Some((sel, tab)) = target
         && let Some(ov) = current.overview.data()
-        && let Some(cache) = ov.caches.iter().find(|c| c.name == sel).cloned()
     {
+        let Some(cache) = ov.caches.iter().find(|c| c.name == sel).cloned() else {
+            return rsx! {
+                PageBand{title:"Cache unavailable", icon:"database", crumbs:vec![("caches".into(),"Caches".into())],on_crumb:move |_|on_section.call("caches".into())}
+                div{class:"empty","This cache is missing or not visible to your account."}
+            };
+        };
         return rsx! {
-            CacheWorkspace {
-                transport: transport.clone(),
-                store,
-                cache,
-                subtab: cache_subtab,
-                inspect_path,
-                is_admin,
-                on_close: move |_| {
-                    inspect_path.set(None);
-                    selected_cache.set(None);
-                },
-                on_flash,
+            for name in [sel.to_owned()]{
+                CacheWorkspace {
+                    key:"{sel}",transport:transport.clone(),store,cache:cache.clone(),active:tab.to_owned(),inspect_path,is_admin,
+                    on_tab:move |next:String|{
+                        inspect_path.set(None);
+                        on_section.call(if next=="paths"{format!("cache:{name}")}else{format!("cache:{name}:{next}")});
+                    },
+                    on_close:move |_|{inspect_path.set(None);on_section.call("caches".into());},
+                    on_flash,
+                }
             }
         };
     }
@@ -325,9 +327,9 @@ pub fn BankView(
                 store,
                 is_admin,
                 open_create: active_tab == "new-pin",
+                on_open_path:open_cache_path,
                 on_open_cache_pins: move |cname: String| {
-                    selected_cache.set(Some(cname));
-                    cache_subtab.set("pins".to_owned());
+                    on_section.call(format!("cache:{cname}:pins"));
                 },
                 on_flash,
             }
@@ -346,9 +348,11 @@ pub fn BankView(
         };
     }
 
-    if active_tab == "artifacts" {
+    if active_tab == "artifacts" || active_tab.starts_with("artifacts:") {
         return rsx! {
             MaintenancePage {
+                section: active_tab.strip_prefix("artifacts:").unwrap_or("storage").to_owned(),
+                on_section,
                 transport: transport.clone(),
                 store,
                 is_admin,
@@ -361,17 +365,25 @@ pub fn BankView(
     let trigger_global_search = {
         let client = transport.clone();
         move || {
-            let q = global_q();
+            let q = global_q().trim().to_owned();
+            if q.is_empty() {
+                return;
+            }
+            let version = search_version() + 1;
+            search_version.set(version);
+            store.write().global_search = LoadState::Loading;
             let c = client.clone();
             spawn(async move {
                 let mut st = store.read().clone();
                 st.search_global_paths(&c, q).await;
-                store.write().global_search = st.global_search;
+                if version == search_version() {
+                    store.write().global_search = st.global_search;
+                }
             });
         }
     };
-    let gs_enter = trigger_global_search.clone();
-    let gs_click = trigger_global_search;
+    let mut gs_enter = trigger_global_search.clone();
+    let mut gs_click = trigger_global_search;
 
     rsx! {
         match &current.overview {
@@ -418,7 +430,7 @@ pub fn BankView(
                         icon: "database".to_owned(),
                         summary: rsx! {
                             span {
-                                "{ov.caches.len()} caches · {format_bytes(total_bytes)}"
+                                "{format_bytes(total_bytes)} in store paths"
                                 if !ov.oci_repos.is_empty() { " · {ov.oci_repos.len()} OCI repos" }
                                 if ov.lfs.object_count > 0 { " · {ov.lfs.object_count} LFS ({format_bytes(ov.lfs.total_bytes)})" }
                             }
@@ -440,6 +452,7 @@ pub fn BankView(
                             span { class: "val", "{ov.pins.len()}" }
                             span { class: "sub", "{format_count(total_unpinned)} unpinned >24h" }
                         }
+                        if !ov.oci_repos.is_empty() || !ov.artifacts.is_empty() || ov.lfs.object_count>0 {
                         div { class: "kpi",
                             span { class: "label", "OCI · Artifacts · LFS" }
                             span { class: "val", "{ov.oci_repos.len()} · {ov.artifacts.len()} · {ov.lfs.object_count}" }
@@ -450,6 +463,7 @@ pub fn BankView(
                                     "unified artifact store"
                                 }
                             }
+                        }
                         }
                         div { class: "kpi",
                             span { class: "label", "Cleanup" }
@@ -463,139 +477,34 @@ pub fn BankView(
                             span { class: "sub", "{ov.storage.gc_last}" }
                         }
                     }
-                    // Global Multi-Cache Store Path Search
-                    div { class: "global-search-bar",
-                        div { class: "joined",
-                            input {
-                                r#type: "search",
-                                aria_label: "Search store paths in all caches",
-                                placeholder: "Path or hash prefix…",
-                                value: "{global_q}",
-                                oninput: move |e| global_q.set(e.value()),
-                                onkeydown: move |e| {
-                                    if e.key() == Key::Enter {
-                                        gs_enter();
-                                    }
-                                },
-                            }
-                            button {
-                                r#type: "button",
-                                class: "ghost",
-                                onclick: move |_| gs_click(),
-                                Icon { name: "paths".to_owned(), size: 15 }
-                                "Search paths"
-                            }
-                        }
-                        if !matches!(current.global_search, LoadState::Idle) {
-                            button {
-                                r#type: "button",
-                                class: "ghost small",
-                                onclick: move |_| {
-                                    global_q.set(String::new());
-                                    store.write().global_search = LoadState::Idle;
-                                },
-                                "Clear"
-                            }
-                        }
-                    }
-                    match &current.global_search {
-                        LoadState::Loading => rsx! {
-                            div { class: "card mute", style: "margin-bottom: 16px;", "Searching store paths across caches…" }
-                        },
-                        LoadState::Error(err) => rsx! {
-                            div { class: "flash fail", "{err}" }
-                        },
-                        LoadState::Ready(hits) => rsx! {
-                            section { class: "set", style: "margin-bottom: 20px;",
-                                h3 {
-                                    "Global store path search results"
-                                    span { class: "note", "{hits.len()} match(es)" }
-                                }
-                                div {
-                                    if hits.is_empty() {
-                                        div { class: "empty", "No store paths matched across permitted caches." }
-                                    } else {
-                                        table { class: "record-table",
-                                            thead {
-                                                tr {
-                                                    th { "Cache" }
-                                                    th { "Store path" }
-                                                    th { "System" }
-                                                    th { class: "num", "NAR size" }
-                                                    th { "Pushed" }
-                                                }
-                                            }
-                                            tbody {
-                                                for h in hits {
-                                                    {
-                                                        let cname = h.cache.clone();
-                                                        let cname_chip = h.cache.clone();
-                                                        let sp = h.store_path.clone();
-                                                        let shash = &h.hash[..h.hash.len().min(14)];
-                                                        let mut open_hit = open_cache_path.clone();
-                                                        let c_chip = transport.clone();
-                                                        rsx! {
-                                                            tr {
-                                                                td { "data-label": "Cache",
-                                                                    a {
-                                                                        class: "chip",
-                                                                        href: "#",
-                                                                        onclick: move |e| {
-                                                                            e.prevent_default();
-                                                                            let cn = cname_chip.clone();
-                                                                            let client = c_chip.clone();
-                                                                            selected_cache.set(Some(cn.clone()));
-                                                                            cache_subtab.set("paths".to_owned());
-                                                                            spawn(async move {
-                                                                                let mut st = store.read().clone();
-                                                                                st.load_paths(&client, cn, 1).await;
-                                                                                store.set(st);
-                                                                            });
-                                                                        },
-                                                                        "{h.cache}"
-                                                                    }
-                                                                }
-                                                                td { "data-label": "Store path",
-                                                                    div { class: "path-cell", title: "{h.store_path}",
-                                                                        a {
-                                                                            href: "#",
-                                                                            class: "pname path-link",
-                                                                            onclick: move |e| {
-                                                                                e.prevent_default();
-                                                                                open_hit((cname.clone(), sp.clone()));
-                                                                            },
-                                                                            "{h.name}"
-                                                                        }
-                                                                        small { "{shash}" }
-                                                                    }
-                                                                }
-                                                                td { "data-label": "System",
-                                                                    if h.system.is_empty() {
-                                                                        span { class: "mute", "—" }
-                                                                    } else {
-                                                                        span { class: "chip", "{h.system}" }
-                                                                    }
-                                                                }
-                                                                td { "data-label": "NAR size", class: "num", "{format_bytes(h.nar_size_bytes)}" }
-                                                                td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&h.created_at))}" }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        LoadState::Idle => rsx! {},
-                    }
-                    div { class: "toolbar",
+                    div { class:"toolbar bank-tools",
                         halo_plugin::kit::FilterField {
-                    placeholder: "Filter caches…",
-                    value: "{filter_q}",
-                    on_filter: move |value| filter_q.set(value),
-                }
+                            placeholder:"Filter caches…",value:filter_q(),on_filter:move |q|filter_q.set(q)
+                        }
+                    div { class: "filter-group",
+                        button {
+                            r#type: "button",
+                            class: if vis == "all" { "fpill on" } else { "fpill" },
+                            onclick: move |_| vis_filter.set("all".to_owned()),
+                            "All ({ov.caches.len()})"
+                        }
+                        button {
+                            r#type: "button",
+                            class: if vis == "public" { "fpill on" } else { "fpill" },
+                            onclick: move |_| vis_filter.set("public".to_owned()),
+                            "Public ({pub_count})"
+                        }
+                        button {
+                            r#type: "button",
+                            class: if vis == "private" { "fpill on" } else { "fpill" },
+                            onclick: move |_| vis_filter.set("private".to_owned()),
+                            "Private ({priv_count})"
+                        }
+                    }
+
+                        button{class:"ghost",aria_expanded:find_paths(),onclick:move |_|find_paths.toggle(),
+                            Icon{name:"paths",size:15} if find_paths(){"Close search"}else{"Find paths"}
+                        }
                         if is_admin {
                             details { class: "reveal", open: active_tab == "new-cache",
                                 summary {
@@ -645,12 +554,8 @@ pub fn BankView(
                                                                 match st.create_cache(&client, req).await {
                                                                     Ok(res) => {
                                                                         cache_name.set(String::new());
-                                                                        st.reset_path_filters();
-                                                                        st.reset_cache_substates();
-                                                                        st.load_paths(&client, new_name.clone(), 1).await;
                                                                         store.set(st);
-                                                                        selected_cache.set(Some(new_name));
-                                                                        cache_subtab.set("paths".to_owned());
+                                                                        on_section.call(format!("cache:{new_name}"));
                                                                         on_flash.call(Flash::success(res.message));
                                                                     }
                                                                     Err(e) => {
@@ -670,25 +575,128 @@ pub fn BankView(
                             }
                         }
                     }
-                    div { class: "filter-pills",
-                        button {
-                            r#type: "button",
-                            class: if vis == "all" { "fpill on" } else { "fpill" },
-                            onclick: move |_| vis_filter.set("all".to_owned()),
-                            "All ({ov.caches.len()})"
+                    if find_paths(){
+
+                    div { class: "global-search-bar",
+                        div { class: "joined",
+                            input {
+                                r#type: "search",
+                                aria_label: "Search store paths in all caches",
+                                placeholder: "Path or hash across all caches…", autofocus:true,
+                                value: "{global_q}",
+                                oninput: move |e| global_q.set(e.value()),
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Enter {
+                                        gs_enter();
+                                    }
+                                },
+                            }
+                            button {
+                                r#type: "button",
+                                class: "ghost",
+                                onclick: move |_| gs_click(),
+                                Icon { name: "paths".to_owned(), size: 15 }
+                                "Search paths"
+                            }
                         }
-                        button {
-                            r#type: "button",
-                            class: if vis == "public" { "fpill on" } else { "fpill" },
-                            onclick: move |_| vis_filter.set("public".to_owned()),
-                            "Public ({pub_count})"
+                        if !matches!(current.global_search, LoadState::Idle) {
+                            button {
+                                r#type: "button",
+                                class: "ghost small",
+                                onclick: move |_| {
+                                    *search_version.write()+=1;
+                                    global_q.set(String::new());
+                                    store.write().global_search = LoadState::Idle;
+                                },
+                                "Clear"
+                            }
                         }
-                        button {
-                            r#type: "button",
-                            class: if vis == "private" { "fpill on" } else { "fpill" },
-                            onclick: move |_| vis_filter.set("private".to_owned()),
-                            "Private ({priv_count})"
-                        }
+                    }
+                    match &current.global_search {
+                        LoadState::Loading => rsx! {
+                            div { class: "card mute", style: "margin-bottom: 16px;", "Searching store paths across caches…" }
+                        },
+                        LoadState::Error(err) => rsx! {
+                            div { class: "flash fail", "{err}" }
+                        },
+                        LoadState::Ready(hits) => rsx! {
+                            section { class: "set", style: "margin-bottom: 20px;",
+                                h3 {
+                                    "Global store path search results"
+                                    span { class: "note", "{hits.len()} results" }
+                                }
+                                div {
+                                    if hits.is_empty() {
+                                        div { class: "empty", "No store paths matched across permitted caches." }
+                                    } else {
+                                        table { class: "record-table",
+                                            thead {
+                                                tr {
+                                                    th { "Cache" }
+                                                    th { "Store path" }
+                                                    th { "System" }
+                                                    th { class: "num", "NAR size" }
+                                                    th { "Pushed" }
+                                                }
+                                            }
+                                            tbody {
+                                                for h in hits {
+                                                    {
+                                                        let cname = h.cache.clone();
+                                                        let cname_chip = h.cache.clone();
+                                                        let sp = h.store_path.clone();
+                                                        let shash = &h.hash[..h.hash.floor_char_boundary(14)];
+                                                        let mut open_hit = open_cache_path;
+
+                                                        rsx! {
+                                                            tr { class: "open-row",
+                                                                td { "data-label": "Cache",
+                                                                    a {
+                                                                        class: "chip",
+                                                                        href: "#tab=cache:{h.cache}",
+                                                                        onclick: move |e| {
+                                                                            e.prevent_default();
+                                                                            on_section.call(format!("cache:{cname_chip}"));
+                                                                        },
+                                                                        "{h.cache}"
+                                                                    }
+                                                                }
+                                                                td { "data-label": "Store path",
+                                                                    div { class: "path-cell", title: "{h.store_path}",
+                                                                        a {
+                                                                            href: "#tab=cache:{h.cache}",
+                                                                            class: "pname path-link row-target",
+                                                                            onclick: move |e| {
+                                                                                e.prevent_default();
+                                                                                open_hit((cname.clone(), sp.clone()));
+                                                                            },
+                                                                            "{h.name}"
+                                                                        }
+                                                                        small { "{shash}" }
+                                                                    }
+                                                                }
+                                                                td { "data-label": "System",
+                                                                    if h.system.is_empty() {
+                                                                        span { class: "mute", "—" }
+                                                                    } else {
+                                                                        span { class: "chip", "{h.system}" }
+                                                                    }
+                                                                }
+                                                                td { "data-label": "NAR size", class: "num", "{format_bytes(h.nar_size_bytes)}" }
+                                                                td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&h.created_at))}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        LoadState::Idle => rsx! {},
+                    }
+
                     }
                     if shown.is_empty() {
                         if ov.caches.is_empty() {
@@ -709,37 +717,17 @@ pub fn BankView(
                                     let cname_open = c_item.name.clone();
                                     let cname_paths = c_item.name.clone();
                                     let cname_conn = c_item.name.clone();
-                                    let c1 = transport.clone();
-                                    let c2 = transport.clone();
+
+
                                     rsx! {
                                         article { class: "cache-card open-row",
                                             div { class: "head",
                                                 a {
                                                     class: "name row-target",
-                                                    href: "#",
+                                                    href: "#tab=cache:{c_item.name}",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        let cn = cname_open.clone();
-                                                        let client = c1.clone();
-                                                        {
-                                                            let mut st = store.write();
-                                                            if st.active_cache.as_deref() != Some(cn.as_str()) {
-                                                                st.reset_path_filters();
-                                                                st.reset_cache_substates();
-                                                                st.paths = LoadState::Loading;
-                                                            }
-                                                            st.active_cache = Some(cn.clone());
-                                                        }
-                                                        selected_cache.set(Some(cn.clone()));
-                                                        cache_subtab.set("paths".to_owned());
-                                                        spawn(async move {
-                                                            let mut st = store.read().clone();
-                                                            st.load_paths(&client, cn, 1).await;
-                                                            let mut dst = store.write();
-                                                            dst.active_cache = st.active_cache;
-                                                            dst.path_page = st.path_page;
-                                                            dst.paths = st.paths;
-                                                        });
+                                                        on_section.call(format!("cache:{cname_open}"));
                                                     },
                                                     "{c_item.name}"
                                                 }
@@ -756,7 +744,7 @@ pub fn BankView(
                                                 span { small { "Paths" } b { "{format_count(c_item.path_count)}" } }
                                                 span { small { "Pins" } b { "{format_count(c_item.pin_count)}" } }
                                             }
-                                            if c_item.oci_count > 0 || c_item.artifact_count > 0 || c_item.lfs_count > 0 {
+                                            if c_item.release_count > 0 || c_item.oci_count > 0 || c_item.artifact_count > 0 || c_item.lfs_count > 0 {
                                                 div { class: "chips",
                                                     if c_item.oci_count > 0 {
                                                         span { class: "chip", "OCI: {c_item.oci_count}" }
@@ -773,7 +761,7 @@ pub fn BankView(
                                                 }
                                             }
                                             div { class: "url-row",
-                                                code { "{sub_url}" }
+                                                code { title: "{sub_url}", "{PUBLIC_URL}/" wbr {} "{c_item.name}" }
                                                 CopyButton { text: sub_url.clone(), title: "Copy substituter URL".to_owned() }
                                             }
                                             div { class: "card-actions",
@@ -781,41 +769,20 @@ pub fn BankView(
                                                 div {
                                                     a {
                                                         class: "btn small",
-                                                        href: "#",
+                                                        href: "#tab=cache:{c_item.name}",
                                                         onclick: move |e| {
                                                             e.prevent_default();
-                                                            let cn = cname_paths.clone();
-                                                            let client = c2.clone();
-                                                            {
-                                                                let mut st = store.write();
-                                                                if st.active_cache.as_deref() != Some(cn.as_str()) {
-                                                                    st.reset_path_filters();
-                                                                    st.reset_cache_substates();
-                                                                    st.paths = LoadState::Loading;
-                                                                }
-                                                                st.active_cache = Some(cn.clone());
-                                                            }
-                                                            selected_cache.set(Some(cn.clone()));
-                                                            cache_subtab.set("paths".to_owned());
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                st.load_paths(&client, cn, 1).await;
-                                                                let mut dst = store.write();
-                                                                dst.active_cache = st.active_cache;
-                                                                dst.path_page = st.path_page;
-                                                                dst.paths = st.paths;
-                                                            });
+                                                            on_section.call(format!("cache:{cname_paths}"));
                                                         },
                                                         Icon { name: "paths".to_owned(), size: 14 }
                                                         "Paths"
                                                     }
                                                     a {
                                                         class: "btn ghost small",
-                                                        href: "#",
+                                                        href: "#tab=cache:{c_item.name}:connect",
                                                         onclick: move |e| {
                                                             e.prevent_default();
-                                                            selected_cache.set(Some(cname_conn.clone()));
-                                                            cache_subtab.set("connect".to_owned());
+                                                            on_section.call(format!("cache:{cname_conn}:connect"));
                                                         },
                                                         Icon { name: "push".to_owned(), size: 14 }
                                                         "Connect"
@@ -831,5 +798,40 @@ pub fn BankView(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::PinEntry;
+
+    #[test]
+    fn pin_filter_searches_owner_path_and_name() {
+        let pin = PinEntry {
+            name: "Stable".into(),
+            store_path: "/nix/store/abc-Demo".into(),
+            updated_by: Some("Alice".into()),
+            ..Default::default()
+        };
+        for query in ["", "stable", "abc-demo", "alice"] {
+            assert!(matches_pin(&pin, query));
+        }
+        assert!(!matches_pin(&pin, "beta"));
+        assert_eq!(closure_label(1), "1 path");
+        assert_eq!(closure_label(3), "3 paths");
+    }
+
+    #[test]
+    fn cache_details_keep_their_parent_navigation() {
+        for section in [
+            "cache:demo",
+            "cache:demo:pins",
+            "cache:demo:settings:access",
+        ] {
+            assert_eq!(BankWebPlugin.nav_section(section), "caches");
+        }
+        assert_eq!(BankWebPlugin.nav_section("artifacts:cleanup"), "artifacts");
+        assert_eq!(BankWebPlugin.nav_section("new-token"), "tokens");
     }
 }

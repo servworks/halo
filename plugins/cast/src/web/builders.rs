@@ -752,8 +752,8 @@ fn MachineTile(
                                 value: "{speed}",
                                 oninput: move |e| speed.set(e.value()),
                             }
-                            label { "features" }
-                            input { value: "{features}", oninput: move |e| features.set(e.value()) }
+                            label { "features (comma separated)" }
+                            textarea { rows:2,aria_label:"Features, comma separated",value: "{features}", oninput: move |e| features.set(e.value()) }
                             label { "enabled" }
                             label { class: "check",
                                 input {
@@ -775,6 +775,8 @@ fn MachineTile(
 
 #[component]
 pub fn BuildersPage(
+    systems: bool,
+    on_section: EventHandler<String>,
     mut store: Signal<CastStore>,
     transport: BrowserTransport,
     is_admin: bool,
@@ -917,6 +919,8 @@ pub fn BuildersPage(
     rsx! {
         PageBand {
             title: "Builders".to_owned(),
+            tabs: halo_plugin::kit::BandTab::sections(if systems{"systems"} else {"machines"},&[("machines","Machines","cpu"),("systems","Systems","settings")]),
+            on_tab: move |id: String| on_section.call(if id == "systems"{"builders:systems".into()} else {"builders".into()}),
             icon: "cpu".to_owned(),
             summary: rsx! {
                 Badge { label: plural(bstate.builders.len(), "machine", "machines"), tone: StatusTone::None }
@@ -929,154 +933,97 @@ pub fn BuildersPage(
                 }
             },
         }
-        section { class: "set cast-systems",
-            h3 {
-                "Systems"
-                span { class: "note", "Assigned systems are verified after a settings change." }
-            }
-            div {
-                table { class: "record-table",
-                    thead {
-                        tr {
-                            th { "system" }
-                            th { "builds on" }
-                            th { "verification" }
-                            th { "last test" }
-                            th { class: "num", "" }
+        if systems {
+            section { class: "set cast-systems",
+                h3 {
+                    "Systems"
+                    span { class: "note", "Assigned systems are verified after a settings change." }
+                }
+                div {
+                    details { class: "reveal",
+                        summary {
+                            Icon { name: "plus".to_owned(), size: 15 }
+                            "Add system"
                         }
-                    }
-                    tbody {
-                        for sys in &all_systems {
-                            {
-                                let on = system_owner.get(sys).cloned().unwrap_or_default();
-                                let machine = machine_map.get(&on).copied();
-                                let record = bstate
-                                    .capabilities
-                                    .get(&on)
-                                    .and_then(|m| m.get(sys));
-                                let ver_status = match machine {
-                                    None => "unassigned".to_owned(),
-                                    Some(m) if m.host_key.is_empty() => "needs host key".to_owned(),
-                                    Some(m) if !m.enabled => "disabled".to_owned(),
-                                    Some(_) => match record {
-                                        Some(r) if r.ready => "ready".to_owned(),
-                                        Some(r) if r.current => r.status.clone(),
-                                        _ => "needs verification".to_owned(),
-                                    },
-                                };
-                                let ver_tone = match ver_status.as_str() {
-                                    "ready" => StatusTone::Ok,
-                                    "failed" => StatusTone::Fail,
-                                    "disabled" | "unassigned" => StatusTone::None,
-                                    _ => StatusTone::Warn,
-                                };
-                                let ver_error = if ver_status == "failed" {
-                                    record.and_then(|r| r.error.clone())
-                                } else {
-                                    None
-                                };
-                                let check_entry = bstate
-                                    .check_results
-                                    .get(&format!("system:{sys}"))
-                                    .cloned();
-                                rsx! {
-                                    SystemRow {
-                                        key: "{sys}",
-                                        store,
-                                        system: sys.clone(),
-                                        assigned: on,
-                                        machine_names: machine_names.clone(),
-                                        ver_status,
-                                        ver_tone,
-                                        ver_error,
-                                        check_entry,
-                                        transport: transport.clone(),
-                                        on_flash,
+                        div { class: "panel",
+                            form { class: "fields", onsubmit: on_add_system,
+                                label { r#for: "new-system", "system" }
+                                input {
+                                    id: "new-system",
+                                    required: true,
+                                    placeholder: "e.g. riscv64-linux",
+                                    value: "{new_system}",
+                                    oninput: move |e| new_system.set(e.value()),
+                                }
+                                label { "builds on" }
+                                select {
+                                    value: "{new_sys_machine}",
+                                    onchange: move |e| new_sys_machine.set(e.value()),
+                                    option { value: "", selected: new_sys_machine().is_empty(), "nobody" }
+                                    for mn in &machine_names {
+                                        option { value: "{mn}", selected: new_sys_machine() == *mn, "{mn}" }
                                     }
                                 }
+                                span {}
+                                button { r#type: "submit", "Add system" }
                             }
                         }
                     }
-                }
-            }
-        }
-        details { class: "reveal",
-            summary {
-                Icon { name: "plus".to_owned(), size: 15 }
-                "Add system"
-            }
-            div { class: "panel",
-                form { class: "fields", onsubmit: on_add_system,
-                    label { r#for: "new-system", "system" }
-                    input {
-                        id: "new-system",
-                        required: true,
-                        placeholder: "e.g. riscv64-linux",
-                        value: "{new_system}",
-                        oninput: move |e| new_system.set(e.value()),
-                    }
-                    label { "builds on" }
-                    select {
-                        value: "{new_sys_machine}",
-                        onchange: move |e| new_sys_machine.set(e.value()),
-                        option { value: "", selected: new_sys_machine().is_empty(), "nobody" }
-                        for mn in &machine_names {
-                            option { value: "{mn}", selected: new_sys_machine() == *mn, "{mn}" }
+                    table { class: "record-table",
+                        thead {
+                            tr {
+                                th { "system" }
+                                th { "builds on" }
+                                th { "verification" }
+                                th { "last test" }
+                                th { class: "num", "" }
+                            }
                         }
-                    }
-                    span {}
-                    button { r#type: "submit", "Add system" }
-                }
-            }
-        }
-        section { class: "set",
-            h3 { "Machines" }
-            div {
-                p { class: "mute",
-                    "Cast connects with the configured SSH user and a pinned host key. Any IP address Cast reaches works (LAN or NetBird). Set a machine up with "
-                    code { "ci-builder setup" }
-                    ", or "
-                    code { "bresilla.nix.ciBuilder" }
-                    " on NixOS."
-                }
-                if machine_names.is_empty() {
-                    halo_plugin::kit::EmptyState { icon: "cpu", title: "No machines yet", hint: "Add a machine and assign a system to verify the builder." }
-                } else {
-                    div { class: "grid machines",
-                        for mname in &machine_names {
-                            if let Some(m) = machine_map.get(mname) {
+                        tbody {
+                            for sys in &all_systems {
                                 {
-                                    let assigned_systems: Vec<String> = system_owner
-                                        .iter()
-                                        .filter(|(_, owner)| *owner == mname)
-                                        .map(|(sys, _)| sys.clone())
-                                        .collect();
+                                    let on = system_owner.get(sys).cloned().unwrap_or_default();
+                                    let machine = machine_map.get(&on).copied();
+                                    let record = bstate
+                                        .capabilities
+                                        .get(&on)
+                                        .and_then(|m| m.get(sys));
+                                    let ver_status = match machine {
+                                        None => "unassigned".to_owned(),
+                                        Some(m) if m.host_key.is_empty() => "needs host key".to_owned(),
+                                        Some(m) if !m.enabled => "disabled".to_owned(),
+                                        Some(_) => match record {
+                                            Some(r) if r.ready => "ready".to_owned(),
+                                            Some(r) if r.current => r.status.clone(),
+                                            _ => "needs verification".to_owned(),
+                                        },
+                                    };
+                                    let ver_tone = match ver_status.as_str() {
+                                        "ready" => StatusTone::Ok,
+                                        "failed" => StatusTone::Fail,
+                                        "disabled" | "unassigned" => StatusTone::None,
+                                        _ => StatusTone::Warn,
+                                    };
+                                    let ver_error = if ver_status == "failed" {
+                                        record.and_then(|r| r.error.clone())
+                                    } else {
+                                        None
+                                    };
                                     let check_entry = bstate
                                         .check_results
-                                        .get(&format!("machine:{mname}"))
-                                        .cloned();
-                                    let hostkey_candidate = current
-                                        .hostkey_candidates
-                                        .get(mname)
-                                        .cloned();
-                                    let inspect_result = current
-                                        .builder_inspects
-                                        .get(mname)
-                                        .cloned();
-                                    let policy_cached = current
-                                        .builder_policies
-                                        .get(mname)
+                                        .get(&format!("system:{sys}"))
                                         .cloned();
                                     rsx! {
-                                        MachineTile {
-                                            key: "{mname}",
+                                        SystemRow {
+                                            key: "{sys}",
                                             store,
-                                            machine: (*m).clone(),
-                                            assigned_systems,
+                                            system: sys.clone(),
+                                            assigned: on,
+                                            machine_names: machine_names.clone(),
+                                            ver_status,
+                                            ver_tone,
+                                            ver_error,
                                             check_entry,
-                                            hostkey_candidate,
-                                            inspect_result,
-                                            policy_cached,
                                             transport: transport.clone(),
                                             on_flash,
                                         }
@@ -1086,63 +1033,123 @@ pub fn BuildersPage(
                         }
                     }
                 }
-                details { class: "reveal", open: auto_open_add,
-                    summary {
-                        Icon { name: "plus".to_owned(), size: 15 }
-                        "Add machine"
+            }
+        } else {
+            section { class: "set",
+                h3 { "Machines" }
+                div {
+                    p { class: "mute",
+                        "Use SSH with a pinned host key. Set up a machine with "
+                        code { "ci-builder setup" }
+                        ", or "
+                        code { "bresilla.nix.ciBuilder" }
+                        " on NixOS."
                     }
-                    div { class: "panel",
-                        form { class: "fields", onsubmit: on_add_machine,
-                            label { r#for: "new-name", "name" }
-                            input {
-                                id: "new-name",
-                                required: true,
-                                placeholder: "a-z 0-9 -",
-                                value: "{add_name}",
-                                oninput: move |e| add_name.set(e.value()),
+                    details { class: "reveal", open: auto_open_add,
+                        summary {
+                            Icon { name: "plus".to_owned(), size: 15 }
+                            "Add machine"
+                        }
+                        div { class: "panel",
+                            form { class: "fields", onsubmit: on_add_machine,
+                                label { r#for: "new-name", "name" }
+                                input {
+                                    id: "new-name",
+                                    required: true,
+                                    placeholder: "a-z 0-9 -",
+                                    value: "{add_name}",
+                                    oninput: move |e| add_name.set(e.value()),
+                                }
+                                label { r#for: "new-address", "address" }
+                                input {
+                                    id: "new-address",
+                                    required: true,
+                                    placeholder: "e.g. 10.20.3.8",
+                                    value: "{add_address}",
+                                    oninput: move |e| add_address.set(e.value()),
+                                }
+                                label { "ssh user" }
+                                input {
+                                    value: "{add_user}",
+                                    oninput: move |e| add_user.set(e.value()),
+                                }
+                                label { "SSH host public key" }
+                                input {
+                                    placeholder: "Fetch on first connection",
+                                    value: "{add_hostkey}",
+                                    oninput: move |e| add_hostkey.set(e.value()),
+                                }
+                                label { "build system" }
+                                input {
+                                    placeholder: "Auto-detect if unassigned",
+                                    value: "{add_system}",
+                                    oninput: move |e| add_system.set(e.value()),
+                                }
+                                label { "jobs" }
+                                input {
+                                    value: "{add_jobs}",
+                                    oninput: move |e| add_jobs.set(e.value()),
+                                }
+                                label { "speed" }
+                                input {
+                                    value: "{add_speed}",
+                                    oninput: move |e| add_speed.set(e.value()),
+                                }
+                                label { "features (comma separated)" }
+                                textarea { rows:2,aria_label:"Features, comma separated",
+                                    value: "{add_features}",
+                                    oninput: move |e| add_features.set(e.value()),
+                                }
+                                span {}
+                                button { r#type: "submit", "Add machine" }
                             }
-                            label { r#for: "new-address", "address" }
-                            input {
-                                id: "new-address",
-                                required: true,
-                                placeholder: "e.g. 10.20.3.8",
-                                value: "{add_address}",
-                                oninput: move |e| add_address.set(e.value()),
+                        }
+                    }
+                    if machine_names.is_empty() {
+                        halo_plugin::kit::EmptyState { icon: "cpu", title: "No machines yet", hint: "Add a machine and assign a system to verify the builder." }
+                    } else {
+                        div { class: "grid machines",
+                            for mname in &machine_names {
+                                if let Some(m) = machine_map.get(mname) {
+                                    {
+                                        let assigned_systems: Vec<String> = system_owner
+                                            .iter()
+                                            .filter(|(_, owner)| *owner == mname)
+                                            .map(|(sys, _)| sys.clone())
+                                            .collect();
+                                        let check_entry = bstate
+                                            .check_results
+                                            .get(&format!("machine:{mname}"))
+                                            .cloned();
+                                        let hostkey_candidate = current
+                                            .hostkey_candidates
+                                            .get(mname)
+                                            .cloned();
+                                        let inspect_result = current
+                                            .builder_inspects
+                                            .get(mname)
+                                            .cloned();
+                                        let policy_cached = current
+                                            .builder_policies
+                                            .get(mname)
+                                            .cloned();
+                                        rsx! {
+                                            MachineTile {
+                                                key: "{mname}",
+                                                store,
+                                                machine: (*m).clone(),
+                                                assigned_systems,
+                                                check_entry,
+                                                hostkey_candidate,
+                                                inspect_result,
+                                                policy_cached,
+                                                transport: transport.clone(),
+                                                on_flash,
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            label { "ssh user" }
-                            input {
-                                value: "{add_user}",
-                                oninput: move |e| add_user.set(e.value()),
-                            }
-                            label { "SSH host public key" }
-                            input {
-                                placeholder: "Fetch on first connection",
-                                value: "{add_hostkey}",
-                                oninput: move |e| add_hostkey.set(e.value()),
-                            }
-                            label { "build system" }
-                            input {
-                                placeholder: "Auto-detect if unassigned",
-                                value: "{add_system}",
-                                oninput: move |e| add_system.set(e.value()),
-                            }
-                            label { "jobs" }
-                            input {
-                                value: "{add_jobs}",
-                                oninput: move |e| add_jobs.set(e.value()),
-                            }
-                            label { "speed" }
-                            input {
-                                value: "{add_speed}",
-                                oninput: move |e| add_speed.set(e.value()),
-                            }
-                            label { "features" }
-                            input {
-                                value: "{add_features}",
-                                oninput: move |e| add_features.set(e.value()),
-                            }
-                            span {}
-                            button { r#type: "submit", "Add machine" }
                         }
                     }
                 }

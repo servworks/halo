@@ -37,30 +37,27 @@ pub(crate) fn PathDetailModal(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut history = use_signal(Vec::<String>::new);
-    let mut loaded_for = use_signal(|| Option::<(String, String)>::None);
     let mut quick_pin_open = use_signal(|| false);
     let mut pin_name = use_signal(String::new);
 
     let target_opt = inspect_path();
     let cname = cache.name.clone();
     let t_load = transport.clone();
-    use_effect(move || {
-        if let Some(sp) = inspect_path() {
-            let key = (cname.clone(), sp.clone());
-            if loaded_for().as_ref() != Some(&key) {
-                loaded_for.set(Some(key));
-                let client = t_load.clone();
-                let c_arg = cname.clone();
-                spawn(async move {
-                    let mut st = store.read().clone();
-                    st.load_path_detail(&client, c_arg, sp).await;
-                    store.write().path_detail = st.path_detail;
-                });
-            }
-        } else {
-            loaded_for.set(None);
-            history.set(Vec::new());
+    use_resource(move || {
+        let path = inspect_path();
+        let client = t_load.clone();
+        let c_arg = cname.clone();
+        async move {
             quick_pin_open.set(false);
+            if let Some(sp) = path {
+                store.write().path_detail = LoadState::Loading;
+                let mut st = BankStore::default();
+                st.load_path_detail(&client, c_arg, sp).await;
+                store.write().path_detail = st.path_detail;
+            } else {
+                history.set(Vec::new());
+                store.write().path_detail = LoadState::Idle;
+            }
         }
     });
 
@@ -410,7 +407,7 @@ pub(crate) fn CacheOciTab(
                                     span { class: "note", "{repo.manifests.len()} manifest(s) · {format_bytes(repo.total_bytes)}" }
                                 }
                                 div {
-                                    table {
+                                    table { class: "record-table",
                                         thead {
                                             tr {
                                                 th { "Tags / Digest" }
@@ -449,7 +446,7 @@ pub(crate) fn CacheOciTab(
                                                     );
                                                     rsx! {
                                                         tr {
-                                                            td {
+                                                            td { "data-label": "Tags / digest",
                                                                 div { class: "path-cell",
                                                                     div { class: "chips",
                                                                         for tag in &m.tags {
@@ -504,11 +501,11 @@ pub(crate) fn CacheOciTab(
                                                                     }
                                                                 }
                                                             }
-                                                            td { code { class: "tiny-code", "{m.media_type}" } }
-                                                            td { class: "num", "{m.layer_count}" }
-                                                            td { class: "num", "{format_bytes(m.size_bytes)}" }
-                                                            td { class: "mute", "{fmt_when(Some(&m.created_at))}" }
-                                                            td { class: "num",
+                                                            td { "data-label": "Media type", code { class: "tiny-code", "{m.media_type}" } }
+                                                            td { "data-label": "Layers", class: "num", "{m.layer_count}" }
+                                                            td { "data-label": "Size", class: "num", "{format_bytes(m.size_bytes)}" }
+                                                            td { "data-label": "Pushed", class: "mute", "{fmt_when(Some(&m.created_at))}" }
+                                                            td { "data-label": "", class: "num",
                                                                 div { class: "row-actions",
                                                                     CopyButton { text: pull_cmd, title: "Copy docker pull command".to_owned() }
                                                                     if is_admin {
@@ -585,7 +582,7 @@ pub(crate) fn CacheOciTab(
                                 if info.referrers.is_empty() {
                                     p { class: "mute", "No attached signatures, SBOMs, or provenance referrers." }
                                 } else {
-                                    table {
+                                    table { class: "record-table",
                                         thead {
                                             tr {
                                                 th { "Artifact type" }
@@ -597,15 +594,15 @@ pub(crate) fn CacheOciTab(
                                         tbody {
                                             for rf in &info.referrers {
                                                 tr {
-                                                    td {
+                                                    td { "data-label": "Artifact type",
                                                         Badge {
                                                             label: rf.artifact_type.clone().unwrap_or_else(|| rf.media_type.clone()),
                                                             tone: StatusTone::Ok,
                                                         }
                                                     }
-                                                    td { code { "{short_digest(&rf.digest, 22)}" } }
-                                                    td { class: "num", "{format_bytes(rf.size_bytes)}" }
-                                                    td {
+                                                    td { "data-label": "Digest", code { "{short_digest(&rf.digest, 22)}" } }
+                                                    td { "data-label": "Size", class: "num", "{format_bytes(rf.size_bytes)}" }
+                                                    td { "data-label": "Annotations",
                                                         if rf.annotations.is_empty() {
                                                             span { class: "mute", "—" }
                                                         } else {
@@ -643,7 +640,6 @@ pub(crate) fn CacheArtifactsTab(
     is_admin: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut loaded_cache = use_signal(String::new);
     let mut prefix_f = use_signal(String::new);
     let mut kind_f = use_signal(String::new);
     let mut platform_f = use_signal(String::new);
@@ -658,65 +654,46 @@ pub(crate) fn CacheArtifactsTab(
     let mut uploading = use_signal(|| false);
 
     let cname = cache.name.clone();
-    let t_eff = transport.clone();
-    use_effect(move || {
-        if loaded_cache() != cname {
-            loaded_cache.set(cname.clone());
-            let client = t_eff.clone();
-            let cn = cname.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_cache_artifacts(&client, cn, None, None, None).await;
-                store.write().cache_artifacts = st.cache_artifacts;
-            });
+    let client = transport.clone();
+    let mut run_filter = use_resource(move || {
+        let c = client.clone();
+        let name = cname.clone();
+        let prefix = prefix_f.peek().trim().to_owned();
+        let kind = kind_f.peek().trim().to_owned();
+        let platform = platform_f.peek().trim().to_owned();
+        async move {
+            store.write().cache_artifacts = LoadState::Loading;
+            let mut st = BankStore::default();
+            st.load_cache_artifacts(
+                &c,
+                name,
+                (!prefix.is_empty()).then_some(prefix),
+                (!kind.is_empty()).then_some(kind),
+                (!platform.is_empty()).then_some(platform),
+            )
+            .await;
+            store.write().cache_artifacts = st.cache_artifacts;
         }
     });
-
-    let run_filter = {
-        let client = transport.clone();
-        let cn = cache.name.clone();
-        move || {
-            let c = client.clone();
-            let name = cn.clone();
-            let pf = prefix_f();
-            let kf = kind_f();
-            let plf = platform_f();
-            spawn(async move {
-                let mut st = store.read().clone();
-                st.load_cache_artifacts(
-                    &c,
-                    name,
-                    (!pf.trim().is_empty()).then_some(pf),
-                    (!kf.trim().is_empty()).then_some(kf),
-                    (!plf.trim().is_empty()).then_some(plf),
-                )
-                .await;
-                store.write().cache_artifacts = st.cache_artifacts;
-            });
-        }
-    };
-    let rf_enter = run_filter.clone();
-    let rf_btn = run_filter;
-
     let current = store.read().clone();
 
     rsx! {
         div { class: "toolbar",
             div { class: "joined",
                 input {
-                    placeholder: "Prefix (e.g. ci/ or tools/)…",
+                    aria_label:"Artifact prefix",placeholder: "Prefix (e.g. ci/ or tools/)…",
                     value: "{prefix_f}",
                     oninput: move |e| prefix_f.set(e.value()),
                     onkeydown: move |e| {
                         if e.key() == Key::Enter {
-                            rf_enter();
+                            run_filter.restart();
                         }
                     },
                 }
                 button {
                     r#type: "button",
                     class: "ghost",
-                    onclick: move |_| rf_btn(),
+                    aria_label:"Filter artifacts",onclick: move |_| run_filter.restart(),
                     Icon { name: "search".to_owned(), size: 15 }
                 }
             }
@@ -724,23 +701,7 @@ pub(crate) fn CacheArtifactsTab(
                 value: "{kind_f}",
                 onchange: move |e| {
                     kind_f.set(e.value());
-                    let c = transport.clone();
-                    let name = cache.name.clone();
-                    let pf = prefix_f();
-                    let kf = e.value();
-                    let plf = platform_f();
-                    spawn(async move {
-                        let mut st = store.read().clone();
-                        st.load_cache_artifacts(
-                            &c,
-                            name,
-                            (!pf.trim().is_empty()).then_some(pf),
-                            (!kf.trim().is_empty()).then_some(kf),
-                            (!plf.trim().is_empty()).then_some(plf),
-                        )
-                        .await;
-                        store.write().cache_artifacts = st.cache_artifacts;
-                    });
+                    run_filter.restart();
                 },
                 option { value: "", "All kinds" }
                 option { value: "file", "file" }
@@ -749,7 +710,8 @@ pub(crate) fn CacheArtifactsTab(
             }
             input {
                 style: "max-width: 170px;",
-                placeholder: "Platform filter…",
+                aria_label:"Platform",placeholder: "Platform filter…",
+                onkeydown:move |e|if e.key()==Key::Enter{run_filter.restart();},
                 value: "{platform_f}",
                 oninput: move |e| platform_f.set(e.value()),
             }
@@ -870,7 +832,7 @@ pub(crate) fn CacheArtifactsTab(
                                 span { class: "note", "{items.len()} item(s)" }
                             }
                             div {
-                                table {
+                                table { class: "record-table",
                                     thead {
                                         tr {
                                             th { "Path" }
@@ -894,7 +856,7 @@ pub(crate) fn CacheArtifactsTab(
                                                 let c_del = transport.clone();
                                                 rsx! {
                                                     tr {
-                                                        td {
+                                                        td { "data-label": "Path",
                                                             div { class: "path-cell",
                                                                 a { href: "{dl_href}", target: "_blank", rel: "noopener", class: "pname", "{a.path}" }
                                                                 small {
@@ -904,7 +866,7 @@ pub(crate) fn CacheArtifactsTab(
                                                                 }
                                                             }
                                                         }
-                                                        td {
+                                                        td { "data-label": "Badges",
                                                             div { class: "chips",
                                                                 Badge { label: a.kind.clone(), tone: StatusTone::None }
                                                                 if a.immutable {
@@ -918,7 +880,7 @@ pub(crate) fn CacheArtifactsTab(
                                                                 }
                                                             }
                                                         }
-                                                        td {
+                                                        td { "data-label": "Checksums",
                                                             div { class: "hash-pills",
                                                                 if !a.sha256.is_empty() {
                                                                     span { class: "hash-pill", title: "SHA-256: {a.sha256}",
@@ -934,9 +896,9 @@ pub(crate) fn CacheArtifactsTab(
                                                                 }
                                                             }
                                                         }
-                                                        td { class: "num", "{format_bytes(a.size_bytes)}" }
-                                                        td { class: "mute", "{fmt_when(Some(&a.created_at))}" }
-                                                        td { class: "num",
+                                                        td { "data-label": "Size", class: "num", "{format_bytes(a.size_bytes)}" }
+                                                        td { "data-label": "Created", class: "mute", "{fmt_when(Some(&a.created_at))}" }
+                                                        td { "data-label": "", class: "num",
                                                             div { class: "row-actions",
                                                                 a { class: "btn ghost small", href: "{dl_href}", target: "_blank", rel: "noopener",
                                                                     Icon { name: "download".to_owned(), size: 14 }
@@ -1176,7 +1138,7 @@ pub(crate) fn CacheReleasesTab(
                                                 }
                                             }
                                             div {
-                                                table {
+                                                table { class: "record-table",
                                                     thead {
                                                         tr {
                                                             th { "Asset" }
@@ -1197,25 +1159,25 @@ pub(crate) fn CacheReleasesTab(
                                                                 );
                                                                 rsx! {
                                                                     tr {
-                                                                        td {
+                                                                        td { "data-label": "Asset",
                                                                             a { href: "{dl_href}", target: "_blank", rel: "noopener", b { "{a.name}" } }
                                                                         }
-                                                                        td {
+                                                                        td { "data-label": "Platform",
                                                                             if let Some(pl) = &a.platform {
                                                                                 span { class: "chip", "{pl}" }
                                                                             } else {
                                                                                 span { class: "mute", "—" }
                                                                             }
                                                                         }
-                                                                        td {
+                                                                        td { "data-label": "SHA-256",
                                                                             span { class: "hash-pill", title: "{a.sha256}",
                                                                                 code { "{short_digest(&a.sha256, 12)}" }
                                                                                 CopyButton { text: a.sha256.clone(), title: "Copy SHA-256".to_owned() }
                                                                             }
                                                                         }
-                                                                        td { class: "num", "{format_bytes(a.size_bytes)}" }
-                                                                        td { class: "mute", "{fmt_when(Some(&a.created_at))}" }
-                                                                        td { class: "num",
+                                                                        td { "data-label": "Size", class: "num", "{format_bytes(a.size_bytes)}" }
+                                                                        td { "data-label": "Published", class: "mute", "{fmt_when(Some(&a.created_at))}" }
+                                                                        td { "data-label": "", class: "num",
                                                                             a { class: "btn ghost small", href: "{dl_href}", target: "_blank", rel: "noopener",
                                                                                 Icon { name: "download".to_owned(), size: 14 }
                                                                             }
@@ -1339,7 +1301,7 @@ pub(crate) fn CacheLfsTab(
                                 span { class: "note", "{filtered.len()} object(s)" }
                             }
                             div {
-                                table {
+                                table { class: "record-table",
                                     thead {
                                         tr {
                                             th { "Repository" }
@@ -1361,17 +1323,17 @@ pub(crate) fn CacheLfsTab(
                                                 );
                                                 rsx! {
                                                     tr {
-                                                        td { span { class: "chip", "{obj.repo}" } }
-                                                        td {
+                                                        td { "data-label": "Repository", span { class: "chip", "{obj.repo}" } }
+                                                        td { "data-label": "OID",
                                                             span { class: "hash-pill", title: "{obj.oid}",
                                                                 code { "{short_digest(&obj.oid, 20)}" }
                                                                 CopyButton { text: obj.oid.clone(), title: "Copy OID".to_owned() }
                                                             }
                                                         }
-                                                        td { class: "num", "{format_bytes(obj.size_bytes)}" }
-                                                        td { class: "mute", "{obj.created_by.as_deref().unwrap_or(\"—\")}" }
-                                                        td { class: "mute", "{fmt_when(Some(&obj.created_at))}" }
-                                                        td { class: "num",
+                                                        td { "data-label": "Size", class: "num", "{format_bytes(obj.size_bytes)}" }
+                                                        td { "data-label": "Uploaded by", class: "mute", "{obj.created_by.as_deref().unwrap_or(\"—\")}" }
+                                                        td { "data-label": "Created", class: "mute", "{fmt_when(Some(&obj.created_at))}" }
+                                                        td { "data-label": "", class: "num",
                                                             a { class: "btn ghost small", href: "{dl_href}", target: "_blank", rel: "noopener",
                                                                 Icon { name: "download".to_owned(), size: 14 }
                                                             }
