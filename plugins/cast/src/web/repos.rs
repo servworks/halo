@@ -1,8 +1,8 @@
 //! Repositories Home, Owner, and Repo Detail views.
 
 use crate::protocol::{
-    AddRepoReq, DispatchRunReq, RepoSummary, RunSummary, TriggerRefReq, TriggerRunReq,
-    is_active_status,
+    AddRepoReq, DispatchRunReq, RepoSummary, RunSummary, TriggerRepoReq, TriggerRunReq,
+    UpdateRepoReq, is_active_status,
 };
 use crate::state::{CastStore, Folder, LoadState};
 use crate::web::{
@@ -176,6 +176,17 @@ pub fn ReposRouter(
                         is_admin,
                         route,
                         live_enabled,
+                        on_flash,
+                    }
+                },
+                RepoTab::Refs => rsx! {
+                    RepoRefsView {
+                        store,
+                        repo,
+                        all_runs: ov.runs,
+                        transport,
+                        is_admin,
+                        route,
                         on_flash,
                     }
                 },
@@ -613,7 +624,32 @@ fn RepoDetailView(
         }
     });
     let mut trig_commit = use_signal(String::new);
+    let mut trig_attrs = use_signal(String::new);
+    let mut trig_priority = use_signal(String::new);
+    let mut trig_force = use_signal(|| false);
     let mut dispatch_inputs = use_signal(BTreeMap::<String, String>::new);
+
+    // Edit repository signals.
+    let mut edit_url = use_signal(|| repo.url.clone());
+    let mut edit_branch = use_signal(|| repo.default_branch.clone());
+    let mut edit_poll = use_signal(|| repo.poll_interval.to_string());
+    let mut edit_private = use_signal(|| repo.private);
+    let mut edit_desc = use_signal(|| repo.description.clone().unwrap_or_default());
+    let mut edit_priority = use_signal(|| {
+        repo.default_priority
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    });
+    let mut edit_build_timeout = use_signal(|| {
+        repo.build_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    });
+    let mut edit_retention_runs = use_signal(|| {
+        repo.retention_runs_per_repo
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    });
 
     // Load per-repo runs history (and repo settings if admin for dispatch inputs).
     let full_for_load = repo.full_name.clone();
@@ -741,11 +777,14 @@ fn RepoDetailView(
     } else {
         format!("?branch={}", encode_segment(&badge_branch_trim))
     };
-    let badge_rel = format!(
-        "/bff/v1/cast/badge/{}/{}.svg{badge_qs}",
-        encode_segment(&repo.owner),
-        encode_segment(&repo.name)
-    );
+    let badge_repo_path = crate::protocol::repo_path(&repo.full_name).unwrap_or_else(|| {
+        format!(
+            "{}/{}",
+            encode_segment(&repo.owner),
+            encode_segment(&repo.name)
+        )
+    });
+    let badge_rel = format!("/bff/v1/cast/badge/{badge_repo_path}.svg{badge_qs}");
     let badge_abs = format!(
         "https://cast.bresilla.com/badge/{}/{}.svg{badge_qs}",
         repo.owner, repo.name
@@ -765,6 +804,9 @@ fn RepoDetailView(
     let o_trig = repo.owner.clone();
     let n_trig = repo.name.clone();
     let c_trig = transport.clone();
+
+    let full_edit = repo.full_name.clone();
+    let c_edit = transport.clone();
 
     let full_toggle = repo.full_name.clone();
     let next_enabled = !repo.enabled;
@@ -825,6 +867,13 @@ fn RepoDetailView(
                         owner: o_tab.clone(),
                         name: n_tab.clone(),
                         tab: RepoTab::Rules,
+                    });
+                } else if tid == "refs" {
+                    route.set(RepoRoute::Repo {
+                        forge: f_tab.clone(),
+                        owner: o_tab.clone(),
+                        name: n_tab.clone(),
+                        tab: RepoTab::Refs,
                     });
                 }
             },
@@ -919,7 +968,7 @@ fn RepoDetailView(
                                     }
                                     let req = DispatchRunReq {
                                         inputs: map,
-                                        r#ref: None,
+                                        ..Default::default()
                                     };
                                     spawn(async move {
                                         let mut st = store.read().clone();
@@ -998,15 +1047,33 @@ fn RepoDetailView(
                                 let f = f_ref_trig.clone();
                                 let o = o_ref_trig.clone();
                                 let n = n_ref_trig.clone();
+                                let ref_val = trig_ref().trim().to_owned();
                                 let commit_val = trig_commit().trim().to_owned();
-                                let req = TriggerRefReq {
-                                    kind: trig_kind(),
-                                    r#ref: trig_ref().trim().to_owned(),
+                                let attrs: Vec<String> = trig_attrs()
+                                    .split(',')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                                    .collect();
+                                let priority = trig_priority().trim().parse::<i32>().ok();
+                                let (branch, tag) = if trig_kind() == "tag" {
+                                    (None, (!ref_val.is_empty()).then_some(ref_val))
+                                } else {
+                                    ((!ref_val.is_empty()).then_some(ref_val), None)
+                                };
+                                let req = TriggerRepoReq {
+                                    r#ref: None,
+                                    branch,
+                                    tag,
                                     commit: (!commit_val.is_empty()).then_some(commit_val),
+                                    attributes: attrs,
+                                    inputs: BTreeMap::new(),
+                                    priority,
+                                    force_rebuild: trig_force(),
                                 };
                                 spawn(async move {
                                     let mut st = store.read().clone();
-                                    match st.trigger_ref(&client, &full, req).await {
+                                    match st.trigger_repo(&client, &full, req).await {
                                         Ok(res) => {
                                             if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
                                                 st.load_run(&client, run_id.clone()).await;
@@ -1028,7 +1095,7 @@ fn RepoDetailView(
                             select {
                                 value: "{trig_kind}",
                                 onchange: move |e| trig_kind.set(e.value()),
-                                option { value: "push", selected: trig_kind() == "push", "push (branch)" }
+                                option { value: "push", selected: trig_kind() == "push", "branch" }
                                 option { value: "tag", selected: trig_kind() == "tag", "tag" }
                             }
                             label { "ref" }
@@ -1044,8 +1111,100 @@ fn RepoDetailView(
                                 value: "{trig_commit}",
                                 oninput: move |e| trig_commit.set(e.value()),
                             }
+                            label { "attributes (optional)" }
+                            input {
+                                placeholder: "comma-separated attrs",
+                                value: "{trig_attrs}",
+                                oninput: move |e| trig_attrs.set(e.value()),
+                            }
+                            label { "priority (optional)" }
+                            input {
+                                placeholder: "0",
+                                value: "{trig_priority}",
+                                oninput: move |e| trig_priority.set(e.value()),
+                            }
+                            label { "force rebuild" }
+                            label { class: "check",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: trig_force(),
+                                    onchange: move |e| trig_force.set(e.checked()),
+                                }
+                                " bypass action cache"
+                            }
                             span {}
-                            button { r#type: "submit", class: "small", "Trigger ref" }
+                            button { r#type: "submit", class: "small", "Trigger build" }
+                        }
+                    }
+                }
+            }
+            if is_admin {
+                details { class: "reveal ghost",
+                    summary {
+                        Icon { name: "settings".to_owned(), size: 14 }
+                        "Edit repo"
+                    }
+                    div { class: "panel",
+                        form {
+                            class: "fields",
+                            onsubmit: move |e: Event<FormData>| {
+                                e.prevent_default();
+                                let client = c_edit.clone();
+                                let full = full_edit.clone();
+                                let desc_val = edit_desc().trim().to_owned();
+                                let req = UpdateRepoReq {
+                                    url: {
+                                        let v = edit_url().trim().to_owned();
+                                        (!v.is_empty()).then_some(v)
+                                    },
+                                    default_branch: {
+                                        let v = edit_branch().trim().to_owned();
+                                        (!v.is_empty()).then_some(v)
+                                    },
+                                    poll_interval_secs: edit_poll().trim().parse::<u64>().ok(),
+                                    private: Some(edit_private()),
+                                    description: Some((!desc_val.is_empty()).then_some(desc_val)),
+                                    default_priority: Some(edit_priority().trim().parse::<i32>().ok()),
+                                    build_timeout_secs: Some(edit_build_timeout().trim().parse::<i64>().ok()),
+                                    retention_runs_per_repo: Some(edit_retention_runs().trim().parse::<i32>().ok()),
+                                    ..Default::default()
+                                };
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.update_repo(&client, &full, req).await {
+                                        Ok(res) => {
+                                            store.set(st);
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(err) => on_flash.call(Flash::error(err.message)),
+                                    }
+                                });
+                            },
+                            label { "git URL" }
+                            input { value: "{edit_url}", oninput: move |e| edit_url.set(e.value()) }
+                            label { "default branch" }
+                            input { value: "{edit_branch}", oninput: move |e| edit_branch.set(e.value()) }
+                            label { "poll interval (s)" }
+                            input { value: "{edit_poll}", oninput: move |e| edit_poll.set(e.value()) }
+                            label { "visibility" }
+                            label { class: "check",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: edit_private(),
+                                    onchange: move |e| edit_private.set(e.checked()),
+                                }
+                                " private repository"
+                            }
+                            label { "description" }
+                            input { value: "{edit_desc}", oninput: move |e| edit_desc.set(e.value()) }
+                            label { "default priority" }
+                            input { placeholder: "0", value: "{edit_priority}", oninput: move |e| edit_priority.set(e.value()) }
+                            label { "build timeout (s)" }
+                            input { placeholder: "default", value: "{edit_build_timeout}", oninput: move |e| edit_build_timeout.set(e.value()) }
+                            label { "retain runs" }
+                            input { placeholder: "default", value: "{edit_retention_runs}", oninput: move |e| edit_retention_runs.set(e.value()) }
+                            span {}
+                            button { r#type: "submit", class: "small", "Save changes" }
                         }
                     }
                 }
@@ -1313,6 +1472,415 @@ fn RepoDetailView(
                                             }
                                             td { "data-label": "Started", span { class: "mute", "{fmt_when(&b.created_at)}" } }
                                             td { "data-label": "Duration", class: "num", "{took}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RepoRefsView(
+    mut store: Signal<CastStore>,
+    repo: RepoSummary,
+    all_runs: Vec<RunSummary>,
+    transport: BrowserTransport,
+    is_admin: bool,
+    mut route: Signal<RepoRoute>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut loaded_for = use_signal(String::new);
+    let mut loading = use_signal(|| false);
+    let forge = if repo.forge.is_empty() {
+        "pull_based".to_owned()
+    } else {
+        repo.forge.clone()
+    };
+    let runs = repo_runs_for(&repo, &all_runs);
+    let latest_failed = runs
+        .first()
+        .is_some_and(|l| status_tone(&l.status) == StatusTone::Fail);
+    let tabs = repo_band_tabs(is_admin, RepoTab::Refs, Some(runs.len()), latest_failed);
+
+    let full_load = repo.full_name.clone();
+    let t_load = transport.clone();
+    use_effect(move || {
+        if loaded_for() != full_load {
+            loaded_for.set(full_load.clone());
+            loading.set(true);
+            let client = t_load.clone();
+            let full = full_load.clone();
+            spawn(async move {
+                let mut st = CastStore::default();
+                let _ = st.load_repo_refs(&client, &full).await;
+                let _ = st.load_repo_flake_inputs(&client, &full).await;
+                let _ = st.load_repo_schedules(&client, &full).await;
+                let mut current = store.write();
+                if let Some(r) = st.repo_refs.remove(&full) {
+                    current.repo_refs.insert(full.clone(), r);
+                }
+                if let Some(f) = st.repo_flake_inputs.remove(&full) {
+                    current.repo_flake_inputs.insert(full.clone(), f);
+                }
+                if let Some(s) = st.repo_schedules.remove(&full) {
+                    current.repo_schedules.insert(full, s);
+                }
+                loading.set(false);
+            });
+        }
+    });
+
+    let current = store.read().clone();
+    let refs_page = current.repo_refs.get(&repo.full_name).cloned();
+    let flake_snap = current.repo_flake_inputs.get(&repo.full_name).cloned();
+    let schedules = current
+        .repo_schedules
+        .get(&repo.full_name)
+        .cloned()
+        .unwrap_or_default();
+
+    let f_crumb = forge.clone();
+    let f_tab = forge.clone();
+    let o_tab = repo.owner.clone();
+    let n_tab = repo.name.clone();
+
+    rsx! {
+        PageBand {
+            title: repo.name.clone(),
+            icon: "repo".to_owned(),
+            crumbs: super::folder_crumbs(&repo.owner),
+            tabs,
+            on_crumb: move |tgt: String| {
+                if tgt == "home" {
+                    route.set(RepoRoute::Home);
+                } else if let Some(path) = tgt.strip_prefix("folder:") {
+                    route.set(RepoRoute::Owner {
+                        forge: f_crumb.clone(),
+                        owner: path.to_owned(),
+                    });
+                }
+            },
+            on_tab: move |tid: String| {
+                if tid == "builds" {
+                    route.set(RepoRoute::Repo {
+                        forge: f_tab.clone(),
+                        owner: o_tab.clone(),
+                        name: n_tab.clone(),
+                        tab: RepoTab::Builds,
+                    });
+                } else if tid == "rules" && is_admin {
+                    route.set(RepoRoute::Repo {
+                        forge: f_tab.clone(),
+                        owner: o_tab.clone(),
+                        name: n_tab.clone(),
+                        tab: RepoTab::Rules,
+                    });
+                }
+            },
+        }
+        section { class: "set",
+            h3 {
+                "Branches & Tags"
+                if let Some(ref p) = refs_page {
+                    span { class: "note", "{p.total} refs" }
+                }
+            }
+            div {
+                if loading() && refs_page.is_none() {
+                    div { class: "empty", "Loading refs…" }
+                } else if let Some(page) = refs_page {
+                    if page.items.is_empty() {
+                        div { class: "empty", "No branches or tags discovered yet." }
+                    } else {
+                        table { class: "record-table",
+                            thead {
+                                tr {
+                                    th { "kind" }
+                                    th { "ref" }
+                                    th { "commit" }
+                                    th { "latest build" }
+                                    th { class: "num", "" }
+                                }
+                            }
+                            tbody {
+                                for item in page.items {
+                                    {
+                                        let short_oid: String = item.commit_oid.chars().take(10).collect();
+                                        let full_trig = repo.full_name.clone();
+                                        let ref_kind = item.kind.clone();
+                                        let ref_name = item.name.clone();
+                                        let f_t = forge.clone();
+                                        let o_t = repo.owner.clone();
+                                        let n_t = repo.name.clone();
+                                        let c_t = transport.clone();
+                                        let f_run = forge.clone();
+                                        let o_run = repo.owner.clone();
+                                        let n_run = repo.name.clone();
+                                        rsx! {
+                                            tr {
+                                                td { "data-label": "Kind", Badge { label: item.kind.clone(), tone: StatusTone::None } }
+                                                td { "data-label": "Ref", code { "{item.name}" } }
+                                                td { "data-label": "Commit",
+                                                    if short_oid.is_empty() { "—" } else { code { "{short_oid}" } }
+                                                }
+                                                td { "data-label": "Latest build",
+                                                    if let Some(rid) = item.latest_run_id.clone() {
+                                                        {
+                                                            let st_label = item
+                                                                .latest_run_status
+                                                                .clone()
+                                                                .unwrap_or_else(|| "unknown".to_owned());
+                                                            let rid_click = rid.clone();
+                                                            rsx! {
+                                                                a {
+                                                                    href: "#tab=build:{rid}:{repo.full_name}",
+                                                                    onclick: move |e| {
+                                                                        e.prevent_default();
+                                                                        route.set(RepoRoute::Build {
+                                                                            forge: f_run.clone(),
+                                                                            owner: o_run.clone(),
+                                                                            name: n_run.clone(),
+                                                                            run_id: rid_click.clone(),
+                                                                        });
+                                                                    },
+                                                                    Badge { label: st_label.clone(), tone: status_tone(&st_label) }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        span { class: "mute", "—" }
+                                                    }
+                                                }
+                                                td { "data-label": "", class: "num",
+                                                    if is_admin && repo.enabled {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                let client = c_t.clone();
+                                                                let full = full_trig.clone();
+                                                                let (branch, tag) = if ref_kind == "tag" {
+                                                                    (None, Some(ref_name.clone()))
+                                                                } else {
+                                                                    (Some(ref_name.clone()), None)
+                                                                };
+                                                                let req = TriggerRepoReq {
+                                                                    branch,
+                                                                    tag,
+                                                                    ..Default::default()
+                                                                };
+                                                                let f = f_t.clone();
+                                                                let o = o_t.clone();
+                                                                let n = n_t.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.trigger_repo(&client, &full, req).await {
+                                                                        Ok(res) => {
+                                                                            if let Some(run_id) = res.redirect.clone().filter(|s| !s.is_empty()) {
+                                                                                st.load_run(&client, run_id.clone()).await;
+                                                                                route.set(RepoRoute::Build {
+                                                                                    forge: f,
+                                                                                    owner: o,
+                                                                                    name: n,
+                                                                                    run_id,
+                                                                                });
+                                                                            }
+                                                                            store.set(st);
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Build"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "empty", "No refs available." }
+                }
+            }
+        }
+        section { class: "set",
+            h3 {
+                "Flake inputs"
+                if let Some(ref snap) = flake_snap {
+                    span { class: "note", "{snap.inputs.len()} locked" }
+                }
+            }
+            div {
+                if let Some(snap) = flake_snap {
+                    if let Some(diff) = &snap.diff {
+                        if !diff.changed.is_empty() {
+                            div { class: "chips", style: "margin-bottom: 8px;",
+                                for ch in &diff.changed {
+                                    span { class: "chip",
+                                        "{ch.name}: "
+                                        "{ch.from_rev.as_deref().unwrap_or(\"—\").chars().take(7).collect::<String>()} → "
+                                        "{ch.to_rev.as_deref().unwrap_or(\"—\").chars().take(7).collect::<String>()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if snap.inputs.is_empty() {
+                        div { class: "empty", "No flake.lock inputs recorded yet." }
+                    } else {
+                        table { class: "record-table",
+                            thead {
+                                tr {
+                                    th { "input" }
+                                    th { "source" }
+                                    th { "rev" }
+                                    th { "scope" }
+                                }
+                            }
+                            tbody {
+                                for (iname, node) in snap.inputs {
+                                    {
+                                        let src = node.url.clone().or_else(|| {
+                                            match (&node.owner, &node.repo) {
+                                                (Some(o), Some(r)) => Some(format!("{}:{o}/{r}", node.kind.as_deref().unwrap_or("git"))),
+                                                _ => node.kind.clone(),
+                                            }
+                                        }).unwrap_or_else(|| "—".to_owned());
+                                        let short_rev: String = node
+                                            .rev
+                                            .as_deref()
+                                            .unwrap_or("")
+                                            .chars()
+                                            .take(12)
+                                            .collect();
+                                        rsx! {
+                                            tr {
+                                                td { "data-label": "Input", code { "{iname}" } }
+                                                td { "data-label": "Source", span { class: "mute", "{src}" } }
+                                                td { "data-label": "Rev",
+                                                    if short_rev.is_empty() { "—" } else { code { "{short_rev}" } }
+                                                }
+                                                td { "data-label": "Scope",
+                                                    Badge {
+                                                        label: if node.direct { "direct" } else { "transitive" },
+                                                        tone: if node.direct { StatusTone::Ok } else { StatusTone::None },
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "empty", "No flake inputs snapshot recorded." }
+                }
+            }
+        }
+        section { class: "set",
+            h3 {
+                "Schedules"
+                span { class: "note", "{schedules.len()} configured" }
+            }
+            div {
+                if schedules.is_empty() {
+                    div { class: "empty", "No schedules configured in .cast.lua." }
+                } else {
+                    table { class: "record-table",
+                        thead {
+                            tr {
+                                th { "name" }
+                                th { "cron" }
+                                th { "branch" }
+                                th { "state" }
+                                th { "next run" }
+                                th { class: "num", "" }
+                            }
+                        }
+                        tbody {
+                            for sc in schedules {
+                                {
+                                    let sname_toggle = sc.name.clone();
+                                    let sname_fire = sc.name.clone();
+                                    let full_toggle = repo.full_name.clone();
+                                    let full_fire = repo.full_name.clone();
+                                    let c_toggle = transport.clone();
+                                    let c_fire = transport.clone();
+                                    let paused = sc.paused;
+                                    rsx! {
+                                        tr {
+                                            td { "data-label": "Name", strong { "{sc.name}" } }
+                                            td { "data-label": "Cron", code { "{sc.cron}" } }
+                                            td { "data-label": "Branch", "{sc.branch}" }
+                                            td { "data-label": "State",
+                                                Badge {
+                                                    label: if paused { "paused" } else { "active" },
+                                                    tone: if paused { StatusTone::Warn } else { StatusTone::Ok },
+                                                }
+                                            }
+                                            td { "data-label": "Next run",
+                                                span { class: "mute", "{sc.next_fire_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
+                                            }
+                                            td { "data-label": "", class: "num",
+                                                if is_admin {
+                                                    span { class: "actions",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                let client = c_toggle.clone();
+                                                                let full = full_toggle.clone();
+                                                                let sname = sname_toggle.clone();
+                                                                let act = if paused { "resume" } else { "pause" };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.schedule_action(&client, &full, &sname, act).await {
+                                                                        Ok(res) => {
+                                                                            if let Some(list) = st.repo_schedules.remove(&full) {
+                                                                                store.write().repo_schedules.insert(full, list);
+                                                                            }
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            if paused { "Resume" } else { "Pause" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                let client = c_fire.clone();
+                                                                let full = full_fire.clone();
+                                                                let sname = sname_fire.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.schedule_action(&client, &full, &sname, "fire").await {
+                                                                        Ok(res) => {
+                                                                            store.write().overview = st.overview;
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Fire now"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

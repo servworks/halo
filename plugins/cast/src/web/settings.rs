@@ -1,14 +1,15 @@
 //! Settings view: Cast health, Live Prometheus metrics, Accounts, Daemon secrets, Job secrets, and Pin claims.
 
 use crate::protocol::{
-    DAEMON_SECRET_FIELDS, DaemonSecretStatus, PinClaim, PutSecretReq, parse_secret_refs,
+    CreateCastTokenReq, CreateCastWebhookReq, DAEMON_SECRET_FIELDS, DaemonSecretStatus, PinClaim,
+    PutSecretReq, parse_secret_refs,
 };
 use crate::state::{CastStore, LoadState};
 use crate::web::fmt_when;
 use dioxus::prelude::*;
 use halo_core::format::format_count;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, PageBand, StatusDot},
+    kit::{Badge, ConfirmButton, CopyButton, Icon, PageBand, StatusDot},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -30,7 +31,17 @@ fn PinClaimRow(
 
     rsx! {
         tr {
-            td { "data-label": "Pin key", code { "{pin.key}" } }
+            td { "data-label": "Pin",
+                if let Some(name) = &pin.pin_name {
+                    strong { "{name}" }
+                    if name != &pin.key {
+                        " "
+                        code { class: "mute", "{pin.key}" }
+                    }
+                } else {
+                    code { "{pin.key}" }
+                }
+            }
             td { "data-label": "Owner repo",
                 if pin.repo.is_empty() {
                     span { class: "mute", "unclaimed" }
@@ -38,18 +49,18 @@ fn PinClaimRow(
                     code { "{pin.repo}" }
                 }
             }
-            td { "data-label": "Store path",
-                if let Some(cache) = &pin.cache {
-                    Badge { label: cache.clone(), tone: StatusTone::None }
+            td { "data-label": "Endpoint / cache",
+                if let Some(ep) = pin.endpoint.as_ref().or(pin.cache.as_ref()) {
+                    Badge { label: ep.clone(), tone: StatusTone::None }
                     " "
                 }
                 if let Some(sp) = &pin.store_path {
                     code { class: "mute", "{sp}" }
-                } else if pin.cache.is_none() {
+                } else if pin.endpoint.is_none() && pin.cache.is_none() {
                     span { class: "mute", "—" }
                 }
             }
-            td { "data-label": "Updated", class: "mute", "{pin.updated_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
+            td { "data-label": "Claimed", class: "mute", "{pin.updated_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}" }
             td { "data-label": "", class: "num",
                 span { class: "actions",
                     form {
@@ -135,8 +146,22 @@ pub fn SettingsPage(
     let mut sec_repo = use_signal(String::new);
     let mut filter_scope = use_signal(|| "global".to_owned());
 
+    let mut tok_subject = use_signal(String::new);
+    let mut tok_name = use_signal(String::new);
+    let mut tok_validity = use_signal(|| "30d".to_owned());
+    let mut tok_admin = use_signal(|| false);
+    let mut tok_read = use_signal(|| "*".to_owned());
+    let mut tok_trigger = use_signal(String::new);
+    let mut created_token = use_signal(|| Option::<String>::None);
+
+    let mut wh_url = use_signal(String::new);
+    let mut wh_repo = use_signal(String::new);
+    let mut wh_format = use_signal(|| "generic".to_owned());
+    let mut wh_events = use_signal(|| "run.succeeded, run.failed".to_owned());
+    let mut wh_secret = use_signal(String::new);
+
     let page = match section.as_str() {
-        "jobs" | "service" | "pins" => section.as_str(),
+        "jobs" | "service" | "pins" | "tokens" | "webhooks" => section.as_str(),
         _ => "overview",
     };
     let client = transport.clone();
@@ -167,9 +192,20 @@ pub fn SettingsPage(
                         st.load_pins(&c).await;
                         store.write().pins = st.pins;
                     }
+                    "tokens" => {
+                        st.load_tokens(&c).await;
+                        store.write().tokens = st.tokens;
+                    }
+                    "webhooks" => {
+                        st.load_webhooks(&c).await;
+                        store.write().webhooks = st.webhooks;
+                    }
                     _ => {
                         st.load_metrics(&c).await;
-                        store.write().metrics = st.metrics;
+                        st.load_analytics_overview(&c, Some(14)).await;
+                        let mut current = store.write();
+                        current.metrics = st.metrics;
+                        current.analytics = st.analytics;
                     }
                 }
             }
@@ -212,6 +248,7 @@ pub fn SettingsPage(
                     name: (*n).to_owned(),
                     label: (*l).to_owned(),
                     saved: false,
+                    updated_at: None,
                 })
                 .collect()
         });
@@ -317,15 +354,32 @@ pub fn SettingsPage(
     let c_clear_pin = transport.clone();
     let c_refresh_metrics = transport.clone();
     let c_refresh_pins = transport.clone();
+    let c_gc_dry = transport.clone();
+    let c_gc_run = transport.clone();
+    let c_create_tok = transport.clone();
+    let c_create_wh = transport.clone();
 
     let metrics_opt = current.metrics.data().cloned();
+    let analytics_opt = current.analytics.data().cloned();
     let pins_opt = current.pins.data().cloned();
+    let tokens_opt = current.tokens.data().cloned();
+    let webhooks_opt = current.webhooks.data().cloned();
 
     rsx! {
         PageBand {
             title: "Settings".to_owned(),
             icon: "settings".to_owned(),
-            tabs: halo_plugin::kit::BandTab::sections(page,&[("overview","Overview","activity"),("jobs","Job secrets","key"),("service","Service credentials","shield"),("pins","Pin claims","pin")]),
+            tabs: halo_plugin::kit::BandTab::sections(
+                page,
+                &[
+                    ("overview", "Overview", "activity"),
+                    ("jobs", "Job secrets", "key"),
+                    ("service", "Service credentials", "shield"),
+                    ("pins", "Pin claims", "pin"),
+                    ("tokens", "Tokens", "key"),
+                    ("webhooks", "Webhooks", "push"),
+                ],
+            ),
             on_tab: move |id: String| on_section.call(if id == "overview"{"settings".into()} else {format!("settings:{id}")}),
             summary: rsx! {
                 Badge { label: format!("Cast {health_status}"), tone: running_tone }
@@ -421,6 +475,58 @@ pub fn SettingsPage(
                         dd { "may run things" }
                     }
                 }
+                div { class: "tile",
+                    h3 { "Analytics (14d) & GC" }
+                    if let Some(a) = analytics_opt {
+                        dl {
+                            dt { "runs" }
+                            dd { "{a.totals.runs} total · {a.totals.runs_succeeded} ok · {a.totals.runs_failed} failed" }
+                            dt { "cache hit rate" }
+                            dd { "{(a.cache_hit_rates.nix_cache_hit_rate * 100.0).round() as u64}% nix · {(a.cache_hit_rates.reuse_hit_rate * 100.0).round() as u64}% reuse" }
+                            if let Some(p50) = a.duration_ms.p50_ms {
+                                dt { "p50 / p95" }
+                                dd { "{p50 / 1000}s / {a.duration_ms.p95_ms.unwrap_or(0) / 1000}s" }
+                            }
+                        }
+                    } else {
+                        span { class: "mute", "Loading analytics…" }
+                    }
+                    div { class: "foot",
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| {
+                                let client = c_gc_dry.clone();
+                                spawn(async move {
+                                    match CastStore::default().run_gc(&client, true).await {
+                                        Ok(r) => on_flash.call(Flash::info(format!(
+                                            "GC dry run: {} runs, {} logs, {} dirs, {} artifacts",
+                                            r.runs, r.logs, r.directories, r.artifacts
+                                        ))),
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            },
+                            "GC dry-run"
+                        }
+                        ConfirmButton {
+                            label: "Run GC".to_owned(),
+                            class: "danger small".to_owned(),
+                            on_confirm: move |_| {
+                                let client = c_gc_run.clone();
+                                spawn(async move {
+                                    match CastStore::default().run_gc(&client, false).await {
+                                        Ok(r) => on_flash.call(Flash::success(format!(
+                                            "GC reclaimed {} runs, {} logs, {} dirs, {} artifacts",
+                                            r.runs, r.logs, r.directories, r.artifacts
+                                        ))),
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
             }
         } else if page == "service" {
             if let LoadState::Error(e)=&current.daemon_secrets{div{class:"card fail","{e.message}"}} else if current.daemon_secrets.data().is_none(){div{class:"card mute","Loading credential status…"}} else {
@@ -428,7 +534,7 @@ pub fn SettingsPage(
                     h3 { StatusDot { tone: daemon_tone } "Service credentials" }
                     div {
                         p { class: "mute",
-                            "Saving restarts Cast with them; an empty field keeps what is saved, and nothing saved is shown again."
+                            "Stored encrypted in Cast via HTTP API; an empty field keeps what is saved, and nothing saved is shown again."
                         }
                         form { class: "fields secrets", onsubmit: on_save_daemon,
                             label { r#for: "secret-bank-token",
@@ -508,7 +614,7 @@ pub fn SettingsPage(
                                 }
                             }
                             span {}
-                            button { r#type: "submit", "Save and restart Cast" }
+                            button { r#type: "submit", "Save credentials" }
                         }
                         details { class: "reveal ghost",
                             summary {
@@ -688,6 +794,327 @@ pub fn SettingsPage(
                     } else if let LoadState::Error(e)=&current.secrets{div{class:"fail","{e.message}"}} else {div{class:"mute","Loading job secrets…"}}
                 }
             }
+        } else if page == "tokens" {
+            section { class: "set",
+                h3 {
+                    "API Tokens"
+                    if let Some(ref list) = tokens_opt {
+                        span { class: "note", "{list.len()} issued" }
+                    }
+                }
+                div {
+                    if let Some(raw_tok) = created_token() {
+                        div { class: "flash ok",
+                            span { "Copy your new token now (shown once): " }
+                            code { "{raw_tok}" }
+                            " "
+                            CopyButton { text: raw_tok, title: "Copy token".to_owned() }
+                        }
+                    }
+                    details { class: "reveal",
+                        summary {
+                            Icon { name: "plus".to_owned(), size: 15 }
+                            "Issue token"
+                        }
+                        div { class: "panel",
+                            form {
+                                class: "fields",
+                                onsubmit: move |e: Event<FormData>| {
+                                    e.prevent_default();
+                                    let client = c_create_tok.clone();
+                                    let split_csv = |s: &str| -> Vec<String> {
+                                        s.split(',')
+                                            .map(str::trim)
+                                            .filter(|x| !x.is_empty())
+                                            .map(str::to_owned)
+                                            .collect()
+                                    };
+                                    let req = CreateCastTokenReq {
+                                        subject: tok_subject().trim().to_owned(),
+                                        name: {
+                                            let n = tok_name().trim().to_owned();
+                                            (!n.is_empty()).then_some(n)
+                                        },
+                                        validity: {
+                                            let v = tok_validity().trim().to_owned();
+                                            (!v.is_empty()).then_some(v)
+                                        },
+                                        admin: tok_admin(),
+                                        read: split_csv(&tok_read()),
+                                        trigger: split_csv(&tok_trigger()),
+                                        ..Default::default()
+                                    };
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.create_token(&client, req).await {
+                                            Ok(res) => {
+                                                created_token.set(Some(res.token));
+                                                tok_subject.set(String::new());
+                                                tok_name.set(String::new());
+                                                store.write().tokens = st.tokens;
+                                                on_flash.call(Flash::success("token created"));
+                                            }
+                                            Err(err) => on_flash.call(Flash::error(err.message)),
+                                        }
+                                    });
+                                },
+                                label { "subject" }
+                                input { required: true, placeholder: "ci-bot", value: "{tok_subject}", oninput: move |e| tok_subject.set(e.value()) }
+                                label { "name" }
+                                input { placeholder: "optional label", value: "{tok_name}", oninput: move |e| tok_name.set(e.value()) }
+                                label { "validity" }
+                                input { placeholder: "30d", value: "{tok_validity}", oninput: move |e| tok_validity.set(e.value()) }
+                                label { "read scopes" }
+                                input { placeholder: "* or owner/repo", value: "{tok_read}", oninput: move |e| tok_read.set(e.value()) }
+                                label { "trigger scopes" }
+                                input { placeholder: "owner/repo", value: "{tok_trigger}", oninput: move |e| tok_trigger.set(e.value()) }
+                                label { "admin" }
+                                label { class: "check",
+                                    input { r#type: "checkbox", checked: tok_admin(), onchange: move |e| tok_admin.set(e.checked()) }
+                                    " full admin token"
+                                }
+                                span {}
+                                button { r#type: "submit", "Issue token" }
+                            }
+                        }
+                    }
+                    if let Some(list) = tokens_opt {
+                        if list.is_empty() {
+                            div { class: "empty", "No API tokens issued." }
+                        } else {
+                            table { class: "record-table",
+                                thead {
+                                    tr {
+                                        th { "name / jti" }
+                                        th { "subject" }
+                                        th { "status" }
+                                        th { "expires" }
+                                        th { class: "num", "" }
+                                    }
+                                }
+                                tbody {
+                                    for t in list {
+                                        {
+                                            let jti_rev = t.jti.clone();
+                                            let c_rev = transport.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "Token",
+                                                        if !t.name.is_empty() { strong { "{t.name}" } " " }
+                                                        code { class: "mute", "{t.jti.chars().take(12).collect::<String>()}" }
+                                                    }
+                                                    td { "data-label": "Subject", "{t.subject}" }
+                                                    td { "data-label": "Status",
+                                                        Badge {
+                                                            label: if t.revoked { "revoked" } else { "active" },
+                                                            tone: if t.revoked { StatusTone::Fail } else { StatusTone::Ok },
+                                                        }
+                                                    }
+                                                    td { "data-label": "Expires", class: "mute",
+                                                        "{t.expires_at.as_deref().map(fmt_when).unwrap_or_else(|| \"—\".to_owned())}"
+                                                    }
+                                                    td { "data-label": "", class: "num",
+                                                        if !t.revoked {
+                                                            ConfirmButton {
+                                                                label: "Revoke".to_owned(),
+                                                                class: "danger small".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c_rev.clone();
+                                                                    let jti = jti_rev.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.revoke_token(&client, &jti).await {
+                                                                            Ok(res) => {
+                                                                                store.write().tokens = st.tokens;
+                                                                                on_flash.call(Flash::success(res.message));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let LoadState::Error(e) = &current.tokens {
+                        div { class: "fail", "{e.message}" }
+                    } else {
+                        div { class: "empty", "Loading tokens…" }
+                    }
+                }
+            }
+        } else if page == "webhooks" {
+            section { class: "set",
+                h3 {
+                    "Outbound webhooks"
+                    if let Some(ref list) = webhooks_opt {
+                        span { class: "note", "{list.len()} configured" }
+                    }
+                }
+                div {
+                    details { class: "reveal",
+                        summary {
+                            Icon { name: "plus".to_owned(), size: 15 }
+                            "Add webhook"
+                        }
+                        div { class: "panel",
+                            form {
+                                class: "fields",
+                                onsubmit: move |e: Event<FormData>| {
+                                    e.prevent_default();
+                                    let client = c_create_wh.clone();
+                                    let events: Vec<String> = wh_events()
+                                        .split(',')
+                                        .map(str::trim)
+                                        .filter(|x| !x.is_empty())
+                                        .map(str::to_owned)
+                                        .collect();
+                                    let req = CreateCastWebhookReq {
+                                        repo: {
+                                            let r = wh_repo().trim().to_owned();
+                                            (!r.is_empty()).then_some(r)
+                                        },
+                                        url: wh_url().trim().to_owned(),
+                                        format: wh_format(),
+                                        events,
+                                        secret: {
+                                            let s = wh_secret().trim().to_owned();
+                                            (!s.is_empty()).then_some(s)
+                                        },
+                                        enabled: true,
+                                    };
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.create_webhook(&client, req).await {
+                                            Ok(_) => {
+                                                wh_url.set(String::new());
+                                                wh_secret.set(String::new());
+                                                store.write().webhooks = st.webhooks;
+                                                on_flash.call(Flash::success("webhook added"));
+                                            }
+                                            Err(err) => on_flash.call(Flash::error(err.message)),
+                                        }
+                                    });
+                                },
+                                label { "target URL" }
+                                input { required: true, placeholder: "https://hooks.example/cast", value: "{wh_url}", oninput: move |e| wh_url.set(e.value()) }
+                                label { "repo (optional)" }
+                                select {
+                                    value: "{wh_repo}",
+                                    onchange: move |e| wh_repo.set(e.value()),
+                                    option { value: "", selected: wh_repo().is_empty(), "all repositories" }
+                                    for r in &repo_names {
+                                        option { value: "{r}", selected: wh_repo() == *r, "{r}" }
+                                    }
+                                }
+                                label { "format" }
+                                select {
+                                    value: "{wh_format}",
+                                    onchange: move |e| wh_format.set(e.value()),
+                                    option { value: "generic", "generic" }
+                                    option { value: "slack", "slack" }
+                                    option { value: "discord", "discord" }
+                                    option { value: "ntfy", "ntfy" }
+                                }
+                                label { "events" }
+                                input { placeholder: "run.succeeded, run.failed", value: "{wh_events}", oninput: move |e| wh_events.set(e.value()) }
+                                label { "HMAC secret" }
+                                input { r#type: "password", placeholder: "optional signing secret", value: "{wh_secret}", oninput: move |e| wh_secret.set(e.value()) }
+                                span {}
+                                button { r#type: "submit", "Add webhook" }
+                            }
+                        }
+                    }
+                    if let Some(list) = webhooks_opt {
+                        if list.is_empty() {
+                            div { class: "empty", "No outbound webhooks configured." }
+                        } else {
+                            table { class: "record-table",
+                                thead {
+                                    tr {
+                                        th { "URL" }
+                                        th { "scope" }
+                                        th { "format" }
+                                        th { "events" }
+                                        th { class: "num", "" }
+                                    }
+                                }
+                                tbody {
+                                    for w in list {
+                                        {
+                                            let wid_test = w.id.clone();
+                                            let wid_del = w.id.clone();
+                                            let c_test = transport.clone();
+                                            let c_del = transport.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "URL", code { "{w.url}" } }
+                                                    td { "data-label": "Scope", "{w.repo.as_deref().unwrap_or(\"global\")}" }
+                                                    td { "data-label": "Format", Badge { label: w.format.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "Events", span { class: "mute", "{w.events.join(\", \")}" } }
+                                                    td { "data-label": "", class: "num",
+                                                        span { class: "actions",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "ghost small",
+                                                                onclick: move |_| {
+                                                                    let client = c_test.clone();
+                                                                    let id = wid_test.clone();
+                                                                    spawn(async move {
+                                                                        match CastStore::default().test_webhook(&client, &id).await {
+                                                                            Ok(d) => {
+                                                                                if d.succeeded {
+                                                                                    on_flash.call(Flash::success(format!("test delivered (HTTP {})", d.status_code.unwrap_or(200))));
+                                                                                } else {
+                                                                                    on_flash.call(Flash::error(d.error.unwrap_or_else(|| "test delivery failed".to_owned())));
+                                                                                }
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                    });
+                                                                },
+                                                                "Test"
+                                                            }
+                                                            ConfirmButton {
+                                                                label: "Delete".to_owned(),
+                                                                class: "danger small".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c_del.clone();
+                                                                    let id = wid_del.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.delete_webhook(&client, &id).await {
+                                                                            Ok(res) => {
+                                                                                store.write().webhooks = st.webhooks;
+                                                                                on_flash.call(Flash::success(res.message));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let LoadState::Error(e) = &current.webhooks {
+                        div { class: "fail", "{e.message}" }
+                    } else {
+                        div { class: "empty", "Loading webhooks…" }
+                    }
+                }
+            }
         } else {
             section { class: "set",
                 h3 {
@@ -717,10 +1144,10 @@ pub fn SettingsPage(
                             table { class: "record-table",
                                 thead {
                                     tr {
-                                        th { "pin key" }
+                                        th { "pin" }
                                         th { "owner repo" }
-                                        th { "cache / store path" }
-                                        th { "updated" }
+                                        th { "endpoint / cache" }
+                                        th { "claimed" }
                                         th { class: "num", "" }
                                     }
                                 }

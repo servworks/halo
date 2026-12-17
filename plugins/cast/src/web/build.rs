@@ -1,7 +1,10 @@
 //! Build Detail view (waterfall Gantt, manifests, attempts & observations, NAR downloads) and Interactive Build Log view.
 
 use crate::ansi::{LogBlock, LogLine, parse_ansi_spans, parse_log_blocks, strip_ansi_plain};
-use crate::protocol::{JobDetail, is_active_status};
+use crate::protocol::{
+    JobDetail, LogSearchResponse, ProvenanceList, ProvenanceVerifyReq, ProvenanceVerifyResult,
+    RestartRunReq, RunCompareResult, is_active_status,
+};
 use crate::state::{CastStore, LoadState};
 use crate::web::{
     LogStreamSlot, RepoRoute, RepoTab, close_log_stream, download_text_file, fmt_secs_compact,
@@ -190,6 +193,11 @@ pub fn BuildDetailView(
 ) -> Element {
     let mut selected_attempts_job = use_signal(|| Option::<(String, String)>::None);
     let mut attempts = use_signal(|| LoadState::Idle);
+    let mut selected_prov_job = use_signal(|| Option::<(String, String)>::None);
+    let mut provenance_state = use_signal(|| LoadState::<ProvenanceList>::Idle);
+    let mut prov_verify_state = use_signal(|| Option::<ProvenanceVerifyResult>::None);
+    let mut compare_open = use_signal(|| false);
+    let mut compare_state = use_signal(|| LoadState::<RunCompareResult>::Idle);
     let mut manifest_opened = use_signal(|| false);
     let mut job_filter = use_signal(String::new);
     let load_id = run_id.clone();
@@ -320,17 +328,22 @@ pub fn BuildDetailView(
     }
 
     let rid_restart = detail.run.id.clone();
+    let rid_restart_failed = detail.run.id.clone();
     let rid_cancel = detail.run.id.clone();
     let rid_eval = detail.run.id.clone();
     let rid_live = detail.run.id.clone();
     let rid_manifest = detail.run.id.clone();
+    let rid_cmp = detail.run.id.clone();
+    let parent_for_cmp = detail.run.parent_run_id.clone();
     let f_eval = forge.clone();
     let o_eval = owner.clone();
     let n_eval = name.clone();
     let c_restart = transport.clone();
+    let c_restart_failed = transport.clone();
     let c_cancel = transport.clone();
     let c_live = transport.clone();
     let c_manifest = transport.clone();
+    let c_cmp = transport.clone();
 
     let f_wf = forge.clone();
     let o_wf = owner.clone();
@@ -386,6 +399,13 @@ pub fn BuildDetailView(
                         name: n_t.clone(),
                         tab: RepoTab::Rules,
                     });
+                } else if tid == "refs" {
+                    route.set(RepoRoute::Repo {
+                        forge: f_t.clone(),
+                        owner: o_t.clone(),
+                        name: n_t.clone(),
+                        tab: RepoTab::Refs,
+                    });
                 } else if tid == "builds" {
                     route.set(RepoRoute::Repo {
                         forge: f_t.clone(),
@@ -412,13 +432,37 @@ pub fn BuildDetailView(
                     },
                 }
                 Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) }
+                if detail.run.attempt > 1 {
+                    Badge { label: format!("attempt #{}", detail.run.attempt), tone: StatusTone::None }
+                }
                 span { "{target}" }
                 if !detail.run.commit.is_empty() {
                     code { title:"{detail.run.commit}", "{detail.run.commit.chars().take(10).collect::<String>()}" }
                 }
                 span { title:"{started_stamp}","Started {fmt_when(started_stamp)} · {run_took_disp}" }
-                if is_admin || detail.run.eval_log_id.is_some() {
+                if is_admin || detail.run.eval_log_id.is_some() || parent_for_cmp.is_some() {
                     div { class: "actions build-controls",
+                        if let Some(parent_id) = parent_for_cmp.clone() {
+                            button {
+                                r#type: "button",
+                                class: "ghost small",
+                                onclick: move |_| {
+                                    compare_open.set(true);
+                                    compare_state.set(LoadState::Loading);
+                                    let client = c_cmp.clone();
+                                    let from = parent_id.clone();
+                                    let to = rid_cmp.clone();
+                                    spawn(async move {
+                                        let res = CastStore::default().compare_runs(&client, &from, &to).await;
+                                        compare_state.set(match res {
+                                            Ok(r) => LoadState::Ready(r),
+                                            Err(e) => LoadState::Error(e),
+                                        });
+                                    });
+                                },
+                                "Compare parent"
+                            }
+                        }
                         if detail.run.eval_log_id.is_some() {
                             button {
                                 r#type: "button", class: "ghost small",
@@ -438,6 +482,45 @@ pub fn BuildDetailView(
                             }
                         }
                         if is_admin {
+                            if fail_n > 0 {
+                                button {
+                                    r#type: "button",
+                                    class: "ghost small",
+                                    onclick: move |_| {
+                                        let client = c_restart_failed.clone();
+                                        let id = rid_restart_failed.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st
+                                                .restart_run_with_options(
+                                                    &client,
+                                                    &id,
+                                                    RestartRunReq {
+                                                        failed_only: true,
+                                                        priority: None,
+                                                    },
+                                                )
+                                                .await
+                                            {
+                                                Ok(res) => {
+                                                    let next_id = res.redirect.filter(|v| !v.is_empty()).unwrap_or(id);
+                                                    if let RepoRoute::Build { forge, owner, name, run_id } = route() {
+                                                        if run_id != next_id {
+                                                            route.set(RepoRoute::Build { forge, owner, name, run_id: next_id });
+                                                        } else {
+                                                            st.load_run(&client, next_id).await;
+                                                            store.write().active_run = st.active_run;
+                                                        }
+                                                    }
+                                                    on_flash.call(Flash::success(res.message));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    },
+                                    "Restart failed"
+                                }
+                            }
                             button {
                                 r#type: "button",
                                 class: "primary small",
@@ -533,10 +616,13 @@ pub fn BuildDetailView(
                                 {
                                     let jid_log = job.id.clone();
                                     let jid_redo = job.id.clone();
+                                    let jid_cancel = job.id.clone();
                                     let jid_att = job.id.clone();
+                                    let jid_prov = job.id.clone();
                                     let jattr_log = job.attr.clone();
                                     let jattr_redo = job.attr.clone();
                                     let jattr_att = job.attr.clone();
+                                    let jattr_prov = job.attr.clone();
                                     let jactive = is_active_status(&job.status);
                                     let jtone = status_tone(&job.status);
                                     let can_download_output = matches!(
@@ -570,8 +656,11 @@ pub fn BuildDetailView(
                                     let n_l = name.clone();
                                     let r_l = run_id.clone();
                                     let r_redo = run_id.clone();
+                                    let r_cancel = run_id.clone();
                                     let c_redo = transport.clone();
+                                    let c_jcancel = transport.clone();
                                     let c_att = transport.clone();
+                                    let c_prov = transport.clone();
                                     let err_short = job.error.as_deref().map(|e| short_error(e, 240));
                                     let pub_err_short = pending_pub
                                         .as_ref()
@@ -779,6 +868,53 @@ pub fn BuildDetailView(
                                                         },
                                                         "Attempts ({job.attempts})"
                                                     }
+                                                    if can_download_output {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                let id = jid_prov.clone();
+                                                                let attr = jattr_prov.clone();
+                                                                let client = c_prov.clone();
+                                                                prov_verify_state.set(None);
+                                                                provenance_state.set(LoadState::Loading);
+                                                                selected_prov_job.set(Some((id.clone(), attr)));
+                                                                spawn(async move {
+                                                                    let mut st = CastStore::default();
+                                                                    let res = st.load_job_provenance(&client, &id).await;
+                                                                    if selected_prov_job.peek().as_ref().is_some_and(|(active, _)| active == &id) {
+                                                                        provenance_state.set(match res {
+                                                                            Ok(list) => LoadState::Ready(list),
+                                                                            Err(e) => LoadState::Error(e),
+                                                                        });
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Provenance"
+                                                        }
+                                                    }
+                                                    if is_admin && jactive {
+                                                        ConfirmButton {
+                                                            label: "Cancel".to_owned(),
+                                                            class: "danger small".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c_jcancel.clone();
+                                                                let id = jid_cancel.clone();
+                                                                let run_ref = r_cancel.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.cancel_job(&client, &id).await {
+                                                                        Ok(res) => {
+                                                                            st.load_run(&client, run_ref).await;
+                                                                            store.write().active_run = st.active_run;
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    }
                                                     if is_admin && !jactive {
                                                         button {
                                                             r#type: "button",
@@ -818,7 +954,7 @@ pub fn BuildDetailView(
                 }
             }
         }
-        if let Some((_, att_job_attr)) = selected_attempts_job() {
+        if let Some((att_job_id, att_job_attr)) = selected_attempts_job() {
             halo_plugin::kit::ModalLayer {
                 label:"Job attempts",on_close:move |_|selected_attempts_job.set(None),
                 div { class:"modal-card modal-wide cast-attempts",onclick:move|e|e.stop_propagation(),
@@ -868,6 +1004,7 @@ pub fn BuildDetailView(
                                                     });
                                                 let c_obs = transport.clone();
                                                 let aid_load = aid.clone();
+                                                let jid_for_obs = att_job_id.clone();
                                                 rsx! {
                                                     tr {
                                                         td { "data-label": "Attempt", code { "#{att.ordinal}" } }
@@ -912,8 +1049,16 @@ pub fn BuildDetailView(
                                                                     onclick: move |_| {
                                                                         let client = c_obs.clone();
                                                                         let id = aid_load.clone();
+                                                                        let jid_obs = jid_for_obs.clone();
                                                                         spawn(async move {
-                                                                            match CastStore::default().load_attempt_observations(&client,&id).await{
+                                                                            match CastStore::default()
+                                                                                .load_attempt_observations_for_job(
+                                                                                    &client,
+                                                                                    &id,
+                                                                                    Some(&jid_obs),
+                                                                                )
+                                                                                .await
+                                                                            {
                                                                                 Ok(obs)=>{store.write().attempt_observations.insert(id,obs);}
                                                                                 Err(e)=>on_flash.call(Flash::error(e.message)),
                                                                             }
@@ -931,6 +1076,141 @@ pub fn BuildDetailView(
                                 }
                             }
                         }else{div{class:"mute",role:"status","Loading attempts…"}}
+                }
+            }
+        }
+        if let Some((prov_job_id, prov_job_attr)) = selected_prov_job() {
+            {
+                let c_verify = transport.clone();
+                let jid_verify = prov_job_id.clone();
+                rsx! {
+                    halo_plugin::kit::ModalLayer {
+                        label: "Build provenance",
+                        on_close: move |_| selected_prov_job.set(None),
+                        div { class: "modal-card modal-wide", onclick: move |e| e.stop_propagation(),
+                            div { class: "toolbar",
+                                strong { "SLSA Provenance" }
+                                span { class: "spacer" }
+                                button {
+                                    r#type: "button",
+                                    class: "ghost small",
+                                    onclick: move |_| {
+                                        let client = c_verify.clone();
+                                        let jid = jid_verify.clone();
+                                        spawn(async move {
+                                            match CastStore::default()
+                                                .verify_provenance(
+                                                    &client,
+                                                    ProvenanceVerifyReq {
+                                                        job_id: Some(jid),
+                                                        ..Default::default()
+                                                    },
+                                                )
+                                                .await
+                                            {
+                                                Ok(v) => prov_verify_state.set(Some(v)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    },
+                                    "Verify signature"
+                                }
+                                button { r#type: "button", class: "ghost small", onclick: move |_| selected_prov_job.set(None), "Close" }
+                            }
+                            code { "{prov_job_attr}" }
+                            if let Some(v) = prov_verify_state() {
+                                div { class: if v.valid { "flash ok" } else { "flash fail" },
+                                    if v.valid { "Verified: {v.detail}" } else { "Verification failed: {v.detail}" }
+                                }
+                            }
+                            match provenance_state() {
+                                LoadState::Error(e) => rsx! { div { class: "flash fail", "{e.message}" } },
+                                LoadState::Ready(list) if list.records.is_empty() => rsx! {
+                                    div { class: "empty", "No provenance attestations recorded for this job." }
+                                },
+                                LoadState::Ready(list) => rsx! {
+                                    table { class: "record-table",
+                                        thead {
+                                            tr {
+                                                th { "output" }
+                                                th { "digest" }
+                                                th { "key" }
+                                                th { "predicate" }
+                                            }
+                                        }
+                                        tbody {
+                                            for rec in list.records {
+                                                tr {
+                                                    td { "data-label": "Output", code { "{rec.out_path}" } }
+                                                    td { "data-label": "Digest", code { "{rec.subject_digest.chars().take(20).collect::<String>()}" } }
+                                                    td { "data-label": "Key", "{rec.signer_key_id.as_deref().unwrap_or(\"—\")}" }
+                                                    td { "data-label": "Predicate", span { class: "mute", "{rec.predicate_type}" } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                _ => rsx! { div { class: "mute", role: "status", "Loading provenance…" } },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if compare_open() {
+            halo_plugin::kit::ModalLayer {
+                label: "Compare runs",
+                on_close: move |_| compare_open.set(false),
+                div { class: "modal-card modal-wide", onclick: move |e| e.stop_propagation(),
+                    div { class: "toolbar",
+                        strong { "Run comparison vs parent" }
+                        span { class: "spacer" }
+                        button { r#type: "button", class: "ghost small", onclick: move |_| compare_open.set(false), "Close" }
+                    }
+                    match compare_state() {
+                        LoadState::Error(e) => rsx! { div { class: "flash fail", "{e.message}" } },
+                        LoadState::Ready(cmp) => rsx! {
+                            div { class: "chips", style: "margin-bottom: 8px;",
+                                Badge { label: format!("{} regressions", cmp.summary.regressions), tone: if cmp.summary.regressions > 0 { StatusTone::Fail } else { StatusTone::None } }
+                                Badge { label: format!("{} fixes", cmp.summary.fixes), tone: if cmp.summary.fixes > 0 { StatusTone::Ok } else { StatusTone::None } }
+                                Badge { label: format!("{} still failing", cmp.summary.still_failing), tone: if cmp.summary.still_failing > 0 { StatusTone::Warn } else { StatusTone::None } }
+                                Badge { label: format!("{} unchanged", cmp.summary.unchanged), tone: StatusTone::None }
+                            }
+                            if !cmp.jobs.is_empty() {
+                                table { class: "record-table",
+                                    thead {
+                                        tr {
+                                            th { "attribute" }
+                                            th { "change" }
+                                            th { "from" }
+                                            th { "to" }
+                                        }
+                                    }
+                                    tbody {
+                                        for cj in cmp.jobs {
+                                            tr {
+                                                td { "data-label": "Attribute", code { "{cj.attr}" } }
+                                                td { "data-label": "Change",
+                                                    Badge {
+                                                        label: cj.change.clone(),
+                                                        tone: match cj.change.as_str() {
+                                                            "regression" => StatusTone::Fail,
+                                                            "fix" => StatusTone::Ok,
+                                                            "still_failing" => StatusTone::Warn,
+                                                            _ => StatusTone::None,
+                                                        },
+                                                    }
+                                                }
+                                                td { "data-label": "From", "{cj.from_status.as_deref().unwrap_or(\"—\")}" }
+                                                td { "data-label": "To", "{cj.to_status.as_deref().unwrap_or(\"—\")}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        _ => rsx! { div { class: "mute", role: "status", "Comparing runs…" } },
+                    }
                 }
             }
         }
@@ -974,6 +1254,23 @@ pub fn BuildDetailView(
                                     if !m.disallowed_caches.is_empty() {
                                         for dc in &m.disallowed_caches {
                                             Badge { label: format!("disallowed cache: {dc}"), tone: StatusTone::Fail }
+                                        }
+                                    }
+                                }
+                                if !m.inputs.is_empty() {
+                                    div { class: "chips", style: "margin: 6px 0;",
+                                        for inp in &m.inputs {
+                                            for (iname, node) in &inp.nodes {
+                                                if node.direct {
+                                                    span { class: "chip",
+                                                        "{iname}"
+                                                        if let Some(rev) = &node.rev {
+                                                            "@"
+                                                            "{rev.chars().take(7).collect::<String>()}"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1083,6 +1380,7 @@ pub fn LogView(
     let mut word_wrap = use_signal(|| true);
     let mut active_match_idx = use_signal(|| 0usize);
     let mut active_error_idx = use_signal(|| 0usize);
+    let mut server_search = use_signal(|| Option::<LogSearchResponse>::None);
     let load_client = transport.clone();
     let load_run = run_id.clone();
     let load_job = job_id.clone();
@@ -1225,6 +1523,27 @@ pub fn LogView(
     let text_copy = plain_text.clone();
     let text_save = plain_text;
     let save_filename = format!("{attr}.log");
+    let dl_filename = save_filename.clone();
+    let full_download_url = if is_eval {
+        format!(
+            "/bff/v1/cast/runs/{}/log?download=1",
+            encode_segment(&run_id)
+        )
+    } else if let Some(jid) = &job_id {
+        format!("/bff/v1/cast/jobs/{}/log?download=1", encode_segment(jid))
+    } else {
+        format!(
+            "/bff/v1/cast/runs/{}/log?download=1",
+            encode_segment(&run_id)
+        )
+    };
+    let search_target_id = if is_eval {
+        run_id.clone()
+    } else {
+        job_id.clone().unwrap_or_else(|| run_id.clone())
+    };
+    let search_kind = if is_eval { "run" } else { "job" };
+    let c_srv_search = transport.clone();
 
     let ml_prev = match_lines.clone();
     let ml_next = match_lines.clone();
@@ -1282,6 +1601,13 @@ pub fn LogView(
                         name: n_t.clone(),
                         tab: RepoTab::Rules,
                     });
+                } else if tid == "refs" {
+                    route.set(RepoRoute::Repo {
+                        forge: f_t.clone(),
+                        owner: o_t.clone(),
+                        name: n_t.clone(),
+                        tab: RepoTab::Refs,
+                    });
                 } else if tid == "builds" {
                     route.set(RepoRoute::Repo {
                         forge: f_t.clone(),
@@ -1335,7 +1661,13 @@ pub fn LogView(
                     onclick: move |_| {
                         download_text_file(&save_filename, &text_save);
                     },
-                    "Save"
+                    "Save view"
+                }
+                a {
+                    class: "button ghost small",
+                    href: "{full_download_url}",
+                    download: "{dl_filename}",
+                    "Full log"
                 }
             },
         }
@@ -1394,6 +1726,26 @@ pub fn LogView(
                 },
                 "Next"
             }
+            button {
+                r#type: "button",
+                class: "ghost small",
+                disabled: q.trim().is_empty(),
+                onclick: move |_| {
+                    let client = c_srv_search.clone();
+                    let target = search_target_id.clone();
+                    let query_text = search_query().trim().to_owned();
+                    spawn(async move {
+                        match CastStore::default()
+                            .search_log(&client, search_kind, &target, &query_text)
+                            .await
+                        {
+                            Ok(resp) => server_search.set(Some(resp)),
+                            Err(e) => on_flash.call(Flash::error(e.message)),
+                        }
+                    });
+                },
+                "Grep full log"
+            }
             span { class: "spacer" }
             button {
                 r#type: "button",
@@ -1418,6 +1770,37 @@ pub fn LogView(
                 aria_pressed: word_wrap(),
                 onclick: move |_| word_wrap.set(!word_wrap()),
                 if word_wrap() { "Wrap: on" } else { "Wrap: off" }
+            }
+        }
+        if let Some(res) = server_search() {
+            section { class: "set",
+                h3 {
+                    "Full-log matches for \"{res.query}\""
+                    span { class: "note", "{res.total_matches} total ({res.matches.len()} shown)" }
+                    button {
+                        r#type: "button",
+                        class: "ghost small",
+                        style: "margin-left: auto;",
+                        onclick: move |_| server_search.set(None),
+                        "Clear"
+                    }
+                }
+                div {
+                    if res.matches.is_empty() {
+                        div { class: "empty", "No matches in full log." }
+                    } else {
+                        table { class: "record-table",
+                            tbody {
+                                for m in &res.matches {
+                                    tr {
+                                        td { class: "num", code { "L{m.line}" } }
+                                        td { code { "{m.text}" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         div { id: "build-log", class: "{log_cls}",

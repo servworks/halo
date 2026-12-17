@@ -1,7 +1,9 @@
 //! Global Pins, Global Tokens, Maintenance / Analytics / Health, and SSH Keys views for `bank`.
 
 use super::{ADMINS_ONLY, PUBLIC_URL, fmt_when, store_path_parts};
-use crate::protocol::{CreateBankSshKeyReq, CreateBankTokenReq, PutPinReq, RevokeJtiReq};
+use crate::protocol::{
+    CreateBankSshKeyReq, CreateBankTokenReq, PutPinReq, RevokeJtiReq, RotateBankTokenReq,
+};
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
 use halo_core::format::{bar_state, format_bytes, format_count};
@@ -661,19 +663,42 @@ pub(crate) fn GlobalTokensPage(
                                                     td { "data-label": "Status", Badge { label: if t.revoked { "revoked" } else { "active" }, tone: if t.revoked { StatusTone::Fail } else { StatusTone::Ok } } }
                                                     td { "data-label": "", class: "num",
                                                         if !t.id.is_empty() && !t.revoked {
-                                                            ConfirmButton {
-                                                                label: "Revoke".to_owned(),
-                                                                on_confirm: move |_| {
-                                                                    let client = c.clone();
-                                                                    let id = tid.clone();
-                                                                    spawn(async move {
-                                                                        let mut st = store.read().clone();
-                                                                        match st.revoke_token(&client, id).await {
-                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            {
+                                                                let c_rot = c.clone();
+                                                                let tid_rot = tid.clone();
+                                                                rsx! {
+                                                                    div { class: "row-actions",
+                                                                        ConfirmButton {
+                                                                            label: "Rotate".to_owned(),
+                                                                            on_confirm: move |_| {
+                                                                                let client = c_rot.clone();
+                                                                                let id = tid_rot.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.rotate_token(&client, id, RotateBankTokenReq::default()).await {
+                                                                                        Ok(_) => on_flash.call(Flash::success("token rotated")),
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                    store.set(st);
+                                                                                });
+                                                                            }
                                                                         }
-                                                                        store.set(st);
-                                                                    });
+                                                                        ConfirmButton {
+                                                                            label: "Revoke".to_owned(),
+                                                                            on_confirm: move |_| {
+                                                                                let client = c.clone();
+                                                                                let id = tid.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.revoke_token(&client, id).await {
+                                                                                        Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                    store.set(st);
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -757,6 +782,24 @@ pub(crate) fn MaintenancePage(
     on_open_path: EventHandler<(String, String)>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut cleanup_loaded = use_signal(|| false);
+    let is_cleanup = section == "cleanup";
+    let t_runs = transport.clone();
+    use_effect(move || {
+        if is_admin && is_cleanup && !cleanup_loaded() {
+            cleanup_loaded.set(true);
+            let client = t_runs.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                st.load_gc_runs(&client).await;
+                st.load_deleted_caches(&client).await;
+                let mut live = store.write();
+                live.gc_runs = st.gc_runs;
+                live.deleted_caches = st.deleted_caches;
+            });
+        }
+    });
+
     if !is_admin {
         return rsx! {
             PageBand { title: "Maintenance".to_owned(), icon: "settings".to_owned() }
@@ -876,6 +919,7 @@ pub(crate) fn MaintenancePage(
             let t_gc_all = transport.clone();
             let t_clean = transport.clone();
             let t_preview = transport.clone();
+            let t_gc_preview = transport.clone();
             let t_gc = transport.clone();
 
             rsx! {
@@ -1162,17 +1206,44 @@ pub(crate) fn MaintenancePage(
                                     r#type: "button",
                                     class: "ghost",
                                     onclick: move |_| {
+                                        let c = t_gc_preview.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            if let Err(e) = st.preview_gc(&c).await {
+                                                on_flash.call(Flash::error(e.message));
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    Icon { name: "eye".to_owned(), size: 15 }
+                                    "Preview GC (dry-run)"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "ghost",
+                                    onclick: move |_| {
                                         let c = t_gc.clone();
                                         spawn(async move {
                                             let mut st = store.read().clone();
                                             match st.trigger_gc(&c).await {
-                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                Ok(res) => {
+                                                    st.load_gc_runs(&c).await;
+                                                    on_flash.call(Flash::success(res.message));
+                                                }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
                                             store.set(st);
                                         });
                                     },
-                                    "Free deleted chunks only"
+                                    "Run GC now"
+                                }
+                            }
+                            if let LoadState::Ready(gp) = &current.gc_preview {
+                                div { class: "preview-box", style: "margin-top: 10px;",
+                                    div { class: "preview-head",
+                                        b { "GC dry-run: {gp.objects_deleted} objects, {gp.blobs_deleted} blobs, {gp.chunks_deleted} chunks" }
+                                        Badge { label: format!("{} reclaimable", format_bytes(gp.bytes_reclaimed.max(0) as u64)), tone: if gp.chunks_deleted > 0 || gp.objects_deleted > 0 { StatusTone::Warn } else { StatusTone::Ok } }
+                                    }
                                 }
                             }
                             match &current.prune_preview {
@@ -1212,6 +1283,105 @@ pub(crate) fn MaintenancePage(
                                     }
                                 },
                                 LoadState::Idle => rsx! {},
+                            }
+                        }
+                    }
+                    if let LoadState::Ready(runs) = &current.gc_runs
+                        && !runs.is_empty()
+                    {
+                        section { class: "set",
+                            h3 {
+                                "GC run history"
+                                span { class: "note", "{runs.len()} recent run(s)" }
+                            }
+                            div {
+                                table { class: "record-table",
+                                    thead {
+                                        tr {
+                                            th { "Started" }
+                                            th { "Mode" }
+                                            th { "Status" }
+                                            th { class: "num", "Objects" }
+                                            th { class: "num", "Blobs" }
+                                            th { class: "num", "Chunks" }
+                                            th { class: "num", "Reclaimed" }
+                                        }
+                                    }
+                                    tbody {
+                                        for r in runs {
+                                            tr {
+                                                td { "data-label": "Started", class: "mute", "{fmt_when(Some(&r.started_at))}" }
+                                                td { "data-label": "Mode", Badge { label: if r.dry_run { "dry-run" } else { "execute" }, tone: StatusTone::None } }
+                                                td { "data-label": "Status",
+                                                    Badge {
+                                                        label: r.status.clone(),
+                                                        tone: if r.status == "ok" { StatusTone::Ok } else { StatusTone::Fail },
+                                                    }
+                                                }
+                                                td { "data-label": "Objects", class: "num", "{r.objects_deleted}" }
+                                                td { "data-label": "Blobs", class: "num", "{r.blobs_deleted}" }
+                                                td { "data-label": "Chunks", class: "num", "{r.chunks_deleted}" }
+                                                td { "data-label": "Reclaimed", class: "num", "{format_bytes(r.bytes_reclaimed.max(0) as u64)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let LoadState::Ready(del_caches) = &current.deleted_caches
+                        && !del_caches.is_empty()
+                    {
+                        section { class: "set",
+                            h3 {
+                                "Soft-deleted caches"
+                                span { class: "note", "{del_caches.len()} recoverable before GC purge" }
+                            }
+                            div {
+                                table { class: "record-table",
+                                    thead {
+                                        tr {
+                                            th { "Cache" }
+                                            th { "Deleted at" }
+                                            th { class: "num", "Paths" }
+                                            th { "" }
+                                        }
+                                    }
+                                    tbody {
+                                        for dc in del_caches {
+                                            {
+                                                let cname = dc.name.clone();
+                                                let c_rest = transport.clone();
+                                                rsx! {
+                                                    tr {
+                                                        td { "data-label": "Cache", b { "{dc.name}" } }
+                                                        td { "data-label": "Deleted at", class: "mute", "{fmt_when(dc.deleted_at.as_deref())}" }
+                                                        td { "data-label": "Paths", class: "num", "{dc.path_count}" }
+                                                        td { "data-label": "", class: "num",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "small",
+                                                                onclick: move |_| {
+                                                                    let client = c_rest.clone();
+                                                                    let name = cname.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.restore_cache(&client, name).await {
+                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                },
+                                                                "Restore"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

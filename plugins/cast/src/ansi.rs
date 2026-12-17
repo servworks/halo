@@ -206,9 +206,26 @@ pub fn strip_ansi_plain(input: &str) -> String {
     out
 }
 
+fn strip_leading_timestamp(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 21
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && (bytes[10] == b'T' || bytes[10] == b' ')
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && let Some((ts, rest)) = trimmed.split_once(' ')
+        && (ts.ends_with('Z') || ts.contains('+') || ts.len() >= 19)
+    {
+        return rest.trim_start();
+    }
+    trimmed
+}
+
 /// Returns true if a plain log line looks like a build or evaluation error.
 pub fn is_error_line(plain: &str) -> bool {
-    let low = plain.trim().to_ascii_lowercase();
+    let low = strip_leading_timestamp(plain).to_ascii_lowercase();
     if low.is_empty() {
         return false;
     }
@@ -224,7 +241,7 @@ pub fn is_error_line(plain: &str) -> bool {
 }
 
 fn parse_group_start(plain: &str) -> Option<String> {
-    let trimmed = plain.trim();
+    let trimmed = strip_leading_timestamp(plain).trim();
     if let Some(rest) = trimmed.strip_prefix("::group::") {
         return Some(rest.trim().to_owned());
     }
@@ -244,7 +261,7 @@ fn parse_group_start(plain: &str) -> Option<String> {
 }
 
 fn is_group_end(plain: &str) -> bool {
-    let trimmed = plain.trim();
+    let trimmed = strip_leading_timestamp(plain).trim();
     trimmed == "::endgroup::"
         || trimmed == "##[endgroup]"
         || trimmed == "::step.endgroup::"

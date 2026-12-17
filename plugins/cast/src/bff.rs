@@ -3,23 +3,29 @@
 use crate::protocol::{
     AddRepoReq, ArtifactItem, AttemptObservation, BuilderCacheStats, BuilderInput,
     BuilderInspectResult, BuilderInventory, BuilderPolicy, BuilderProfile, BuilderSummary,
-    BuildersState, CapabilityRecord, CastMetrics, CastOverview, CheckResultEntry,
+    BuildersState, CapabilityRecord, CastAnalytics, CastMetrics, CastOverview, CastTokenItem,
+    CastWebhookItem, CheckResultEntry, CreateCastTokenReq, CreateCastWebhookReq, CreatedCastToken,
     DAEMON_SECRET_FIELDS, DEFAULT_SYSTEMS, DaemonSecretStatus, DispatchRunReq, EvalWarning,
-    FeedEvent, HostkeyCandidateResult, JobAttempt, JobDetail, JobPublication, LogStreamEvent,
-    ManifestJobEntry, PinClaim, ProbeBuilderReq, PutDaemonSecretsReq, PutSecretReq, QueueRunEntry,
-    QueuesState, RepoRulesCache, RepoRulesConfig, RepoRulesTrigger, RepoSettingsPayload,
-    RepoSummary, ReusedFrom, RunDetail, RunManifest, RunSummary, RunTrigger, SecretStatus,
-    SetRepoCachesReq, SetRunPriorityReq, SetSystemReq, SystemAssignment, ToggleRepoReq,
-    TransferPinReq, TriggerRefReq, TriggerRunReq, is_active_status, is_valid_address,
+    FeedEvent, FlakeInputNode, FlakeInputsSnapshot, GcReport, GcReq, HostkeyCandidateResult,
+    JobAttempt, JobDetail, JobPublication, LogSearchResponse, LogStreamEvent, ManifestInputLock,
+    ManifestJobEntry, PatchSecretReq, PinClaim, ProbeBuilderReq, ProvenanceList, ProvenanceRecord,
+    ProvenanceVerifyReq, ProvenanceVerifyResult, PublicationEntry, PublicationsPage,
+    PutDaemonSecretsReq, PutSecretReq, QueueBuilderStatus, QueueRunEntry, QueuesState,
+    RepoOutputItem, RepoOutputsPage, RepoRefItem, RepoRefsPage, RepoRulesCache, RepoRulesConfig,
+    RepoRulesTrigger, RepoSettingsPayload, RepoSummary, RestartRunReq, RetryFailedPublicationsReq,
+    ReusedFrom, RunCompareResult, RunDetail, RunManifest, RunSummary, RunTrigger, ScheduleEntry,
+    SecretStatus, SetRepoCachesReq, SetRunPriorityReq, SetSystemReq, SystemAssignment,
+    TransferPinReq, TriggerRefReq, TriggerRepoReq, TriggerRunReq, UpdateCastWebhookReq,
+    UpdateRepoReq, WebhookDeliveriesPage, WebhookDeliveryItem, is_active_status, is_valid_address,
     is_valid_branch, is_valid_builder_name, is_valid_features, is_valid_git_url, is_valid_host_key,
     is_valid_identifier, is_valid_secret_name, is_valid_system, normalize_status,
     parse_repo_owner_name_from_url,
 };
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{
         IntoResponse, Response,
         sse::{Event as SseEvent, KeepAlive, Sse},
@@ -172,16 +178,58 @@ impl HaloBffPlugin for CastPlugin {
         Ok(Router::new()
             .route("/bff/v1/cast/overview", get(cast_overview))
             .route("/bff/v1/cast/queues", get(cast_queues))
+            .route("/bff/v1/cast/schedules", get(cast_global_schedules))
+            .route(
+                "/bff/v1/cast/analytics/overview",
+                get(cast_analytics_overview),
+            )
+            .route(
+                "/bff/v1/cast/analytics/repos/{owner}/{name}",
+                get(cast_analytics_repo),
+            )
+            .route(
+                "/bff/v1/cast/analytics/repos/{owner}/{name}/{*rest}",
+                get(cast_analytics_nested_repo),
+            )
+            .route(
+                "/bff/v1/cast/tokens",
+                get(cast_list_tokens).post(cast_create_token),
+            )
+            .route("/bff/v1/cast/tokens/{jti}", delete(cast_revoke_token))
+            .route("/bff/v1/cast/gc", post(cast_run_gc))
+            .route(
+                "/bff/v1/cast/webhooks",
+                get(cast_list_webhooks).post(cast_create_webhook),
+            )
+            .route(
+                "/bff/v1/cast/webhooks/{id}",
+                get(cast_get_webhook)
+                    .patch(cast_update_webhook)
+                    .delete(cast_delete_webhook),
+            )
+            .route(
+                "/bff/v1/cast/webhooks/{id}/deliveries",
+                get(cast_webhook_deliveries),
+            )
+            .route(
+                "/bff/v1/cast/webhooks/{id}/deliveries/{delivery_id}/replay",
+                post(cast_replay_webhook_delivery),
+            )
+            .route("/bff/v1/cast/webhooks/{id}/test", post(cast_test_webhook))
             .route("/bff/v1/cast/feed/stream", get(cast_feed_stream))
             .route("/bff/v1/cast/metrics", get(cast_metrics))
             .route("/bff/v1/cast/repos", post(cast_add_repo))
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}",
-                patch(cast_toggle_repo).delete(cast_remove_repo),
+                patch(cast_update_repo).delete(cast_remove_repo),
             )
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}/runs",
                 get(cast_repo_runs),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/trigger",
+                post(cast_trigger_repo),
             )
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}/dispatch",
@@ -190,6 +238,34 @@ impl HaloBffPlugin for CastPlugin {
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}/triggers",
                 post(cast_trigger_ref),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/refs",
+                get(cast_repo_refs),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/flake-inputs",
+                get(cast_repo_flake_inputs),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/outputs",
+                get(cast_repo_outputs),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/schedules",
+                get(cast_repo_schedules),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/schedules/{schedule}/pause",
+                post(cast_pause_schedule),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/schedules/{schedule}/resume",
+                post(cast_resume_schedule),
+            )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/schedules/{schedule}/fire",
+                post(cast_fire_schedule),
             )
             .route(
                 "/bff/v1/cast/repos/{owner}/{name}/rules",
@@ -201,11 +277,35 @@ impl HaloBffPlugin for CastPlugin {
                     .put(cast_set_repo_caches)
                     .delete(cast_clear_repo_caches),
             )
+            .route(
+                "/bff/v1/cast/repos/{owner}/{name}/{*rest}",
+                get(cast_nested_repo_get)
+                    .post(cast_nested_repo_post)
+                    .put(cast_nested_repo_put)
+                    .patch(cast_nested_repo_patch)
+                    .delete(cast_nested_repo_delete),
+            )
             .route("/bff/v1/cast/badge/{owner}/{name}", get(cast_repo_badge))
+            .route(
+                "/bff/v1/cast/badge/{owner}/{name}/{*rest}",
+                get(cast_nested_repo_badge),
+            )
             .route("/bff/v1/cast/runs/trigger", post(cast_trigger_run))
             .route("/bff/v1/cast/runs/cancel-all", post(cast_cancel_all_runs))
-            .route("/bff/v1/cast/runs/{id}", get(cast_run_detail))
+            .route("/bff/v1/cast/runs/compare", get(cast_compare_runs))
+            .route(
+                "/bff/v1/cast/runs/{id}",
+                get(cast_run_detail).delete(cast_delete_run),
+            )
             .route("/bff/v1/cast/runs/{id}/manifests", get(cast_run_manifests))
+            .route(
+                "/bff/v1/cast/runs/{id}/flake-inputs",
+                get(cast_run_flake_inputs),
+            )
+            .route(
+                "/bff/v1/cast/runs/{id}/provenance",
+                get(cast_run_provenance),
+            )
             .route("/bff/v1/cast/runs/{id}/cancel", post(cast_cancel_run))
             .route("/bff/v1/cast/runs/{id}/restart", post(cast_restart_run))
             .route(
@@ -217,7 +317,9 @@ impl HaloBffPlugin for CastPlugin {
                 "/bff/v1/cast/runs/{id}/log/stream",
                 get(cast_run_log_stream),
             )
+            .route("/bff/v1/cast/jobs/{id}", get(cast_job_detail))
             .route("/bff/v1/cast/jobs/{id}/restart", post(cast_restart_job))
+            .route("/bff/v1/cast/jobs/{id}/cancel", post(cast_cancel_job))
             .route("/bff/v1/cast/jobs/{id}/log", get(cast_job_log))
             .route(
                 "/bff/v1/cast/jobs/{id}/log/stream",
@@ -231,8 +333,21 @@ impl HaloBffPlugin for CastPlugin {
             .route("/bff/v1/cast/jobs/{id}/nar", get(cast_job_nar))
             .route("/bff/v1/cast/jobs/{id}/attempts", get(cast_job_attempts))
             .route(
+                "/bff/v1/cast/jobs/{id}/provenance",
+                get(cast_job_provenance),
+            )
+            .route(
+                "/bff/v1/cast/provenance/verify",
+                post(cast_verify_provenance),
+            )
+            .route(
                 "/bff/v1/cast/attempts/{id}/observations",
                 get(cast_attempt_observations),
+            )
+            .route("/bff/v1/cast/publications", get(cast_list_publications))
+            .route(
+                "/bff/v1/cast/publications/retry-failed",
+                post(cast_retry_failed_publications),
             )
             .route(
                 "/bff/v1/cast/publications/{id}/retry",
@@ -244,7 +359,17 @@ impl HaloBffPlugin for CastPlugin {
             )
             .route(
                 "/bff/v1/cast/builders/{name}",
-                put(cast_update_builder).delete(cast_delete_builder),
+                put(cast_update_builder)
+                    .patch(cast_update_builder)
+                    .delete(cast_delete_builder),
+            )
+            .route(
+                "/bff/v1/cast/builders/{name}/drain",
+                post(cast_drain_builder),
+            )
+            .route(
+                "/bff/v1/cast/builders/{name}/undrain",
+                post(cast_undrain_builder),
             )
             .route(
                 "/bff/v1/cast/builders/{name}/check",
@@ -274,7 +399,10 @@ impl HaloBffPlugin for CastPlugin {
                 "/bff/v1/cast/builders/{name}/probe/{system}/cancel",
                 post(cast_cancel_probe),
             )
-            .route("/bff/v1/cast/systems/{system}", put(cast_set_system))
+            .route(
+                "/bff/v1/cast/systems/{system}",
+                put(cast_set_system).delete(cast_delete_system),
+            )
             .route(
                 "/bff/v1/cast/systems/{system}/verify",
                 post(cast_verify_system),
@@ -295,7 +423,10 @@ impl HaloBffPlugin for CastPlugin {
                 "/bff/v1/cast/secrets",
                 get(cast_list_secrets).put(cast_put_secret),
             )
-            .route("/bff/v1/cast/secrets/{name}", delete(cast_delete_secret))
+            .route(
+                "/bff/v1/cast/secrets/{name}",
+                patch(cast_patch_secret).delete(cast_delete_secret),
+            )
             .with_state(state))
     }
 
@@ -370,19 +501,32 @@ fn filter_visible_overview(ov: &mut CastOverview, signed_in: bool) {
     }
 }
 
-async fn ensure_run_visible(
+async fn ensure_run_id_visible(
     state: &CastRouteState,
     headers: &HeaderMap,
-    detail: &RunDetail,
+    run_id: &str,
 ) -> BffResult<()> {
     if state.host.identity(headers).signed_in() {
         return Ok(());
     }
     let ov = state.backend.overview().await?;
-    let repo = ov.repos.iter().find(|r| {
-        r.full_name == detail.run.repo
-            || (!detail.run.repo_id.is_empty() && r.id == detail.run.repo_id)
-    });
+    if let Some(run) = ov.runs.iter().find(|r| r.id == run_id) {
+        let repo = ov
+            .repos
+            .iter()
+            .find(|r| r.full_name == run.repo || (!run.repo_id.is_empty() && r.id == run.repo_id));
+        return match repo {
+            Some(r) if !r.private => Ok(()),
+            _ => Err(BffError::forbidden(
+                "sign in to view this private repository",
+            )),
+        };
+    }
+    let run = state.backend.get_run_summary(run_id).await?;
+    let repo = ov
+        .repos
+        .iter()
+        .find(|r| r.full_name == run.repo || (!run.repo_id.is_empty() && r.id == run.repo_id));
     match repo {
         Some(r) if !r.private => Ok(()),
         _ => Err(BffError::forbidden(
@@ -399,18 +543,13 @@ async fn ensure_job_visible(
     if state.host.identity(headers).signed_in() {
         return Ok(());
     }
-    let mut ov = state.backend.overview().await?;
-    filter_visible_overview(&mut ov, false);
-    for run in &ov.runs {
-        if let Ok(detail) = state.backend.run_detail(&run.id).await
-            && detail.jobs.iter().any(|j| j.id == job_id)
-        {
-            return Ok(());
-        }
+    let job = state.backend.job_detail(job_id).await?;
+    if job.run_id.is_empty() {
+        return Err(BffError::forbidden(
+            "sign in to view this private repository",
+        ));
     }
-    Err(BffError::forbidden(
-        "sign in to view this private repository",
-    ))
+    ensure_run_id_visible(state, headers, &job.run_id).await
 }
 
 async fn ensure_repo_visible(
@@ -441,16 +580,175 @@ fn validate_repo_parts(owner: &str, name: &str) -> BffResult<String> {
     Ok(format!("{owner}/{name}"))
 }
 
-#[derive(Deserialize)]
+fn split_nested_repo_parts(owner: &str, name: &str, rest: &str) -> BffResult<String> {
+    let trimmed = rest.trim_matches('/');
+    let full = if trimmed.is_empty() {
+        format!("{owner}/{name}")
+    } else {
+        format!("{owner}/{name}/{trimmed}")
+    };
+    let (repo_owner, repo_name) = full
+        .rsplit_once('/')
+        .ok_or_else(|| BffError::bad_request("invalid repository path"))?;
+    validate_repo_parts(repo_owner, repo_name)
+}
+
+fn parse_optional_json_body<T: Default + serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> BffResult<T> {
+    let trimmed: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .collect();
+    if trimmed.is_empty() || trimmed == b"null" {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(&trimmed)
+        .map_err(|e| BffError::bad_request(format!("invalid request body: {e}")))
+}
+
+fn parse_uri_query<T: serde::de::DeserializeOwned>(uri: &Uri) -> BffResult<T> {
+    Query::<T>::try_from_uri(uri)
+        .map(|Query(v)| v)
+        .map_err(|e| BffError::bad_request(format!("invalid query parameters: {e}")))
+}
+
+#[derive(Default, Deserialize)]
 struct BranchOptQuery {
     #[serde(default)]
     branch: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct NarFormatQuery {
     #[serde(default)]
     format: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RefsListQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+struct RefOptQuery {
+    #[serde(rename = "ref", default)]
+    r#ref: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct OutputsListQuery {
+    #[serde(rename = "ref", default)]
+    r#ref: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    system: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+struct CompareRunsQuery {
+    from: String,
+    to: String,
+}
+
+#[derive(Default, Deserialize)]
+struct ObservationListQuery {
+    #[serde(default)]
+    job_id: Option<String>,
+    #[serde(default)]
+    after: Option<i64>,
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct LogProxyQuery {
+    #[serde(default)]
+    tail: Option<usize>,
+    #[serde(default)]
+    head: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    timestamps: Option<bool>,
+    #[serde(default)]
+    download: Option<String>,
+}
+
+impl LogProxyQuery {
+    fn wants_download(&self) -> bool {
+        self.download
+            .as_deref()
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PublicationsListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+struct AnalyticsDaysQuery {
+    #[serde(default)]
+    days: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct PaginationQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+#[derive(Default, Deserialize)]
+struct TriggerRunBody {
+    repo: String,
+    #[serde(rename = "ref", default)]
+    r#ref: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    attributes: Vec<String>,
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
+    #[serde(default)]
+    priority: Option<i32>,
+    #[serde(default)]
+    force_rebuild: bool,
 }
 
 async fn cast_feed_stream(State(state): State<Arc<CastRouteState>>) -> BffResult<Response> {
@@ -472,14 +770,35 @@ async fn cast_repo_runs(
     Query(q): Query<BranchOptQuery>,
 ) -> BffResult<Json<Vec<RunSummary>>> {
     let full = validate_repo_parts(&owner, &name)?;
-    ensure_repo_visible(&state, &headers, &full).await?;
+    cast_repo_runs_inner(&state, &headers, &full, q).await
+}
+
+async fn cast_repo_runs_inner(
+    state: &CastRouteState,
+    headers: &HeaderMap,
+    full: &str,
+    q: BranchOptQuery,
+) -> BffResult<Json<Vec<RunSummary>>> {
+    ensure_repo_visible(state, headers, full).await?;
     let branch = q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
     if let Some(b) = branch
         && !is_valid_branch(b)
     {
         return Err(BffError::bad_request("invalid branch name"));
     }
-    Ok(Json(state.backend.repo_runs(&full, branch).await?))
+    Ok(Json(state.backend.repo_runs(full, branch).await?))
+}
+
+async fn cast_trigger_repo(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    body: Bytes,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    let req: TriggerRepoReq = parse_optional_json_body(&body)?;
+    Ok(Json(state.backend.trigger_repo(&full, &req).await?))
 }
 
 async fn cast_dispatch_run(
@@ -504,6 +823,268 @@ async fn cast_trigger_ref(
     Ok(Json(state.backend.trigger_ref(&full, &req).await?))
 }
 
+async fn cast_repo_refs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<RefsListQuery>,
+) -> BffResult<Json<RepoRefsPage>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(state.backend.repo_refs(&full, &q).await?))
+}
+
+async fn cast_repo_flake_inputs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<RefOptQuery>,
+) -> BffResult<Json<FlakeInputsSnapshot>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(
+        state
+            .backend
+            .repo_flake_inputs(&full, q.r#ref.as_deref())
+            .await?,
+    ))
+}
+
+async fn cast_repo_outputs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<OutputsListQuery>,
+) -> BffResult<Json<RepoOutputsPage>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(state.backend.repo_outputs(&full, &q).await?))
+}
+
+async fn cast_repo_schedules(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> BffResult<Json<Vec<ScheduleEntry>>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(state.backend.repo_schedules(&full).await?))
+}
+
+async fn cast_global_schedules(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<RepoOptQuery>,
+) -> BffResult<Json<Vec<ScheduleEntry>>> {
+    let signed_in = state.host.identity(&headers).signed_in();
+    let mut items = state.backend.global_schedules(q.repo.as_deref()).await?;
+    if !signed_in && let Ok(ov) = state.backend.overview().await {
+        let public_repos: BTreeSet<String> = ov
+            .repos
+            .into_iter()
+            .filter(|r| !r.private)
+            .map(|r| r.full_name)
+            .collect();
+        items.retain(|s| public_repos.contains(&s.repo));
+    }
+    Ok(Json(items))
+}
+
+async fn cast_pause_schedule(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, schedule)): Path<(String, String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    Ok(Json(
+        state
+            .backend
+            .schedule_action(&full, &schedule, "pause")
+            .await?,
+    ))
+}
+
+async fn cast_resume_schedule(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, schedule)): Path<(String, String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    Ok(Json(
+        state
+            .backend
+            .schedule_action(&full, &schedule, "resume")
+            .await?,
+    ))
+}
+
+async fn cast_fire_schedule(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, schedule)): Path<(String, String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = validate_repo_parts(&owner, &name)?;
+    Ok(Json(
+        state
+            .backend
+            .schedule_action(&full, &schedule, "fire")
+            .await?,
+    ))
+}
+
+async fn cast_nested_repo_get(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    uri: Uri,
+) -> BffResult<Response> {
+    let trimmed = rest.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/runs") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let q: BranchOptQuery = parse_uri_query(&uri)?;
+        return Ok(cast_repo_runs_inner(&state, &headers, &full, q)
+            .await?
+            .into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/rules") {
+        let _ = state.host.require_admin(&headers, "cast")?;
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        return Ok(Json(state.backend.get_repo_rules(&full).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/caches") {
+        let _ = state.host.require_admin(&headers, "cast")?;
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        return Ok(Json(state.backend.get_repo_caches(&full).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/refs") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        ensure_repo_visible(&state, &headers, &full).await?;
+        let q: RefsListQuery = parse_uri_query(&uri)?;
+        return Ok(Json(state.backend.repo_refs(&full, &q).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/flake-inputs") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        ensure_repo_visible(&state, &headers, &full).await?;
+        let q: RefOptQuery = parse_uri_query(&uri)?;
+        return Ok(Json(
+            state
+                .backend
+                .repo_flake_inputs(&full, q.r#ref.as_deref())
+                .await?,
+        )
+        .into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/outputs") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        ensure_repo_visible(&state, &headers, &full).await?;
+        let q: OutputsListQuery = parse_uri_query(&uri)?;
+        return Ok(Json(state.backend.repo_outputs(&full, &q).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/schedules") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        ensure_repo_visible(&state, &headers, &full).await?;
+        return Ok(Json(state.backend.repo_schedules(&full).await?).into_response());
+    }
+    Err(BffError::not_found("unknown repository endpoint"))
+}
+
+async fn cast_nested_repo_post(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    body: Bytes,
+) -> BffResult<Response> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let trimmed = rest.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/dispatch") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let req: DispatchRunReq = parse_optional_json_body(&body)?;
+        return Ok(Json(state.backend.dispatch_run(&full, &req).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/trigger") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let req: TriggerRepoReq = parse_optional_json_body(&body)?;
+        return Ok(Json(state.backend.trigger_repo(&full, &req).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/triggers") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let req: TriggerRefReq = serde_json::from_slice(&body)
+            .map_err(|e| BffError::bad_request(format!("invalid trigger body: {e}")))?;
+        return Ok(Json(state.backend.trigger_ref(&full, &req).await?).into_response());
+    }
+    for (suffix, action) in [
+        ("/pause", "pause"),
+        ("/resume", "resume"),
+        ("/fire", "fire"),
+    ] {
+        if let Some(before) = trimmed.strip_suffix(suffix)
+            && let Some((prefix, sched)) = before.rsplit_once("/schedules/")
+            && !sched.is_empty()
+            && !sched.contains('/')
+        {
+            let full = split_nested_repo_parts(&owner, &name, prefix)?;
+            return Ok(
+                Json(state.backend.schedule_action(&full, sched, action).await?).into_response(),
+            );
+        }
+    }
+    Err(BffError::not_found("unknown repository endpoint"))
+}
+
+async fn cast_nested_repo_put(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    body: Bytes,
+) -> BffResult<Response> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let trimmed = rest.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/rules") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let req: RepoRulesConfig = serde_json::from_slice(&body)
+            .map_err(|e| BffError::bad_request(format!("invalid rules body: {e}")))?;
+        return Ok(Json(state.backend.save_repo_rules(&full, &req).await?).into_response());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/caches") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        let req: SetRepoCachesReq = serde_json::from_slice(&body)
+            .map_err(|e| BffError::bad_request(format!("invalid caches body: {e}")))?;
+        return Ok(Json(state.backend.set_repo_caches(&full, &req.caches).await?).into_response());
+    }
+    Err(BffError::not_found("unknown repository endpoint"))
+}
+
+async fn cast_nested_repo_patch(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    body: Bytes,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let full = split_nested_repo_parts(&owner, &name, &rest)?;
+    let req: UpdateRepoReq = serde_json::from_slice(&body)
+        .map_err(|e| BffError::bad_request(format!("invalid repo update body: {e}")))?;
+    Ok(Json(state.backend.update_repo(&full, &req).await?))
+}
+
+async fn cast_nested_repo_delete(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let trimmed = rest.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/caches") {
+        let full = split_nested_repo_parts(&owner, &name, prefix)?;
+        return Ok(Json(state.backend.clear_repo_caches(&full).await?));
+    }
+    let full = split_nested_repo_parts(&owner, &name, trimmed)?;
+    Ok(Json(state.backend.remove_repo(&full).await?))
+}
+
 async fn cast_repo_badge(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -515,6 +1096,26 @@ async fn cast_repo_badge(
     ensure_repo_visible(&state, &headers, &full).await?;
     let branch = q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
     state.backend.proxy_badge(&owner, clean_name, branch).await
+}
+
+async fn cast_nested_repo_badge(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    Query(q): Query<BranchOptQuery>,
+) -> BffResult<Response> {
+    let trimmed = rest.trim_matches('/');
+    let clean_rest = trimmed.strip_suffix(".svg").unwrap_or(trimmed);
+    let full = split_nested_repo_parts(&owner, &name, clean_rest)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    let (repo_owner, repo_name) = full
+        .rsplit_once('/')
+        .ok_or_else(|| BffError::bad_request("invalid repository path"))?;
+    let branch = q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    state
+        .backend
+        .proxy_badge(repo_owner, repo_name, branch)
+        .await
 }
 
 async fn cast_overview(
@@ -536,55 +1137,7 @@ async fn cast_queues(
     headers: HeaderMap,
 ) -> BffResult<Json<QueuesState>> {
     let signed_in = state.host.identity(&headers).signed_in();
-    let mut ov = state.backend.overview().await?;
-    filter_visible_overview(&mut ov, signed_in);
-
-    let repo_by_name: BTreeMap<String, RepoSummary> = ov
-        .repos
-        .iter()
-        .map(|r| (r.full_name.clone(), r.clone()))
-        .collect();
-    let repo_by_id: BTreeMap<String, RepoSummary> = ov
-        .repos
-        .iter()
-        .filter(|r| !r.id.is_empty())
-        .map(|r| (r.id.clone(), r.clone()))
-        .collect();
-
-    let mut active: Vec<RunSummary> = ov
-        .runs
-        .into_iter()
-        .filter(|r| is_active_status(&r.status))
-        .collect();
-    active.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then_with(|| a.created_at.cmp(&b.created_at))
-    });
-
-    let requests = active.into_iter().filter_map(|run| {
-        let repo = repo_by_name
-            .get(&run.repo)
-            .or_else(|| repo_by_id.get(&run.repo_id))?
-            .clone();
-        let backend = &state.backend;
-        Some(async move {
-            let mut detail = backend
-                .run_with_jobs(&run.id)
-                .await
-                .unwrap_or_else(|_| RunDetail {
-                    run,
-                    ..Default::default()
-                });
-            detail.run.repo = repo.full_name.clone();
-            QueueRunEntry { repo, detail }
-        })
-    });
-    let entries = stream::iter(requests).buffered(4).collect().await;
-
-    Ok(Json(QueuesState {
-        active_runs: entries,
-    }))
+    Ok(Json(state.backend.queues(signed_in).await?))
 }
 
 async fn cast_add_repo(
@@ -596,17 +1149,15 @@ async fn cast_add_repo(
     Ok(Json(state.backend.add_repo(&req).await?))
 }
 
-async fn cast_toggle_repo(
+async fn cast_update_repo(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
-    Json(req): Json<ToggleRepoReq>,
+    Json(req): Json<UpdateRepoReq>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
     let full = validate_repo_parts(&owner, &name)?;
-    Ok(Json(
-        state.backend.set_repo_enabled(&full, req.enabled).await?,
-    ))
+    Ok(Json(state.backend.update_repo(&full, &req).await?))
 }
 
 async fn cast_remove_repo(
@@ -701,13 +1252,72 @@ async fn cast_run_detail(
     Ok(Json(detail))
 }
 
+async fn cast_delete_run(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid run identifier"));
+    }
+    Ok(Json(state.backend.delete_run(&id).await?))
+}
+
+async fn cast_compare_runs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<CompareRunsQuery>,
+) -> BffResult<Json<RunCompareResult>> {
+    if !is_valid_identifier(&q.from) || !is_valid_identifier(&q.to) {
+        return Err(BffError::bad_request("invalid run identifier"));
+    }
+    ensure_run_id_visible(&state, &headers, &q.from).await?;
+    ensure_run_id_visible(&state, &headers, &q.to).await?;
+    Ok(Json(state.backend.compare_runs(&q.from, &q.to).await?))
+}
+
+async fn cast_run_flake_inputs(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<FlakeInputsSnapshot>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid run identifier"));
+    }
+    ensure_run_id_visible(&state, &headers, &id).await?;
+    Ok(Json(state.backend.run_flake_inputs(&id).await?))
+}
+
+async fn cast_run_provenance(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ProvenanceList>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid run identifier"));
+    }
+    ensure_run_id_visible(&state, &headers, &id).await?;
+    Ok(Json(state.backend.run_provenance(&id).await?))
+}
+
 async fn cast_trigger_run(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
-    Json(req): Json<TriggerRunReq>,
+    Json(req): Json<TriggerRunBody>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
-    Ok(Json(state.backend.trigger_run(&req).await?))
+    let opts = TriggerRepoReq {
+        r#ref: req.r#ref,
+        branch: req.branch,
+        tag: req.tag,
+        commit: req.commit,
+        attributes: req.attributes,
+        inputs: req.inputs,
+        priority: req.priority,
+        force_rebuild: req.force_rebuild,
+    };
+    Ok(Json(state.backend.trigger_repo(&req.repo, &opts).await?))
 }
 
 async fn cast_cancel_run(
@@ -725,21 +1335,31 @@ async fn cast_cancel_run(
 async fn cast_cancel_all_runs(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
+    Query(q): Query<RepoOptQuery>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
-    Ok(Json(state.backend.cancel_all_runs().await?))
+    Ok(Json(
+        state
+            .backend
+            .cancel_all_runs_scoped(q.repo.as_deref())
+            .await?,
+    ))
 }
 
 async fn cast_restart_run(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid run identifier"));
     }
-    Ok(Json(state.backend.restart_run(&id).await?))
+    let req: RestartRunReq = parse_optional_json_body(&body)?;
+    Ok(Json(
+        state.backend.restart_run_with_options(&id, &req).await?,
+    ))
 }
 
 async fn cast_set_run_priority(
@@ -757,6 +1377,19 @@ async fn cast_set_run_priority(
     ))
 }
 
+async fn cast_job_detail(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<JobDetail>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    let job = state.backend.job_detail(&id).await?;
+    ensure_run_id_visible(&state, &headers, &job.run_id).await?;
+    Ok(Json(job))
+}
+
 async fn cast_restart_job(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -767,6 +1400,77 @@ async fn cast_restart_job(
         return Err(BffError::bad_request("invalid job identifier"));
     }
     Ok(Json(state.backend.restart_job(&id).await?))
+}
+
+async fn cast_cancel_job(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    Ok(Json(state.backend.cancel_job(&id).await?))
+}
+
+async fn cast_job_provenance(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ProvenanceList>> {
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid job identifier"));
+    }
+    ensure_job_visible(&state, &headers, &id).await?;
+    Ok(Json(state.backend.job_provenance(&id).await?))
+}
+
+async fn cast_verify_provenance(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<ProvenanceVerifyReq>,
+) -> BffResult<Json<ProvenanceVerifyResult>> {
+    if let Some(ref jid) = req.job_id {
+        if !is_valid_identifier(jid) {
+            return Err(BffError::bad_request("invalid job identifier"));
+        }
+        ensure_job_visible(&state, &headers, jid).await?;
+    } else if !state.host.identity(&headers).signed_in() {
+        return Err(BffError::forbidden("sign in to verify provenance directly"));
+    }
+    Ok(Json(state.backend.verify_provenance(&req).await?))
+}
+
+async fn cast_list_publications(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<PublicationsListQuery>,
+) -> BffResult<Json<PublicationsPage>> {
+    let signed_in = state.host.identity(&headers).signed_in();
+    let mut page = state.backend.list_publications(&q).await?;
+    if !signed_in && let Ok(ov) = state.backend.overview().await {
+        let public_repos: BTreeSet<String> = ov
+            .repos
+            .into_iter()
+            .filter(|r| !r.private)
+            .map(|r| r.full_name)
+            .collect();
+        page.items
+            .retain(|p| p.repo.as_deref().is_some_and(|r| public_repos.contains(r)));
+        page.total = page.items.len();
+    }
+    Ok(Json(page))
+}
+
+async fn cast_retry_failed_publications(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let req: RetryFailedPublicationsReq = parse_optional_json_body(&body)?;
+    Ok(Json(state.backend.retry_failed_publications(&req).await?))
 }
 
 async fn cast_retry_publication(
@@ -785,25 +1489,26 @@ async fn cast_run_log(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> BffResult<String> {
+    Query(q): Query<LogProxyQuery>,
+) -> BffResult<Response> {
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid run identifier"));
     }
-    let detail = state.backend.run_detail(&id).await?;
-    ensure_run_visible(&state, &headers, &detail).await?;
-    state.backend.run_log(&id).await
+    ensure_run_id_visible(&state, &headers, &id).await?;
+    state.backend.proxy_log("run", &id, &q).await
 }
 
 async fn cast_job_log(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> BffResult<String> {
+    Query(q): Query<LogProxyQuery>,
+) -> BffResult<Response> {
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid job identifier"));
     }
     ensure_job_visible(&state, &headers, &id).await?;
-    state.backend.job_log(&id).await
+    state.backend.proxy_log("job", &id, &q).await
 }
 
 async fn cast_job_log_stream(
@@ -830,8 +1535,7 @@ async fn cast_run_log_stream(
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid run identifier"));
     }
-    let detail = state.backend.run_detail(&id).await?;
-    ensure_run_visible(&state, &headers, &detail).await?;
+    ensure_run_id_visible(&state, &headers, &id).await?;
     Ok(state
         .backend
         .stream_log_sse("run", &id)
@@ -847,8 +1551,7 @@ async fn cast_run_manifests(
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid run identifier"));
     }
-    let detail = state.backend.run_detail(&id).await?;
-    ensure_run_visible(&state, &headers, &detail).await?;
+    ensure_run_id_visible(&state, &headers, &id).await?;
     Ok(Json(state.backend.run_manifests(&id).await?))
 }
 
@@ -910,34 +1613,36 @@ async fn cast_attempt_observations(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<ObservationListQuery>,
 ) -> BffResult<Json<Vec<AttemptObservation>>> {
     if !is_valid_identifier(&id) {
         return Err(BffError::bad_request("invalid attempt identifier"));
     }
-    if !state.host.identity(&headers).signed_in() {
-        // Verify attempt belongs to a public job if caller is anonymous.
-        let mut ov = state.backend.overview().await?;
-        filter_visible_overview(&mut ov, false);
-        let mut allowed = false;
-        'outer: for run in ov.runs.iter().take(25) {
-            if let Ok(detail) = state.backend.run_detail(&run.id).await {
-                for job in &detail.jobs {
-                    if let Ok(attempts) = state.backend.job_attempts(&job.id).await
-                        && attempts.iter().any(|a| a.id == id)
-                    {
-                        allowed = true;
-                        break 'outer;
-                    }
-                }
-            }
+    let signed_in = state.host.identity(&headers).signed_in();
+    let use_auth = if signed_in {
+        true
+    } else if let Some(ref jid) = q.job_id {
+        if !is_valid_identifier(jid) {
+            return Err(BffError::bad_request("invalid job identifier"));
         }
-        if !allowed {
+        let job = state.backend.job_detail(jid).await?;
+        ensure_run_id_visible(&state, &headers, &job.run_id).await?;
+        let attempts = state.backend.job_attempts(jid).await?;
+        if !attempts.iter().any(|a| a.id == id) {
             return Err(BffError::forbidden(
                 "sign in to view observations for this attempt",
             ));
         }
-    }
-    Ok(Json(state.backend.attempt_observations(&id).await?))
+        true
+    } else {
+        false
+    };
+    Ok(Json(
+        state
+            .backend
+            .attempt_observations_paged(&id, q.after, q.limit, use_auth)
+            .await?,
+    ))
 }
 
 async fn cast_builders(
@@ -965,7 +1670,33 @@ async fn cast_update_builder(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
     req.name = name;
-    Ok(Json(state.backend.save_builder(&req).await?))
+    Ok(Json(state.backend.update_builder(&req).await?))
+}
+
+async fn cast_drain_builder(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_builder_name(&name) {
+        return Err(BffError::bad_request("names: a-z 0-9 -"));
+    }
+    Ok(Json(state.backend.set_builder_draining(&name, true).await?))
+}
+
+async fn cast_undrain_builder(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_builder_name(&name) {
+        return Err(BffError::bad_request("names: a-z 0-9 -"));
+    }
+    Ok(Json(
+        state.backend.set_builder_draining(&name, false).await?,
+    ))
 }
 
 async fn cast_delete_builder(
@@ -1136,6 +1867,18 @@ async fn cast_set_system(
     Ok(Json(state.backend.set_system(&system, &req).await?))
 }
 
+async fn cast_delete_system(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(system): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_system(&system) {
+        return Err(BffError::bad_request("systems look like x86_64-linux"));
+    }
+    Ok(Json(state.backend.delete_system(&system).await?))
+}
+
 async fn cast_verify_system(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -1165,7 +1908,7 @@ async fn cast_list_daemon_secrets(
     headers: HeaderMap,
 ) -> BffResult<Json<Vec<DaemonSecretStatus>>> {
     let _ = state.host.require_admin(&headers, "cast")?;
-    Ok(Json(state.backend.list_daemon_secrets()))
+    Ok(Json(state.backend.list_daemon_secrets().await?))
 }
 
 async fn cast_save_daemon_secrets(
@@ -1174,7 +1917,7 @@ async fn cast_save_daemon_secrets(
     Json(req): Json<PutDaemonSecretsReq>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
-    Ok(Json(state.backend.save_daemon_secrets(&req.values)?))
+    Ok(Json(state.backend.save_daemon_secrets(&req.values).await?))
 }
 
 async fn cast_delete_daemon_secret(
@@ -1183,7 +1926,7 @@ async fn cast_delete_daemon_secret(
     Path(name): Path<String>,
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "cast")?;
-    Ok(Json(state.backend.delete_daemon_secret(&name)?))
+    Ok(Json(state.backend.delete_daemon_secret(&name).await?))
 }
 
 #[derive(Deserialize)]
@@ -1210,6 +1953,16 @@ async fn cast_put_secret(
     Ok(Json(state.backend.put_secret(&req).await?))
 }
 
+async fn cast_patch_secret(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<PatchSecretReq>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    Ok(Json(state.backend.patch_secret(&name, &req).await?))
+}
+
 async fn cast_delete_secret(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
@@ -1223,6 +1976,180 @@ async fn cast_delete_secret(
             .delete_secret(&name, q.repo.as_deref())
             .await?,
     ))
+}
+
+async fn cast_analytics_overview(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<AnalyticsDaysQuery>,
+) -> BffResult<Json<CastAnalytics>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    Ok(Json(state.backend.analytics_overview(q.days).await?))
+}
+
+async fn cast_analytics_repo(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(q): Query<AnalyticsDaysQuery>,
+) -> BffResult<Json<CastAnalytics>> {
+    let full = validate_repo_parts(&owner, &name)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(state.backend.analytics_repo(&full, q.days).await?))
+}
+
+async fn cast_analytics_nested_repo(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((owner, name, rest)): Path<(String, String, String)>,
+    Query(q): Query<AnalyticsDaysQuery>,
+) -> BffResult<Json<CastAnalytics>> {
+    let full = split_nested_repo_parts(&owner, &name, &rest)?;
+    ensure_repo_visible(&state, &headers, &full).await?;
+    Ok(Json(state.backend.analytics_repo(&full, q.days).await?))
+}
+
+async fn cast_list_tokens(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<Vec<CastTokenItem>>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    Ok(Json(state.backend.list_tokens().await?))
+}
+
+async fn cast_create_token(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCastTokenReq>,
+) -> BffResult<Json<CreatedCastToken>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    Ok(Json(state.backend.create_token(&req).await?))
+}
+
+async fn cast_revoke_token(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(jti): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&jti) {
+        return Err(BffError::bad_request("invalid token jti"));
+    }
+    Ok(Json(state.backend.revoke_token(&jti).await?))
+}
+
+async fn cast_run_gc(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> BffResult<Json<GcReport>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let req: GcReq = parse_optional_json_body(&body)?;
+    Ok(Json(state.backend.run_gc(req.dry_run).await?))
+}
+
+async fn cast_list_webhooks(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<RepoOptQuery>,
+) -> BffResult<Json<Vec<CastWebhookItem>>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    Ok(Json(state.backend.list_webhooks(q.repo.as_deref()).await?))
+}
+
+async fn cast_create_webhook(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCastWebhookReq>,
+) -> BffResult<Json<CastWebhookItem>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    Ok(Json(state.backend.create_webhook(&req).await?))
+}
+
+async fn cast_get_webhook(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<CastWebhookItem>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid webhook identifier"));
+    }
+    Ok(Json(state.backend.get_webhook(&id).await?))
+}
+
+async fn cast_update_webhook(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateCastWebhookReq>,
+) -> BffResult<Json<CastWebhookItem>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid webhook identifier"));
+    }
+    Ok(Json(state.backend.update_webhook(&id, &req).await?))
+}
+
+async fn cast_delete_webhook(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid webhook identifier"));
+    }
+    Ok(Json(state.backend.delete_webhook(&id).await?))
+}
+
+async fn cast_webhook_deliveries(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<PaginationQuery>,
+) -> BffResult<Json<WebhookDeliveriesPage>> {
+    let _ = state.host.require_admin(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid webhook identifier"));
+    }
+    Ok(Json(
+        state
+            .backend
+            .webhook_deliveries(&id, q.limit, q.offset)
+            .await?,
+    ))
+}
+
+async fn cast_replay_webhook_delivery(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path((id, delivery_id)): Path<(String, String)>,
+) -> BffResult<Json<WebhookDeliveryItem>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) || !is_valid_identifier(&delivery_id) {
+        return Err(BffError::bad_request(
+            "invalid webhook or delivery identifier",
+        ));
+    }
+    Ok(Json(
+        state
+            .backend
+            .replay_webhook_delivery(&id, &delivery_id)
+            .await?,
+    ))
+}
+
+async fn cast_test_webhook(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<WebhookDeliveryItem>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid webhook identifier"));
+    }
+    Ok(Json(state.backend.test_webhook(&id).await?))
 }
 
 fn is_safe_artifact_name(name: &str) -> bool {
@@ -1242,15 +2169,6 @@ fn now_hms() -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-fn tail_lines(text: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
-    if lines.len() > max_lines {
-        lines[lines.len() - max_lines..].join("\n")
-    } else {
-        text.to_owned()
-    }
-}
-
 pub struct CastBackend {
     http: reqwest::Client,
     ssh_http: reqwest::Client,
@@ -1260,7 +2178,7 @@ pub struct CastBackend {
     host_header: Option<String>,
     token: TokenFileLoader,
     cache: BffCache,
-    secrets_dir: Option<PathBuf>,
+    _secrets_dir: Option<PathBuf>,
     default_systems: Vec<String>,
     check_results: RwLock<BTreeMap<String, CheckResultEntry>>,
 }
@@ -1295,7 +2213,7 @@ impl CastBackend {
             host_header,
             token,
             cache,
-            secrets_dir: None,
+            _secrets_dir: None,
             default_systems: DEFAULT_SYSTEMS.iter().map(|s| (*s).to_owned()).collect(),
             check_results: RwLock::new(BTreeMap::new()),
         }
@@ -1315,7 +2233,7 @@ impl CastBackend {
     }
 
     pub fn with_secrets_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.secrets_dir = dir;
+        self._secrets_dir = dir;
         self
     }
 
@@ -1534,11 +2452,298 @@ impl CastBackend {
         ov.runs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     }
 
+    pub async fn get_run_summary(&self, run_id: &str) -> BffResult<RunSummary> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/runs/{}", self.base_url, encode_segment(run_id));
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let obj = val.get("run").filter(|v| v.is_object()).unwrap_or(&val);
+        Ok(parse_run_summary(obj.clone()))
+    }
+
+    pub async fn job_detail(&self, job_id: &str) -> BffResult<JobDetail> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/jobs/{}", self.base_url, encode_segment(job_id));
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_job_detail(val))
+    }
+
+    pub async fn queues(&self, signed_in: bool) -> BffResult<QueuesState> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/queues", self.base_url);
+        let (queues_res, ov_res) = tokio::join!(
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &url,
+                None,
+                &hdrs,
+            ),
+            self.overview(),
+        );
+        let raw = queues_res?;
+        let ov = ov_res.ok();
+        let repo_by_name: BTreeMap<String, RepoSummary> = ov
+            .as_ref()
+            .map(|o| {
+                o.repos
+                    .iter()
+                    .map(|r| (r.full_name.clone(), r.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let run_by_id: BTreeMap<String, RunSummary> = ov
+            .as_ref()
+            .map(|o| o.runs.iter().map(|r| (r.id.clone(), r.clone())).collect())
+            .unwrap_or_default();
+
+        let is_visible_repo = |repo_full: &str| -> bool {
+            if signed_in {
+                return true;
+            }
+            match repo_by_name.get(repo_full) {
+                Some(r) => !r.private,
+                None => !repo_by_name.is_empty(),
+            }
+        };
+
+        let make_repo = |repo_full: &str| -> RepoSummary {
+            if let Some(found) = repo_by_name.get(repo_full) {
+                return found.clone();
+            }
+            let (owner, name) = crate::protocol::split_repo(repo_full)
+                .map(|(o, n)| (o.to_owned(), n.to_owned()))
+                .unwrap_or_else(|| (String::new(), repo_full.to_owned()));
+            RepoSummary {
+                id: String::new(),
+                forge: "pull_based".to_owned(),
+                owner,
+                name,
+                full_name: repo_full.to_owned(),
+                enabled: true,
+                ..Default::default()
+            }
+        };
+
+        let mut runs_map: BTreeMap<String, QueueRunEntry> = BTreeMap::new();
+        let eval_items = raw
+            .get("eval_queue")
+            .and_then(|q| q.get("items"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for item in &eval_items {
+            let id = str_field(item, "id", "run_id");
+            if id.is_empty() {
+                continue;
+            }
+            let repo_name = str_field(item, "repo", "repo_name");
+            if !signed_in && !repo_name.is_empty() && !is_visible_repo(&repo_name) {
+                continue;
+            }
+            let repo = make_repo(&repo_name);
+            let mut run = parse_run_summary(item.clone());
+            if run.repo.is_empty() {
+                run.repo = repo.full_name.clone();
+            }
+            if run.repo_id.is_empty() {
+                run.repo_id = repo.id.clone();
+            }
+            runs_map.insert(
+                id,
+                QueueRunEntry {
+                    repo,
+                    detail: RunDetail {
+                        run,
+                        jobs: Vec::new(),
+                        eval_warnings: Vec::new(),
+                    },
+                },
+            );
+        }
+
+        let build_items = raw
+            .get("build_queue")
+            .and_then(|q| q.get("items"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut job_to_run: BTreeMap<String, String> = BTreeMap::new();
+        for item in &build_items {
+            let job = parse_job_detail(item.clone());
+            if job.run_id.is_empty() {
+                continue;
+            }
+            let repo_name = opt_str_field(item, "repo", "repo_name")
+                .or_else(|| run_by_id.get(&job.run_id).map(|r| r.repo.clone()))
+                .unwrap_or_default();
+            if !signed_in && !repo_name.is_empty() && !is_visible_repo(&repo_name) {
+                continue;
+            }
+            let priority = item.get("priority").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+            let entry = runs_map.entry(job.run_id.clone()).or_insert_with(|| {
+                let repo = make_repo(&repo_name);
+                let run = run_by_id
+                    .get(&job.run_id)
+                    .cloned()
+                    .unwrap_or_else(|| RunSummary {
+                        id: job.run_id.clone(),
+                        repo_id: repo.id.clone(),
+                        repo: repo.full_name.clone(),
+                        branch: repo.default_branch.clone(),
+                        status: "building".to_owned(),
+                        priority,
+                        started_at: job.started_at.clone(),
+                        created_at: job.started_at.clone().unwrap_or_default(),
+                        ..Default::default()
+                    });
+                QueueRunEntry {
+                    repo,
+                    detail: RunDetail {
+                        run,
+                        jobs: Vec::new(),
+                        eval_warnings: Vec::new(),
+                    },
+                }
+            });
+            job_to_run.insert(job.id.clone(), job.run_id.clone());
+            entry.detail.jobs.push(job);
+        }
+
+        let pub_items = raw
+            .get("publish_queue")
+            .and_then(|q| q.get("items"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut publications = Vec::new();
+        for item in &pub_items {
+            let entry = parse_publication_entry(item);
+            if let Some(ref repo_name) = entry.repo
+                && !signed_in
+                && !is_visible_repo(repo_name)
+            {
+                continue;
+            }
+            if let Some(run_id) = job_to_run.get(&entry.job_id)
+                && let Some(run_entry) = runs_map.get_mut(run_id)
+                && let Some(job) = run_entry
+                    .detail
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == entry.job_id)
+            {
+                job.publications.push(JobPublication {
+                    id: entry.id.clone(),
+                    target_cache: entry.target_cache.clone(),
+                    pin_name: entry.pin_name.clone(),
+                    status: entry.status.clone(),
+                    attempts: entry.attempts,
+                    last_error: entry.last_error.clone(),
+                    next_attempt_at: entry.next_attempt_at.clone(),
+                });
+            }
+            publications.push(entry);
+        }
+
+        let mut active_runs: Vec<QueueRunEntry> = runs_map.into_values().collect();
+        active_runs.sort_by(|a, b| {
+            b.detail
+                .run
+                .priority
+                .cmp(&a.detail.run.priority)
+                .then_with(|| a.detail.run.created_at.cmp(&b.detail.run.created_at))
+        });
+
+        let builders: Vec<QueueBuilderStatus> = raw
+            .get("builders")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|b| QueueBuilderStatus {
+                        name: str_field(b, "name", "name"),
+                        systems: parse_string_list(b.get("systems"), Vec::new()),
+                        enabled: b.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                        draining: b.get("draining").and_then(|v| v.as_bool()).unwrap_or(false),
+                        max_jobs: b.get("max_jobs").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                        active_jobs: b.get("active_jobs").and_then(|v| v.as_u64()).unwrap_or(0)
+                            as usize,
+                        free_slots: b.get("free_slots").and_then(|v| v.as_u64()).unwrap_or(0)
+                            as usize,
+                        last_check: opt_ts_field(b, "last_check", "lastCheck"),
+                        last_error: opt_str_field(b, "last_error", "lastError"),
+                        reachable: b
+                            .get("reachable")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let eval_count = raw
+            .get("eval_queue")
+            .and_then(|q| q.get("count"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(eval_items.len());
+        let build_queued = raw
+            .get("build_queue")
+            .and_then(|q| q.get("queued"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as usize;
+        let build_running = raw
+            .get("build_queue")
+            .and_then(|q| q.get("building"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as usize;
+        let publish_pending = raw
+            .get("publish_queue")
+            .and_then(|q| q.get("pending"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as usize;
+        let publish_failed = raw
+            .get("publish_queue")
+            .and_then(|q| q.get("failed"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as usize;
+
+        Ok(QueuesState {
+            active_runs,
+            builders,
+            publications,
+            eval_count,
+            build_queued,
+            build_running,
+            publish_pending,
+            publish_failed,
+        })
+    }
+
     async fn run_with_jobs(&self, run_id: &str) -> BffResult<RunDetail> {
         let hdrs = self.extra_headers();
         let seg = encode_segment(run_id);
         let run_url = format!("{}/api/v1/runs/{seg}", self.base_url);
-        let jobs_url = format!("{}/api/v1/runs/{seg}/jobs", self.base_url);
+        let jobs_url = format!(
+            "{}/api/v1/runs/{seg}/jobs?include=artifacts&limit=500",
+            self.base_url
+        );
         let (run_res, jobs_res) = tokio::join!(
             send_json_with_token::<serde_json::Value>(
                 &self.http,
@@ -1561,41 +2766,14 @@ impl CastBackend {
         let jobs_override = jobs_res.ok().and_then(|v| {
             v.as_array()
                 .or_else(|| v.get("jobs").and_then(|a| a.as_array()))
+                .or_else(|| v.get("items").and_then(|a| a.as_array()))
                 .cloned()
         });
         Ok(parse_run_detail(val, jobs_override))
     }
 
     pub async fn run_detail(&self, run_id: &str) -> BffResult<RunDetail> {
-        let mut detail = self.run_with_jobs(run_id).await?;
-
-        // Fetch artifacts for completed jobs (GET /runs/{id}/jobs omits artifacts).
-        let need_artifacts: Vec<(usize, String)> = detail
-            .jobs
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| {
-                j.artifacts.is_empty()
-                    && (j.attr.starts_with("@job::")
-                        || matches!(j.status.as_str(), "succeeded" | "cached" | "reused"))
-            })
-            .take(24)
-            .map(|(idx, j)| (idx, j.id.clone()))
-            .collect();
-        if !need_artifacts.is_empty() {
-            let futs = need_artifacts.into_iter().map(|(idx, jid)| async move {
-                let items = self.job_artifacts(&jid).await.unwrap_or_default();
-                (idx, items)
-            });
-            for (idx, items) in futures_util::future::join_all(futs).await {
-                if !items.is_empty()
-                    && let Some(job) = detail.jobs.get_mut(idx)
-                {
-                    job.artifacts = items;
-                }
-            }
-        }
-        Ok(detail)
+        self.run_with_jobs(run_id).await
     }
 
     pub async fn repo_runs(&self, repo: &str, branch: Option<&str>) -> BffResult<Vec<RunSummary>> {
@@ -1637,6 +2815,57 @@ impl CastBackend {
         Ok(runs)
     }
 
+    fn build_trigger_body(req: &TriggerRepoReq, include_empty_inputs: bool) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        if let Some(r) = req
+            .r#ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("ref".into(), serde_json::Value::String(r.to_owned()));
+        }
+        if let Some(b) = req
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("branch".into(), serde_json::Value::String(b.to_owned()));
+        }
+        if let Some(t) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("tag".into(), serde_json::Value::String(t.to_owned()));
+        }
+        if let Some(c) = req
+            .commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("commit".into(), serde_json::Value::String(c.to_owned()));
+        }
+        let attrs: Vec<String> = req
+            .attributes
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !attrs.is_empty() {
+            obj.insert("attributes".into(), serde_json::json!(attrs));
+        }
+        if include_empty_inputs || !req.inputs.is_empty() {
+            obj.insert("inputs".into(), serde_json::json!(&req.inputs));
+        }
+        if let Some(p) = req.priority {
+            obj.insert("priority".into(), serde_json::json!(p));
+        }
+        if req.force_rebuild {
+            obj.insert("force_rebuild".into(), serde_json::Value::Bool(true));
+        }
+        serde_json::Value::Object(obj)
+    }
+
     pub async fn dispatch_run(&self, repo: &str, req: &DispatchRunReq) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
         let url = format!(
@@ -1644,15 +2873,17 @@ impl CastBackend {
             self.base_url,
             encoded_repo(repo)?
         );
-        let mut body = serde_json::json!({ "inputs": req.inputs });
-        if let Some(r) = req
-            .r#ref
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            body["ref"] = serde_json::Value::String(r.to_owned());
-        }
+        let trig = TriggerRepoReq {
+            r#ref: req.r#ref.clone(),
+            branch: req.branch.clone(),
+            tag: req.tag.clone(),
+            commit: req.commit.clone(),
+            attributes: req.attributes.clone(),
+            inputs: req.inputs.clone(),
+            priority: req.priority,
+            force_rebuild: req.force_rebuild,
+        };
+        let body = Self::build_trigger_body(&trig, true);
         let text = send_text_with_token(
             &self.http,
             &self.token,
@@ -1672,6 +2903,43 @@ impl CastBackend {
         Ok(ActionResult {
             ok: true,
             message: format!("dispatched workflow for {repo}"),
+            redirect: run_id,
+        })
+    }
+
+    pub async fn trigger_repo(&self, repo: &str, req: &TriggerRepoReq) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let repo_path = encoded_repo(repo)?;
+        let url = format!("{}/api/v1/repos/{repo_path}/trigger", self.base_url);
+        let body = Self::build_trigger_body(req, false);
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        self.cache.invalidate("cast:overview").await;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let action = parsed
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("started");
+        let run_id = parsed
+            .get("run_id")
+            .or_else(|| parsed.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let msg = if action == "active" {
+            "build: already active".to_owned()
+        } else {
+            format!("build: {action}")
+        };
+        Ok(ActionResult {
+            ok: true,
+            message: msg,
             redirect: run_id,
         })
     }
@@ -1733,12 +3001,8 @@ impl CastBackend {
         name: &str,
         branch: Option<&str>,
     ) -> BffResult<Response> {
-        let mut url = format!(
-            "{}/badge/{}/{}.svg",
-            self.base_url,
-            encode_segment(owner),
-            encode_segment(name)
-        );
+        let full_path = encoded_repo(&format!("{owner}/{name}"))?;
+        let mut url = format!("{}/badge/{full_path}.svg", self.base_url);
         if let Some(b) = branch.filter(|s| !s.is_empty()) {
             url.push_str("?branch=");
             url.push_str(&encode_segment(b));
@@ -1841,24 +3105,69 @@ impl CastBackend {
         &self,
         attempt_id: &str,
     ) -> BffResult<Vec<AttemptObservation>> {
+        self.attempt_observations_paged(attempt_id, None, None, true)
+            .await
+    }
+
+    async fn attempt_observations_paged(
+        &self,
+        attempt_id: &str,
+        after: Option<i64>,
+        limit: Option<u64>,
+        use_auth: bool,
+    ) -> BffResult<Vec<AttemptObservation>> {
         let hdrs = self.extra_headers();
-        let url = format!(
+        let mut url = format!(
             "{}/api/v1/attempts/{}/observations",
             self.base_url,
             encode_segment(attempt_id)
         );
-        let val = send_json_with_token::<serde_json::Value>(
-            &self.http,
-            &self.token,
-            Method::GET,
-            &url,
-            None,
-            &hdrs,
-        )
-        .await?;
+        let mut sep = '?';
+        if let Some(a) = after {
+            url.push_str(&format!("{sep}after={a}"));
+            sep = '&';
+        }
+        if let Some(l) = limit {
+            url.push_str(&format!("{sep}limit={l}"));
+        }
+        let val = if use_auth {
+            send_json_with_token::<serde_json::Value>(
+                &self.http,
+                &self.token,
+                Method::GET,
+                &url,
+                None,
+                &hdrs,
+            )
+            .await?
+        } else {
+            let mut req = self.http.get(&url);
+            if let Some(h) = &self.host_header {
+                req = req.header("host", h);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("observations fetch failed: {e}")))?;
+            if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
+                return Err(BffError::forbidden(
+                    "sign in to view observations for this attempt",
+                ));
+            }
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(BffError::from_upstream_response(st, &text));
+            }
+            resp.json::<serde_json::Value>()
+                .await
+                .map_err(|e| BffError::upstream(format!("invalid observations JSON: {e}")))?
+        };
         let arr = val
-            .as_array()
+            .get("records")
+            .and_then(|a| a.as_array())
             .or_else(|| val.get("observations").and_then(|a| a.as_array()))
+            .or_else(|| val.as_array())
             .cloned()
             .unwrap_or_default();
         Ok(arr.into_iter().map(parse_attempt_observation).collect())
@@ -1902,7 +3211,7 @@ impl CastBackend {
             loop {
                 let mut url = format!("{base_url}/api/v1/feed?wait=20s");
                 if let Some(ref seq) = cursor {
-                    url.push_str("&since=");
+                    url.push_str("&after=");
                     url.push_str(&encode_segment(seq));
                 }
                 let mut req = stream_http.get(&url);
@@ -1917,13 +3226,13 @@ impl CastBackend {
                         let text = resp.text().await.unwrap_or_default();
                         let val: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
                         let next_seq = val
-                            .get("seq")
-                            .or_else(|| val.get("cursor"))
+                            .get("cursor")
+                            .or_else(|| val.get("seq"))
                             .or_else(|| val.get("last_id"))
                             .and_then(|v| {
                                 v.as_str()
                                     .map(str::to_owned)
-                                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                    .or_else(|| v.as_i64().map(|n| n.to_string()))
                             });
                         let has_events = val
                             .get("events")
@@ -1956,6 +3265,25 @@ impl CastBackend {
                                     .data(serde_json::to_string(&ev).unwrap_or_default()),
                             );
                         }
+                    }
+                    Ok(resp) if resp.status() == StatusCode::GONE => {
+                        let text = resp.text().await.unwrap_or_default();
+                        let val: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                        cursor = val.get("cursor").and_then(|v| {
+                            v.as_str()
+                                .map(str::to_owned)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        });
+                        cache.invalidate("cast:overview").await;
+                        let ev = FeedEvent {
+                            seq: cursor.clone(),
+                            kind: "update".to_owned(),
+                        };
+                        yield Ok(
+                            SseEvent::default()
+                                .event("feed")
+                                .data(serde_json::to_string(&ev).unwrap_or_default()),
+                        );
                     }
                     Ok(resp) if resp.status() == StatusCode::NOT_FOUND => {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -2030,10 +3358,27 @@ impl CastBackend {
         })
     }
 
-    pub async fn set_repo_enabled(&self, repo: &str, enabled: bool) -> BffResult<ActionResult> {
+    pub async fn update_repo(&self, repo: &str, req: &UpdateRepoReq) -> BffResult<ActionResult> {
+        if let Some(ref u) = req.url
+            && !is_valid_git_url(u.trim())
+        {
+            return Err(BffError::bad_request("invalid git URL"));
+        }
+        if let Some(ref b) = req.default_branch
+            && !is_valid_branch(b.trim())
+        {
+            return Err(BffError::bad_request("invalid default branch"));
+        }
+        if let Some(interval) = req.poll_interval_secs
+            && !(30..=86_400).contains(&interval)
+        {
+            return Err(BffError::bad_request(
+                "poll_interval_secs must be between 30 and 86400",
+            ));
+        }
         let hdrs = self.extra_headers();
         let url = format!("{}/api/v1/repos/{}", self.base_url, encoded_repo(repo)?);
-        let body = serde_json::json!({ "enabled": enabled });
+        let body = serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?;
         let _ = send_text_with_token(
             &self.http,
             &self.token,
@@ -2044,10 +3389,294 @@ impl CastBackend {
         )
         .await?;
         self.cache.invalidate("cast:overview").await;
+        let message = match (
+            req.enabled,
+            req.url.is_none()
+                && req.default_branch.is_none()
+                && req.poll_interval_secs.is_none()
+                && req.private.is_none()
+                && req.description.is_none()
+                && req.default_priority.is_none()
+                && req.build_timeout_secs.is_none()
+                && req.eval_timeout_secs.is_none()
+                && req.max_concurrent_jobs.is_none()
+                && req.retention_run_age_secs.is_none()
+                && req.retention_runs_per_repo.is_none(),
+        ) {
+            (Some(en), true) => format!("{repo} {}", if en { "enabled" } else { "disabled" }),
+            _ => format!("updated {repo}"),
+        };
         Ok(ActionResult {
             ok: true,
-            message: format!("{repo} {}", if enabled { "enabled" } else { "disabled" }),
+            message,
             redirect: None,
+        })
+    }
+
+    pub async fn set_repo_enabled(&self, repo: &str, enabled: bool) -> BffResult<ActionResult> {
+        self.update_repo(
+            repo,
+            &UpdateRepoReq {
+                enabled: Some(enabled),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn repo_refs(&self, repo: &str, q: &RefsListQuery) -> BffResult<RepoRefsPage> {
+        let hdrs = self.extra_headers();
+        let mut url = format!(
+            "{}/api/v1/repos/{}/refs",
+            self.base_url,
+            encoded_repo(repo)?
+        );
+        let mut sep = '?';
+        if let Some(ref k) = q.kind {
+            url.push_str(&format!("{sep}kind={}", encode_segment(k)));
+            sep = '&';
+        }
+        if let Some(ref needle) = q.q {
+            url.push_str(&format!("{sep}q={}", encode_segment(needle)));
+            sep = '&';
+        }
+        if let Some(lim) = q.limit {
+            url.push_str(&format!("{sep}limit={lim}"));
+            sep = '&';
+        }
+        if let Some(off) = q.offset {
+            url.push_str(&format!("{sep}offset={off}"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let items: Vec<RepoRefItem> = val
+            .get("items")
+            .and_then(|a| a.as_array())
+            .or_else(|| val.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| RepoRefItem {
+                kind: str_field(&r, "kind", "kind"),
+                name: str_field(&r, "name", "name"),
+                commit_oid: str_field(&r, "commit_oid", "commit"),
+                last_seen_at: opt_ts_field(&r, "last_seen_at", "lastSeenAt"),
+                latest_run_id: opt_str_field(&r, "latest_run_id", "latestRunId"),
+                latest_run_status: opt_str_field(&r, "latest_run_status", "latestRunStatus")
+                    .map(|s| normalize_status(&s)),
+                latest_run_at: opt_ts_field(&r, "latest_run_at", "latestRunAt"),
+            })
+            .collect();
+        Ok(RepoRefsPage {
+            total: val
+                .get("total")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(items.len()),
+            limit: val.get("limit").and_then(|n| n.as_u64()).unwrap_or(50) as usize,
+            offset: val.get("offset").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
+            has_more: val
+                .get("has_more")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            items,
+        })
+    }
+
+    pub async fn repo_flake_inputs(
+        &self,
+        repo: &str,
+        reference: Option<&str>,
+    ) -> BffResult<FlakeInputsSnapshot> {
+        let hdrs = self.extra_headers();
+        let mut url = format!(
+            "{}/api/v1/repos/{}/flake-inputs",
+            self.base_url,
+            encoded_repo(repo)?
+        );
+        if let Some(r) = reference.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?ref=");
+            url.push_str(&encode_segment(r));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    pub async fn run_flake_inputs(&self, run_id: &str) -> BffResult<FlakeInputsSnapshot> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/runs/{}/flake-inputs",
+            self.base_url,
+            encode_segment(run_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    async fn repo_outputs(&self, repo: &str, q: &OutputsListQuery) -> BffResult<RepoOutputsPage> {
+        let hdrs = self.extra_headers();
+        let mut url = format!(
+            "{}/api/v1/repos/{}/outputs",
+            self.base_url,
+            encoded_repo(repo)?
+        );
+        let mut sep = '?';
+        if let Some(ref r) = q.r#ref {
+            url.push_str(&format!("{sep}ref={}", encode_segment(r)));
+            sep = '&';
+        }
+        if let Some(ref rid) = q.run_id {
+            url.push_str(&format!("{sep}run_id={}", encode_segment(rid)));
+            sep = '&';
+        }
+        if let Some(ref sys) = q.system {
+            url.push_str(&format!("{sep}system={}", encode_segment(sys)));
+            sep = '&';
+        }
+        if let Some(lim) = q.limit {
+            url.push_str(&format!("{sep}limit={lim}"));
+            sep = '&';
+        }
+        if let Some(off) = q.offset {
+            url.push_str(&format!("{sep}offset={off}"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let items: Vec<RepoOutputItem> = val
+            .get("items")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| RepoOutputItem {
+                job_id: str_field(&o, "job_id", "id"),
+                run_id: str_field(&o, "run_id", "runId"),
+                attr: str_field(&o, "attr", "attribute"),
+                system: str_field(&o, "system", "system"),
+                drv_path: opt_str_field(&o, "drv_path", "drvPath"),
+                out_path: opt_str_field(&o, "out_path", "outPath"),
+                last_status: normalize_status(&str_field(&o, "last_status", "status")),
+                cache_status: str_field(&o, "cache_status", "cacheStatus"),
+                last_duration_ms: o.get("last_duration_ms").and_then(|n| n.as_i64()),
+            })
+            .collect();
+        Ok(RepoOutputsPage {
+            run_id: opt_str_field(&val, "run_id", "runId"),
+            r#ref: opt_str_field(&val, "ref", "branch"),
+            commit: opt_str_field(&val, "commit", "commit"),
+            total: val
+                .get("total")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(items.len()),
+            limit: val.get("limit").and_then(|n| n.as_u64()).unwrap_or(50) as usize,
+            offset: val.get("offset").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
+            has_more: val
+                .get("has_more")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            items,
+        })
+    }
+
+    pub async fn repo_schedules(&self, repo: &str) -> BffResult<Vec<ScheduleEntry>> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/repos/{}/schedules",
+            self.base_url,
+            encoded_repo(repo)?
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_schedule_list(val))
+    }
+
+    pub async fn global_schedules(&self, repo: Option<&str>) -> BffResult<Vec<ScheduleEntry>> {
+        let hdrs = self.extra_headers();
+        let mut url = format!("{}/api/v1/schedules", self.base_url);
+        if let Some(r) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?repo=");
+            url.push_str(&encode_segment(r));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_schedule_list(val))
+    }
+
+    pub async fn schedule_action(
+        &self,
+        repo: &str,
+        schedule: &str,
+        action: &str,
+    ) -> BffResult<ActionResult> {
+        if !is_valid_identifier(schedule) {
+            return Err(BffError::bad_request("invalid schedule name"));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/repos/{}/schedules/{}/{action}",
+            self.base_url,
+            encoded_repo(repo)?,
+            encode_segment(schedule)
+        );
+        let text =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let run_id = parsed
+            .get("run_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        if action == "fire" {
+            self.cache.invalidate("cast:overview").await;
+        }
+        Ok(ActionResult {
+            ok: true,
+            message: format!("schedule '{schedule}' {action}d"),
+            redirect: run_id,
         })
     }
 
@@ -2202,43 +3831,15 @@ impl CastBackend {
     }
 
     pub async fn trigger_run(&self, req: &TriggerRunReq) -> BffResult<ActionResult> {
-        let hdrs = self.extra_headers();
-        let repo_path = encoded_repo(&req.repo)?;
-        let url = format!("{}/api/v1/repos/{repo_path}/trigger", self.base_url);
-        let body = serde_json::json!({
-            "branch": req.branch,
-            "commit": req.commit,
-        });
-        let text = send_text_with_token(
-            &self.http,
-            &self.token,
-            Method::POST,
-            &url,
-            Some(&body),
-            &hdrs,
+        self.trigger_repo(
+            &req.repo,
+            &TriggerRepoReq {
+                branch: req.branch.clone(),
+                commit: req.commit.clone(),
+                ..Default::default()
+            },
         )
-        .await?;
-        self.cache.invalidate("cast:overview").await;
-        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        let action = parsed
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("started");
-        let run_id = parsed
-            .get("run_id")
-            .or_else(|| parsed.get("id"))
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        let msg = if action == "active" {
-            "build: already active".to_owned()
-        } else {
-            format!("build: {action}")
-        };
-        Ok(ActionResult {
-            ok: true,
-            message: msg,
-            redirect: run_id,
-        })
+        .await
     }
 
     pub async fn cancel_run(&self, run_id: &str) -> BffResult<ActionResult> {
@@ -2259,19 +3860,24 @@ impl CastBackend {
     }
 
     pub async fn cancel_all_runs(&self) -> BffResult<ActionResult> {
-        self.cache.invalidate("cast:overview").await;
-        let ov = self.overview().await?;
-        let active: Vec<String> = ov
-            .runs
-            .into_iter()
-            .filter(|r| is_active_status(&r.status))
-            .map(|r| r.id)
-            .collect();
-        let count = active.len();
-        for id in active {
-            let _ = self.cancel_run(&id).await;
+        self.cancel_all_runs_scoped(None).await
+    }
+
+    pub async fn cancel_all_runs_scoped(&self, repo: Option<&str>) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let mut url = format!("{}/api/v1/runs/cancel-all", self.base_url);
+        if let Some(r) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?repo=");
+            url.push_str(&encode_segment(r));
         }
+        let text =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
         self.cache.invalidate("cast:overview").await;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let count = parsed
+            .get("cancelled")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0);
         let message = if count == 0 {
             "no active builds".to_owned()
         } else {
@@ -2285,6 +3891,15 @@ impl CastBackend {
     }
 
     pub async fn restart_run(&self, run_id: &str) -> BffResult<ActionResult> {
+        self.restart_run_with_options(run_id, &RestartRunReq::default())
+            .await
+    }
+
+    pub async fn restart_run_with_options(
+        &self,
+        run_id: &str,
+        req: &RestartRunReq,
+    ) -> BffResult<ActionResult> {
         if let Ok(detail) = self.run_detail(run_id).await
             && is_active_status(&detail.run.status)
         {
@@ -2300,19 +3915,99 @@ impl CastBackend {
             self.base_url,
             encode_segment(run_id)
         );
-        let text =
-            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        let body = if req.failed_only || req.priority.is_some() {
+            Some(serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?)
+        } else {
+            None
+        };
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            body.as_ref(),
+            &hdrs,
+        )
+        .await?;
         self.cache.invalidate("cast:overview").await;
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         let next_id = parsed
-            .get("id")
-            .or_else(|| parsed.get("run_id"))
+            .get("run_id")
+            .or_else(|| parsed.get("id"))
             .and_then(|v| v.as_str())
             .map(str::to_owned);
         Ok(ActionResult {
             ok: true,
-            message: "build: restart sent".to_owned(),
+            message: if req.failed_only {
+                "build: failed jobs restarted".to_owned()
+            } else {
+                "build: restart sent".to_owned()
+            },
             redirect: next_id,
+        })
+    }
+
+    pub async fn delete_run(&self, run_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/runs/{}", self.base_url, encode_segment(run_id));
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        self.cache.invalidate("cast:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("deleted build {}", &run_id[..run_id.len().min(8)]),
+            redirect: None,
+        })
+    }
+
+    pub async fn compare_runs(&self, from: &str, to: &str) -> BffResult<RunCompareResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/runs/compare?from={}&to={}",
+            self.base_url,
+            encode_segment(from),
+            encode_segment(to)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let from_run = val
+            .get("from")
+            .cloned()
+            .map(parse_run_summary)
+            .unwrap_or_default();
+        let to_run = val
+            .get("to")
+            .cloned()
+            .map(parse_run_summary)
+            .unwrap_or_default();
+        let summary = val
+            .get("summary")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let jobs = val
+            .get("jobs")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let flake_inputs = val
+            .get("flake_inputs")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        Ok(RunCompareResult {
+            from: from_run,
+            to: to_run,
+            summary,
+            jobs,
+            flake_inputs,
         })
     }
 
@@ -2366,6 +4061,169 @@ impl CastBackend {
         })
     }
 
+    pub async fn cancel_job(&self, job_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/jobs/{}/cancel",
+            self.base_url,
+            encode_segment(job_id)
+        );
+        let _ =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        self.cache.invalidate("cast:overview").await;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("cancelled job {}", &job_id[..job_id.len().min(8)]),
+            redirect: None,
+        })
+    }
+
+    pub async fn job_provenance(&self, job_id: &str) -> BffResult<ProvenanceList> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/jobs/{}/provenance",
+            self.base_url,
+            encode_segment(job_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_provenance_list(val))
+    }
+
+    pub async fn run_provenance(&self, run_id: &str) -> BffResult<ProvenanceList> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/runs/{}/provenance",
+            self.base_url,
+            encode_segment(run_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_provenance_list(val))
+    }
+
+    pub async fn verify_provenance(
+        &self,
+        req: &ProvenanceVerifyReq,
+    ) -> BffResult<ProvenanceVerifyResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/provenance/verify", self.base_url);
+        let body = serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?;
+        send_json_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await
+    }
+
+    async fn list_publications(&self, q: &PublicationsListQuery) -> BffResult<PublicationsPage> {
+        let hdrs = self.extra_headers();
+        let mut url = format!("{}/api/v1/publications", self.base_url);
+        let mut sep = '?';
+        if let Some(ref st) = q.status {
+            url.push_str(&format!("{sep}status={}", encode_segment(st)));
+            sep = '&';
+        }
+        if let Some(ref repo) = q.repo {
+            url.push_str(&format!("{sep}repo={}", encode_segment(repo)));
+            sep = '&';
+        }
+        if let Some(ref rid) = q.run_id {
+            url.push_str(&format!("{sep}run_id={}", encode_segment(rid)));
+            sep = '&';
+        }
+        if let Some(ref ep) = q.endpoint {
+            url.push_str(&format!("{sep}endpoint={}", encode_segment(ep)));
+            sep = '&';
+        }
+        if let Some(lim) = q.limit {
+            url.push_str(&format!("{sep}limit={lim}"));
+            sep = '&';
+        }
+        if let Some(off) = q.offset {
+            url.push_str(&format!("{sep}offset={off}"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let items: Vec<PublicationEntry> = val
+            .get("items")
+            .and_then(|a| a.as_array())
+            .or_else(|| val.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(parse_publication_entry)
+            .collect();
+        Ok(PublicationsPage {
+            total: val
+                .get("total")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(items.len()),
+            limit: val.get("limit").and_then(|n| n.as_u64()).unwrap_or(50) as usize,
+            offset: val.get("offset").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
+            has_more: val
+                .get("has_more")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            items,
+        })
+    }
+
+    pub async fn retry_failed_publications(
+        &self,
+        req: &RetryFailedPublicationsReq,
+    ) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/publications/retry-failed", self.base_url);
+        let body = if req.repo.is_some() || req.run_id.is_some() {
+            Some(serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?)
+        } else {
+            None
+        };
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            body.as_ref(),
+            &hdrs,
+        )
+        .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let retried = parsed.get("retried").and_then(|n| n.as_u64()).unwrap_or(0);
+        Ok(ActionResult {
+            ok: true,
+            message: format!("requeued {retried} failed publication(s)"),
+            redirect: None,
+        })
+    }
+
     pub async fn retry_publication(&self, pub_id: &str) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
         let url = format!(
@@ -2385,25 +4243,107 @@ impl CastBackend {
     pub async fn job_log(&self, job_id: &str) -> BffResult<String> {
         let hdrs = self.extra_headers();
         let url = format!(
-            "{}/api/v1/jobs/{}/log",
+            "{}/api/v1/jobs/{}/log?tail=2000&timestamps=true",
             self.base_url,
             encode_segment(job_id)
         );
-        let text =
-            send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await?;
-        Ok(tail_lines(&text, 2000))
+        send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await
     }
 
     pub async fn run_log(&self, run_id: &str) -> BffResult<String> {
         let hdrs = self.extra_headers();
         let url = format!(
-            "{}/api/v1/runs/{}/log",
+            "{}/api/v1/runs/{}/log?tail=2000&timestamps=true",
             self.base_url,
             encode_segment(run_id)
         );
+        send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await
+    }
+
+    async fn proxy_log(&self, kind: &str, id: &str, q: &LogProxyQuery) -> BffResult<Response> {
+        let base_path = if kind == "run" {
+            format!("{}/api/v1/runs/{}/log", self.base_url, encode_segment(id))
+        } else {
+            format!("{}/api/v1/jobs/{}/log", self.base_url, encode_segment(id))
+        };
+        if q.wants_download() {
+            let url = format!("{base_path}?download=1");
+            let mut req = self.stream_http.get(&url);
+            if let Some(h) = &self.host_header {
+                req = req.header("host", h);
+            }
+            if let Some(bearer) = self.token.get() {
+                req = req.bearer_auth(bearer);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("log download failed: {e}")))?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(BffError::from_upstream_response(st, &text));
+            }
+            let body = Body::from_stream(resp.bytes_stream());
+            let mut out = Response::new(body);
+            out.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            let safe_id = id.replace(['"', '\r', '\n', '/'], "_");
+            if let Ok(hv) =
+                HeaderValue::from_str(&format!("attachment; filename=\"{safe_id}.log\""))
+            {
+                out.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+            }
+            return Ok(out);
+        }
+
+        let hdrs = self.extra_headers();
+        if let Some(ref needle) = q.q {
+            let mut url = format!("{base_path}?q={}", encode_segment(needle));
+            if let Some(off) = q.offset {
+                url.push_str(&format!("&offset={off}"));
+            }
+            if let Some(lim) = q.limit {
+                url.push_str(&format!("&limit={lim}"));
+            }
+            let val: LogSearchResponse =
+                send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs)
+                    .await?;
+            return Ok(Json(val).into_response());
+        }
+
+        let mut url = base_path;
+        let mut sep = '?';
+        let has_slice =
+            q.tail.is_some() || q.head.is_some() || q.offset.is_some() || q.limit.is_some();
+        if let Some(tail) = q.tail {
+            url.push_str(&format!("{sep}tail={tail}"));
+            sep = '&';
+        } else if let Some(head) = q.head {
+            url.push_str(&format!("{sep}head={head}"));
+            sep = '&';
+        } else if has_slice {
+            if let Some(off) = q.offset {
+                url.push_str(&format!("{sep}offset={off}"));
+                sep = '&';
+            }
+            if let Some(lim) = q.limit {
+                url.push_str(&format!("{sep}limit={lim}"));
+                sep = '&';
+            }
+        } else {
+            url.push_str(&format!("{sep}tail=2000"));
+            sep = '&';
+        }
+        let show_ts = q.timestamps.unwrap_or(true);
+        if show_ts {
+            url.push_str(&format!("{sep}timestamps=true"));
+        }
         let text =
             send_text_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await?;
-        Ok(tail_lines(&text, 2000))
+        Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
     }
 
     pub async fn download_artifact(&self, job_id: &str, name: &str) -> BffResult<Response> {
@@ -2637,7 +4577,10 @@ impl CastBackend {
 
     pub async fn builders(&self) -> BffResult<BuildersState> {
         let hdrs = self.extra_headers();
-        let builders_url = format!("{}/api/v1/builders", self.base_url);
+        let builders_url = format!(
+            "{}/api/v1/builders?include=capabilities,policy",
+            self.base_url
+        );
         let systems_url = format!("{}/api/v1/systems", self.base_url);
         let (builders_res, systems_res) = tokio::join!(
             send_json_with_token::<serde_json::Value>(
@@ -2657,17 +4600,58 @@ impl CastBackend {
                 &hdrs,
             ),
         );
-        let builders: Vec<BuilderSummary> = builders_res
+        let raw_builders = builders_res
             .ok()
             .and_then(|v| {
                 v.as_array()
                     .or_else(|| v.get("builders").and_then(|a| a.as_array()))
                     .cloned()
             })
-            .unwrap_or_default()
-            .into_iter()
-            .map(parse_builder)
-            .collect();
+            .unwrap_or_default();
+
+        let mut builders = Vec::with_capacity(raw_builders.len());
+        let mut capabilities: BTreeMap<String, BTreeMap<String, CapabilityRecord>> =
+            BTreeMap::new();
+        let mut policies: BTreeMap<String, BuilderPolicy> = BTreeMap::new();
+        for raw in raw_builders {
+            let b = parse_builder(raw.clone());
+            if let Some(arr) = raw.get("capabilities").and_then(|a| a.as_array()) {
+                let mut map = BTreeMap::new();
+                for c in arr {
+                    let sys = c
+                        .get("system")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    if !sys.is_empty() {
+                        map.insert(
+                            sys.clone(),
+                            CapabilityRecord {
+                                system: sys,
+                                status: c
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("unknown")
+                                    .to_owned(),
+                                ready: c.get("ready").and_then(|v| v.as_bool()).unwrap_or(false),
+                                current: c
+                                    .get("current")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                error: c.get("error").and_then(|v| v.as_str()).map(str::to_owned),
+                            },
+                        );
+                    }
+                }
+                if !map.is_empty() {
+                    capabilities.insert(b.name.clone(), map);
+                }
+            }
+            if let Some(pol) = raw.get("policy").filter(|v| v.is_object()) {
+                policies.insert(b.name.clone(), parse_builder_policy(pol));
+            }
+            builders.push(b);
+        }
 
         let systems: Vec<SystemAssignment> = systems_res
             .ok()
@@ -2698,62 +4682,11 @@ impl CastBackend {
             })
             .collect();
 
-        let mut capabilities: BTreeMap<String, BTreeMap<String, CapabilityRecord>> =
-            BTreeMap::new();
-        for b in &builders {
-            let cap_url = format!(
-                "{}/api/v1/builders/{}/capabilities",
-                self.base_url,
-                encode_segment(&b.name)
-            );
-            if let Ok(val) = send_json_with_token::<serde_json::Value>(
-                &self.http,
-                &self.token,
-                Method::GET,
-                &cap_url,
-                None,
-                &hdrs,
-            )
-            .await
-                && let Some(arr) = val
-                    .as_array()
-                    .or_else(|| val.get("capabilities").and_then(|a| a.as_array()))
-            {
-                let mut map = BTreeMap::new();
-                for c in arr {
-                    let sys = c
-                        .get("system")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_owned();
-                    if !sys.is_empty() {
-                        map.insert(
-                            sys.clone(),
-                            CapabilityRecord {
-                                system: sys,
-                                status: c
-                                    .get("status")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("unknown")
-                                    .to_owned(),
-                                ready: c.get("ready").and_then(|v| v.as_bool()).unwrap_or(false),
-                                current: c
-                                    .get("current")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false),
-                                error: c.get("error").and_then(|v| v.as_str()).map(str::to_owned),
-                            },
-                        );
-                    }
-                }
-                capabilities.insert(b.name.clone(), map);
-            }
-        }
-
         Ok(BuildersState {
             builders,
             systems,
             capabilities,
+            policies,
             default_systems: self.default_systems.clone(),
             check_results: self.snapshot_checks(),
         })
@@ -2788,31 +4721,15 @@ impl CastBackend {
                 "Enter an SSH host public key in OpenSSH format.",
             ));
         }
-        let existing = self.builders().await.ok();
-        let old = existing
-            .as_ref()
-            .and_then(|s| s.builders.iter().find(|b| b.name == name));
-        let host_key = if !supplied_key.is_empty() {
-            supplied_key
-        } else {
-            old.map(|b| b.host_key.clone()).unwrap_or_default()
-        };
-        let mut systems: BTreeSet<String> = existing
-            .as_ref()
-            .map(|s| {
-                s.systems
-                    .iter()
-                    .filter(|sa| sa.builder_name == name)
-                    .map(|sa| sa.system.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for sys in &req.systems {
-            let trimmed = sys.trim();
-            if is_valid_system(trimmed) {
-                systems.insert(trimmed.to_owned());
-            }
-        }
+        let systems: Vec<String> = req
+            .systems
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| is_valid_system(s))
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let hdrs = self.extra_headers();
         let url = format!("{}/api/v1/builders", self.base_url);
         let body = serde_json::json!({
@@ -2822,8 +4739,8 @@ impl CastBackend {
             "jobs": req.jobs.max(1),
             "speed": req.speed.max(1),
             "features": req.features,
-            "systems": systems.into_iter().collect::<Vec<_>>(),
-            "host_key": host_key,
+            "systems": systems,
+            "host_key": supplied_key,
             "enabled": req.enabled,
         });
         let _ = send_text_with_token(
@@ -2838,6 +4755,102 @@ impl CastBackend {
         Ok(ActionResult {
             ok: true,
             message: format!("saved {name}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn update_builder(&self, req: &BuilderInput) -> BffResult<ActionResult> {
+        let name = req.name.trim();
+        let address = req.address.trim();
+        let user = if req.user.trim().is_empty() {
+            "cast-worker"
+        } else {
+            req.user.trim()
+        };
+        let features_joined = req.features.join(",");
+        if !is_valid_builder_name(name)
+            || !is_valid_address(address)
+            || !is_valid_builder_name(user)
+            || !is_valid_features(&features_joined)
+        {
+            return Err(BffError::bad_request(
+                "names: a-z 0-9 -; jobs and speed: numbers",
+            ));
+        }
+        let supplied_key: String = req
+            .host_key
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !supplied_key.is_empty() && !is_valid_host_key(&supplied_key) {
+            return Err(BffError::bad_request(
+                "Enter an SSH host public key in OpenSSH format.",
+            ));
+        }
+        let systems: Vec<String> = req
+            .systems
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| is_valid_system(s))
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut obj = serde_json::Map::new();
+        obj.insert("address".into(), serde_json::json!(address));
+        obj.insert("user".into(), serde_json::json!(user));
+        obj.insert("jobs".into(), serde_json::json!(req.jobs.max(1)));
+        obj.insert("speed".into(), serde_json::json!(req.speed.max(1)));
+        obj.insert("features".into(), serde_json::json!(req.features));
+        obj.insert("enabled".into(), serde_json::json!(req.enabled));
+        if !systems.is_empty() {
+            obj.insert("systems".into(), serde_json::json!(systems));
+        }
+        if !supplied_key.is_empty() {
+            obj.insert("host_key".into(), serde_json::json!(supplied_key));
+        }
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/builders/{}", self.base_url, encode_segment(name));
+        let body = serde_json::Value::Object(obj);
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PATCH,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("updated {name}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn set_builder_draining(
+        &self,
+        name: &str,
+        draining: bool,
+    ) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let action = if draining { "drain" } else { "undrain" };
+        let url = format!(
+            "{}/api/v1/builders/{}/{}",
+            self.base_url,
+            encode_segment(name),
+            action
+        );
+        let _ =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        Ok(ActionResult {
+            ok: true,
+            message: if draining {
+                format!("draining {name}")
+            } else {
+                format!("resumed {name}")
+            },
             redirect: None,
         })
     }
@@ -2866,6 +4879,28 @@ impl CastBackend {
         {
             Ok(text) => {
                 let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                if let Some(reachable) = parsed.get("reachable").and_then(|v| v.as_bool()) {
+                    if reachable {
+                        self.record_check(format!("machine:{name}"), "reachable");
+                        return Ok(ActionResult {
+                            ok: true,
+                            message: format!("checked {name}: reachable"),
+                            redirect: None,
+                        });
+                    }
+                    let err_detail = parsed
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unreachable");
+                    self.record_check(format!("machine:{name}"), format!("failed: {err_detail}"));
+                    return Ok(ActionResult {
+                        ok: false,
+                        message: format!("checked {name}: unreachable — {err_detail}"),
+                        redirect: None,
+                    });
+                }
                 let res = parsed
                     .get("status")
                     .or_else(|| parsed.get("result"))
@@ -3166,15 +5201,18 @@ impl CastBackend {
     }
 
     pub async fn set_system(&self, system: &str, req: &SetSystemReq) -> BffResult<ActionResult> {
+        let builder = req.builder_name.trim();
+        if builder.is_empty() {
+            return self.delete_system(system).await;
+        }
         let hdrs = self.extra_headers();
         let url = format!(
             "{}/api/v1/systems/{}",
             self.base_url,
             encode_segment(system)
         );
-        let body =
-            serde_json::json!({ "builder": req.builder_name, "builder_name": req.builder_name });
-        match send_text_with_token(
+        let body = serde_json::json!({ "builder": builder });
+        let _ = send_text_with_token(
             &self.http,
             &self.token,
             Method::PUT,
@@ -3182,95 +5220,89 @@ impl CastBackend {
             Some(&body),
             &hdrs,
         )
-        .await
-        {
-            Ok(_) => {}
-            Err(err) if err.0.status == 404 || err.0.status == 405 => {
-                // Fallback to updating builder records directly as in legacy CastHttpBackend.
-                let state = self.builders().await?;
-                for b in state.builders {
-                    let has = b.systems.iter().any(|s| s == system);
-                    let should_have = b.name == req.builder_name;
-                    if has == should_have {
-                        continue;
-                    }
-                    let mut next_systems: Vec<String> =
-                        b.systems.into_iter().filter(|s| s != system).collect();
-                    if should_have {
-                        next_systems.push(system.to_owned());
-                        next_systems.sort();
-                        next_systems.dedup();
-                    }
-                    let builder_url = format!("{}/api/v1/builders", self.base_url);
-                    let payload = serde_json::json!({
-                        "name": b.name,
-                        "address": b.address,
-                        "user": b.user,
-                        "jobs": b.jobs,
-                        "speed": b.speed,
-                        "features": b.features,
-                        "systems": next_systems,
-                        "host_key": b.host_key,
-                        "enabled": b.enabled,
-                    });
-                    let _ = send_text_with_token(
-                        &self.http,
-                        &self.token,
-                        Method::POST,
-                        &builder_url,
-                        Some(&payload),
-                        &hdrs,
-                    )
-                    .await?;
-                }
-            }
-            Err(err) => return Err(err),
-        }
-        let target = if req.builder_name.is_empty() {
-            "nobody"
-        } else {
-            &req.builder_name
-        };
+        .await?;
         Ok(ActionResult {
             ok: true,
-            message: format!("{system} builds on {target}"),
+            message: format!("{system} builds on {builder}"),
             redirect: None,
         })
     }
 
-    pub fn list_daemon_secrets(&self) -> Vec<DaemonSecretStatus> {
-        DAEMON_SECRET_FIELDS
+    pub async fn delete_system(&self, system: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/systems/{}",
+            self.base_url,
+            encode_segment(system)
+        );
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("{system} unassigned"),
+            redirect: None,
+        })
+    }
+
+    pub async fn list_daemon_secrets(&self) -> BffResult<Vec<DaemonSecretStatus>> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/daemon/credentials", self.base_url);
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("credentials").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        let mut by_name: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+        for item in &arr {
+            let name = str_field(item, "name", "name");
+            if name.is_empty() {
+                continue;
+            }
+            let configured = item
+                .get("configured")
+                .or_else(|| item.get("saved"))
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            let updated_at = opt_ts_field(item, "updated_at", "updatedAt");
+            by_name.insert(name, (configured, updated_at));
+        }
+        let mut out: Vec<DaemonSecretStatus> = DAEMON_SECRET_FIELDS
             .iter()
             .map(|(name, label)| {
-                let saved = self.secrets_dir.as_ref().is_some_and(|dir| {
-                    std::fs::read_to_string(dir.join(name))
-                        .map(|s| !s.trim().is_empty())
-                        .unwrap_or(false)
-                });
+                let (saved, updated_at) = by_name.remove(*name).unwrap_or((false, None));
                 DaemonSecretStatus {
                     name: (*name).to_owned(),
                     label: (*label).to_owned(),
                     saved,
+                    updated_at,
                 }
             })
-            .collect()
+            .collect();
+        for (name, (saved, updated_at)) in by_name {
+            out.push(DaemonSecretStatus {
+                label: name.clone(),
+                name,
+                saved,
+                updated_at,
+            });
+        }
+        Ok(out)
     }
 
-    pub fn save_daemon_secrets(
+    pub async fn save_daemon_secrets(
         &self,
         values: &BTreeMap<String, String>,
     ) -> BffResult<ActionResult> {
-        let Some(dir) = &self.secrets_dir else {
-            return Err(BffError::internal("CAST_SECRETS_DIR is not configured"));
-        };
-        std::fs::create_dir_all(dir)
-            .map_err(|e| BffError::internal(format!("create secrets dir: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        }
-
+        let hdrs = self.extra_headers();
         let mut count = 0usize;
         for (name, val) in values {
             if !DAEMON_SECRET_FIELDS.iter().any(|(k, _)| k == name) {
@@ -3287,26 +5319,27 @@ impl CastBackend {
                     "Secret {name} cannot contain whitespace"
                 )));
             }
-            let tmp = dir.join(format!("{name}.{}.{}.tmp", std::process::id(), unix_now()));
-            std::fs::write(&tmp, trimmed)
-                .map_err(|e| BffError::internal(format!("write secret {name}: {e}")))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::rename(&tmp, dir.join(name))
-                .map_err(|e| BffError::internal(format!("save secret {name}: {e}")))?;
+            let url = format!(
+                "{}/api/v1/daemon/credentials/{}",
+                self.base_url,
+                encode_segment(name)
+            );
+            let body = serde_json::json!({ "value": trimmed });
+            let _ = send_text_with_token(
+                &self.http,
+                &self.token,
+                Method::PUT,
+                &url,
+                Some(&body),
+                &hdrs,
+            )
+            .await?;
             count += 1;
-        }
-        if count > 0 {
-            let stamp = format!("{}\n", halo_core::format::epoch_to_iso(unix_now()));
-            let _ = std::fs::write(dir.join("saved"), stamp);
         }
         Ok(ActionResult {
             ok: true,
             message: if count > 0 {
-                format!("saved {count}; Cast restarts with them")
+                format!("saved {count} credential(s)")
             } else {
                 "nothing changed".to_owned()
             },
@@ -3314,19 +5347,23 @@ impl CastBackend {
         })
     }
 
-    pub fn delete_daemon_secret(&self, name: &str) -> BffResult<ActionResult> {
+    pub async fn delete_daemon_secret(&self, name: &str) -> BffResult<ActionResult> {
         if !DAEMON_SECRET_FIELDS.iter().any(|(k, _)| *k == name) {
             return Err(BffError::bad_request(format!(
                 "Unknown secret field: {name}"
             )));
         }
-        let Some(dir) = &self.secrets_dir else {
-            return Err(BffError::internal("CAST_SECRETS_DIR is not configured"));
-        };
-        let path = dir.join(name);
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| BffError::internal(format!("remove secret {name}: {e}")))?;
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/daemon/credentials/{}",
+            self.base_url,
+            encode_segment(name)
+        );
+        match send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs).await
+        {
+            Ok(_) => {}
+            Err(err) if err.0.status == 404 => {}
+            Err(err) => return Err(err),
         }
         Ok(ActionResult {
             ok: true,
@@ -3378,6 +5415,8 @@ impl CastBackend {
                     created_at,
                     updated_at,
                     saved: s.get("saved").and_then(|b| b.as_bool()).unwrap_or(true),
+                    environment: opt_str_field(&s, "environment", "env"),
+                    description: opt_str_field(&s, "description", "desc"),
                 }
             })
             .collect())
@@ -3440,6 +5479,67 @@ impl CastBackend {
         })
     }
 
+    pub async fn patch_secret(&self, name: &str, req: &PatchSecretReq) -> BffResult<ActionResult> {
+        let name = name.trim();
+        if !is_valid_secret_name(name) {
+            return Err(BffError::bad_request(
+                "secret name must be uppercase [A-Z][A-Z0-9_]*",
+            ));
+        }
+        let mut obj = serde_json::Map::new();
+        if let Some(ref refs) = req.refs {
+            let cleaned: Vec<String> = refs
+                .iter()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if cleaned.is_empty() {
+                return Err(BffError::bad_request("refs cannot be empty"));
+            }
+            obj.insert("refs".into(), serde_json::json!(cleaned));
+        }
+        if let Some(ref env) = req.environment {
+            obj.insert("environment".into(), serde_json::json!(env));
+        }
+        if let Some(ref desc) = req.description {
+            obj.insert("description".into(), serde_json::json!(desc));
+        }
+        if obj.is_empty() {
+            return Err(BffError::bad_request("no fields to update"));
+        }
+        let hdrs = self.extra_headers();
+        let scoped = req
+            .repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != "global");
+        let url = match scoped {
+            Some(r) => format!(
+                "{}/api/v1/repos/{}/secrets/{}",
+                self.base_url,
+                encoded_repo(r)?,
+                encode_segment(name)
+            ),
+            None => format!("{}/api/v1/secrets/{}", self.base_url, encode_segment(name)),
+        };
+        let body = serde_json::Value::Object(obj);
+        let _ = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::PATCH,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("secret '{name}' updated"),
+            redirect: None,
+        })
+    }
+
     pub async fn delete_secret(&self, name: &str, repo: Option<&str>) -> BffResult<ActionResult> {
         let hdrs = self.extra_headers();
         let scoped = repo
@@ -3461,6 +5561,365 @@ impl CastBackend {
             message: format!("secret '{name}' deleted"),
             redirect: None,
         })
+    }
+
+    pub async fn analytics_overview(&self, days: Option<u64>) -> BffResult<CastAnalytics> {
+        let hdrs = self.extra_headers();
+        let mut url = format!("{}/api/v1/analytics/overview", self.base_url);
+        if let Some(d) = days {
+            url.push_str(&format!("?days={d}"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    pub async fn analytics_repo(&self, repo: &str, days: Option<u64>) -> BffResult<CastAnalytics> {
+        let hdrs = self.extra_headers();
+        let mut url = format!(
+            "{}/api/v1/analytics/repos/{}",
+            self.base_url,
+            encoded_repo(repo)?
+        );
+        if let Some(d) = days {
+            url.push_str(&format!("?days={d}"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    pub async fn list_tokens(&self) -> BffResult<Vec<CastTokenItem>> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/tokens", self.base_url);
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("tokens").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr
+            .into_iter()
+            .map(|t| CastTokenItem {
+                jti: str_field(&t, "jti", "jti"),
+                subject: str_field(&t, "subject", "sub"),
+                name: str_field(&t, "name", "name"),
+                scopes: t.get("scopes").cloned().unwrap_or(serde_json::Value::Null),
+                expires_at: opt_ts_field(&t, "expires_at", "expiresAt"),
+                revoked: t.get("revoked").and_then(|b| b.as_bool()).unwrap_or(false),
+                issued_by: str_field(&t, "issued_by", "issuedBy"),
+            })
+            .collect())
+    }
+
+    pub async fn create_token(&self, req: &CreateCastTokenReq) -> BffResult<CreatedCastToken> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/tokens", self.base_url);
+        let body = serde_json::to_value(req)
+            .map_err(|e| BffError::bad_request(format!("invalid token request: {e}")))?;
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(CreatedCastToken {
+            token: str_field(&val, "token", "token"),
+            jti: str_field(&val, "jti", "jti"),
+            subject: str_field(&val, "subject", "sub"),
+            name: str_field(&val, "name", "name"),
+            alg: str_field(&val, "alg", "alg"),
+            admin: val.get("admin").and_then(|b| b.as_bool()).unwrap_or(false),
+            expires_at: opt_ts_field(&val, "expires_at", "expiresAt"),
+        })
+    }
+
+    pub async fn revoke_token(&self, jti: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/tokens/{}", self.base_url, encode_segment(jti));
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("revoked token {jti}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn run_gc(&self, dry_run: bool) -> BffResult<GcReport> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/gc", self.base_url);
+        let body = serde_json::json!({ "dry_run": dry_run });
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    pub async fn list_webhooks(&self, repo: Option<&str>) -> BffResult<Vec<CastWebhookItem>> {
+        let hdrs = self.extra_headers();
+        let mut url = format!("{}/api/v1/webhooks", self.base_url);
+        if let Some(r) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?repo=");
+            url.push_str(&encode_segment(r));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let arr = val
+            .as_array()
+            .or_else(|| val.get("items").and_then(|a| a.as_array()))
+            .or_else(|| val.get("webhooks").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr.into_iter().map(parse_webhook_item).collect())
+    }
+
+    pub async fn create_webhook(&self, req: &CreateCastWebhookReq) -> BffResult<CastWebhookItem> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/webhooks", self.base_url);
+        let mut obj = serde_json::Map::new();
+        obj.insert("url".into(), serde_json::json!(req.url.trim()));
+        if let Some(ref r) = req.repo
+            && !r.trim().is_empty()
+        {
+            obj.insert("repo".into(), serde_json::json!(r.trim()));
+        }
+        if !req.format.trim().is_empty() {
+            obj.insert("format".into(), serde_json::json!(req.format.trim()));
+        }
+        if !req.events.is_empty() {
+            obj.insert("events".into(), serde_json::json!(req.events));
+        }
+        if let Some(ref s) = req.secret
+            && !s.trim().is_empty()
+        {
+            obj.insert("secret".into(), serde_json::json!(s.trim()));
+        }
+        obj.insert("enabled".into(), serde_json::Value::Bool(req.enabled));
+        let body = serde_json::Value::Object(obj);
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_webhook_item(val))
+    }
+
+    pub async fn get_webhook(&self, id: &str) -> BffResult<CastWebhookItem> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/webhooks/{}", self.base_url, encode_segment(id));
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_webhook_item(val))
+    }
+
+    pub async fn update_webhook(
+        &self,
+        id: &str,
+        req: &UpdateCastWebhookReq,
+    ) -> BffResult<CastWebhookItem> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/webhooks/{}", self.base_url, encode_segment(id));
+        let mut obj = serde_json::Map::new();
+        if let Some(ref u) = req.url {
+            obj.insert("url".into(), serde_json::json!(u.trim()));
+        }
+        if let Some(ref f) = req.format {
+            obj.insert("format".into(), serde_json::json!(f.trim()));
+        }
+        if let Some(ref ev) = req.events {
+            obj.insert("events".into(), serde_json::json!(ev));
+        }
+        if let Some(ref s) = req.secret {
+            obj.insert("secret".into(), serde_json::json!(s));
+        }
+        if let Some(en) = req.enabled {
+            obj.insert("enabled".into(), serde_json::Value::Bool(en));
+        }
+        let body = serde_json::Value::Object(obj);
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::PATCH,
+            &url,
+            Some(&body),
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_webhook_item(val))
+    }
+
+    pub async fn delete_webhook(&self, id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/webhooks/{}", self.base_url, encode_segment(id));
+        let _ = send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
+            .await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("deleted webhook {id}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn webhook_deliveries(
+        &self,
+        id: &str,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> BffResult<WebhookDeliveriesPage> {
+        let hdrs = self.extra_headers();
+        let mut qs = Vec::new();
+        if let Some(l) = limit {
+            qs.push(format!("limit={l}"));
+        }
+        if let Some(o) = offset {
+            qs.push(format!("offset={o}"));
+        }
+        let mut url = format!(
+            "{}/api/v1/webhooks/{}/deliveries",
+            self.base_url,
+            encode_segment(id)
+        );
+        if !qs.is_empty() {
+            url.push('?');
+            url.push_str(&qs.join("&"));
+        }
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        let items: Vec<WebhookDeliveryItem> = val
+            .as_array()
+            .or_else(|| val.get("items").and_then(|a| a.as_array()))
+            .or_else(|| val.get("deliveries").and_then(|a| a.as_array()))
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(parse_webhook_delivery)
+            .collect();
+        let total = val
+            .get("total")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(items.len());
+        let page_limit = val
+            .get("limit")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or_else(|| limit.unwrap_or(items.len()));
+        let page_offset = val
+            .get("offset")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or_else(|| offset.unwrap_or(0));
+        let has_more = val
+            .get("has_more")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(page_offset + items.len() < total);
+        Ok(WebhookDeliveriesPage {
+            items,
+            total,
+            limit: page_limit,
+            offset: page_offset,
+            has_more,
+        })
+    }
+
+    pub async fn replay_webhook_delivery(
+        &self,
+        id: &str,
+        delivery_id: &str,
+    ) -> BffResult<WebhookDeliveryItem> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/webhooks/{}/deliveries/{}/replay",
+            self.base_url,
+            encode_segment(id),
+            encode_segment(delivery_id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_webhook_delivery(val))
+    }
+
+    pub async fn test_webhook(&self, id: &str) -> BffResult<WebhookDeliveryItem> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/webhooks/{}/test",
+            self.base_url,
+            encode_segment(id)
+        );
+        let val = send_json_with_token::<serde_json::Value>(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            None,
+            &hdrs,
+        )
+        .await?;
+        Ok(parse_webhook_delivery(val))
     }
 
     pub async fn list_ssh_keys(&self) -> BffResult<Vec<SshKeyItem>> {
@@ -3712,6 +6171,12 @@ pub fn parse_repo_settings(raw: serde_json::Value) -> RepoSettingsPayload {
         config,
         effective,
         allowed_caches: Vec::new(),
+        lua_override: raw
+            .get("lua_override")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        effective_source: opt_str_field(&raw, "effective_source", "effectiveSource")
+            .unwrap_or_default(),
     }
 }
 
@@ -3748,10 +6213,28 @@ fn parse_repo_summary(v: serde_json::Value) -> RepoSummary {
         private: v.get("private").and_then(|b| b.as_bool()).unwrap_or(false),
         poll_interval: v
             .get("poll_interval")
+            .or_else(|| v.get("poll_interval_secs"))
             .or_else(|| v.get("pollInterval"))
             .and_then(|n| n.as_u64())
             .unwrap_or(60),
         created_at: ts_field(&v, "created_at", "createdAt"),
+        description: opt_str_field(&v, "description", "description"),
+        default_priority: v
+            .get("default_priority")
+            .and_then(|n| n.as_i64())
+            .map(|n| n as i32),
+        build_timeout_secs: v.get("build_timeout_secs").and_then(|n| n.as_i64()),
+        eval_timeout_secs: v.get("eval_timeout_secs").and_then(|n| n.as_i64()),
+        max_concurrent_jobs: v
+            .get("max_concurrent_jobs")
+            .and_then(|n| n.as_i64())
+            .map(|n| n as i32),
+        retention_run_age_secs: v.get("retention_run_age_secs").and_then(|n| n.as_i64()),
+        retention_runs_per_repo: v
+            .get("retention_runs_per_repo")
+            .and_then(|n| n.as_i64())
+            .map(|n| n as i32),
+        credentials_ref: opt_str_field(&v, "credentials_ref", "credentialsRef"),
     }
 }
 
@@ -3780,7 +6263,12 @@ fn parse_run_summary(v: serde_json::Value) -> RunSummary {
     };
     RunSummary {
         id: str_field(&v, "id", "id"),
-        number: v.get("number").and_then(|n| n.as_i64()),
+        number: v
+            .get("run_number")
+            .or_else(|| v.get("number"))
+            .and_then(|n| n.as_i64()),
+        parent_run_id: opt_str_field(&v, "parent_run_id", "parentRunId"),
+        attempt: v.get("attempt").and_then(|n| n.as_i64()).unwrap_or(1) as i32,
         repo_id: str_field(&v, "repo_id", "repoId"),
         repo: str_field(&v, "repo", "repo_name"),
         branch,
@@ -3913,20 +6401,22 @@ fn parse_reused_from(v: Option<&serde_json::Value>) -> Option<ReusedFrom> {
     }
     if let Some(obj) = raw.as_object() {
         let run_id = obj
-            .get("run_id")
+            .get("source_run_id")
+            .or_else(|| obj.get("run_id"))
             .or_else(|| obj.get("runId"))
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let job_id = obj
-            .get("job_id")
+            .get("source_job_id")
+            .or_else(|| obj.get("job_id"))
             .or_else(|| obj.get("jobId"))
-            .or_else(|| obj.get("id"))
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let log_id = obj
-            .get("log_id")
+            .get("source_log_id")
+            .or_else(|| obj.get("log_id"))
             .or_else(|| obj.get("logId"))
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty())
@@ -4013,6 +6503,64 @@ fn parse_job_detail(v: serde_json::Value) -> JobDetail {
     }
 }
 
+fn parse_manifest_candidates(v: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            if let Some(s) = item.as_str() {
+                return Some(s.to_owned());
+            }
+            item.get("name")
+                .or_else(|| item.get("endpoint"))
+                .and_then(|x| x.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn parse_manifest_inputs(v: Option<&serde_json::Value>) -> Vec<ManifestInputLock> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|entry| {
+            let mut nodes = BTreeMap::new();
+            if let Some(map) = entry.get("nodes").and_then(|n| n.as_object()) {
+                for (name, node) in map {
+                    let parsed = FlakeInputNode {
+                        kind: opt_str_field(node, "type", "kind"),
+                        owner: opt_str_field(node, "owner", "owner"),
+                        repo: opt_str_field(node, "repo", "repo"),
+                        url: opt_str_field(node, "url", "url"),
+                        rev: opt_str_field(node, "rev", "rev"),
+                        nar_hash: opt_str_field(node, "nar_hash", "narHash"),
+                        last_modified: node
+                            .get("last_modified")
+                            .or_else(|| node.get("lastModified"))
+                            .and_then(|x| x.as_i64()),
+                        direct: node
+                            .get("direct")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                    };
+                    nodes.insert(name.clone(), parsed);
+                }
+            }
+            ManifestInputLock {
+                recipe: opt_str_field(entry, "recipe", "recipe"),
+                flake_dir: opt_str_field(entry, "flake_dir", "flakeDir")
+                    .unwrap_or_else(|| ".".to_owned()),
+                lock_file: opt_str_field(entry, "lock_file", "lockFile")
+                    .unwrap_or_else(|| "flake.lock".to_owned()),
+                lock_sha256: opt_str_field(entry, "lock_sha256", "lockSha256"),
+                nodes,
+            }
+        })
+        .collect()
+}
+
 fn parse_run_manifests(val: serde_json::Value) -> Vec<RunManifest> {
     let items: Vec<serde_json::Value> = if let Some(arr) = val.as_array() {
         arr.clone()
@@ -4026,9 +6574,10 @@ fn parse_run_manifests(val: serde_json::Value) -> Vec<RunManifest> {
     items
         .into_iter()
         .map(|m| {
-            let jobs = m
+            let body = m.get("content").filter(|v| v.is_object()).unwrap_or(&m);
+            let jobs = body
                 .get("jobs")
-                .or_else(|| m.get("entries"))
+                .or_else(|| body.get("entries"))
                 .and_then(|a| a.as_array())
                 .map(|arr| {
                     arr.iter()
@@ -4038,22 +6587,27 @@ fn parse_run_manifests(val: serde_json::Value) -> Vec<RunManifest> {
                                 .unwrap_or_default(),
                             system: str_field(j, "system", "system"),
                             blocked_reason: opt_str_field(j, "blocked_reason", "blockedReason"),
-                            candidates: parse_string_list(j.get("candidates"), Vec::new()),
+                            candidates: parse_manifest_candidates(j.get("candidates")),
                             alias_of: opt_str_field(j, "alias_of", "aliasOf"),
                         })
                         .collect()
                 })
                 .unwrap_or_default();
+            let inputs = parse_manifest_inputs(body.get("inputs"));
+            let lock_sha256 = opt_str_field(body, "lock_sha256", "lockSha256")
+                .or_else(|| opt_str_field(&m, "lock_sha256", "lockSha256"))
+                .or_else(|| inputs.iter().find_map(|i| i.lock_sha256.clone()));
             RunManifest {
                 id: str_field(&m, "id", "id"),
-                lock_sha256: opt_str_field(&m, "lock_sha256", "lockSha256"),
+                lock_sha256,
                 disallowed_caches: parse_string_list(
-                    m.get("disallowed_caches")
-                        .or_else(|| m.get("disallowedCaches")),
+                    body.get("disallowed_caches")
+                        .or_else(|| body.get("disallowedCaches")),
                     Vec::new(),
                 ),
-                empty_reason: opt_str_field(&m, "empty_reason", "emptyReason"),
+                empty_reason: opt_str_field(body, "empty_reason", "emptyReason"),
                 jobs,
+                inputs,
                 raw: Some(m),
             }
         })
@@ -4081,21 +6635,61 @@ fn parse_job_attempt(v: serde_json::Value) -> JobAttempt {
     }
 }
 
+fn split_endpoint_parts(ep: &str) -> (String, String, Option<u16>) {
+    let trimmed = ep.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new(), None);
+    }
+    let (proto, rest) = match trimmed.split_once("://") {
+        Some((p, r)) => (p.to_owned(), r),
+        None => (String::new(), trimmed),
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if let Some((h, p)) = authority.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (proto, h.trim_matches(['[', ']']).to_owned(), Some(port));
+    }
+    (proto, authority.to_owned(), None)
+}
+
 fn parse_attempt_observation(v: serde_json::Value) -> AttemptObservation {
-    let host = str_field(&v, "host", "hostname");
-    let port = v.get("port").and_then(|n| n.as_u64()).map(|p| p as u16);
-    let endpoint = opt_str_field(&v, "endpoint", "target")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| match port {
+    let raw_endpoint = opt_str_field(&v, "endpoint", "target").unwrap_or_default();
+    let (ep_proto, ep_host, ep_port) = split_endpoint_parts(&raw_endpoint);
+    let mut host = str_field(&v, "host", "hostname");
+    if host.is_empty() {
+        host = ep_host;
+    }
+    let port = v
+        .get("port")
+        .and_then(|n| n.as_u64())
+        .map(|p| p as u16)
+        .or(ep_port);
+    let endpoint = if !raw_endpoint.is_empty() {
+        raw_endpoint
+    } else {
+        match port {
             Some(p) if !host.is_empty() => format!("{host}:{p}"),
             _ => host.clone(),
-        });
+        }
+    };
+    let protocol = opt_str_field(&v, "protocol", "proto")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ep_proto);
+    let id = v
+        .get("id")
+        .and_then(|x| {
+            x.as_str()
+                .map(str::to_owned)
+                .or_else(|| x.as_i64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default();
     AttemptObservation {
-        id: str_field(&v, "id", "id"),
+        id,
         endpoint,
         host,
         port,
-        protocol: opt_str_field(&v, "protocol", "proto").unwrap_or_default(),
+        protocol,
         kind: opt_str_field(&v, "kind", "type").unwrap_or_default(),
         authorized: v
             .get("authorized")
@@ -4103,7 +6697,8 @@ fn parse_attempt_observation(v: serde_json::Value) -> AttemptObservation {
             .and_then(|b| b.as_bool())
             .unwrap_or(false),
         count: v.get("count").and_then(|n| n.as_u64()).unwrap_or(1),
-        seen_at: opt_ts_field(&v, "seen_at", "created_at"),
+        seen_at: opt_ts_field(&v, "observed_at", "seen_at")
+            .or_else(|| opt_ts_field(&v, "created_at", "createdAt")),
     }
 }
 
@@ -4219,15 +6814,155 @@ fn parse_builder_policy(val: &serde_json::Value) -> BuilderPolicy {
 }
 
 fn parse_pin_claim(v: serde_json::Value) -> PinClaim {
+    let endpoint = opt_str_field(&v, "endpoint", "endpoint");
+    let cache = opt_str_field(&v, "cache", "target_cache").or_else(|| endpoint.clone());
     PinClaim {
         key: opt_str_field(&v, "key", "pin")
-            .or_else(|| opt_str_field(&v, "name", "id"))
+            .or_else(|| opt_str_field(&v, "id", "name"))
             .unwrap_or_default(),
         repo: opt_str_field(&v, "repo", "owner_repo").unwrap_or_default(),
-        cache: opt_str_field(&v, "cache", "target_cache"),
-        pin_name: opt_str_field(&v, "pin_name", "pinName"),
+        cache,
+        endpoint,
+        pin_name: opt_str_field(&v, "pin_name", "pinName")
+            .or_else(|| opt_str_field(&v, "name", "name")),
         store_path: opt_str_field(&v, "store_path", "storePath"),
-        updated_at: opt_ts_field(&v, "updated_at", "created_at"),
+        updated_at: opt_ts_field(&v, "claimed_at", "updated_at")
+            .or_else(|| opt_ts_field(&v, "created_at", "createdAt")),
+    }
+}
+
+fn parse_publication_entry(p: &serde_json::Value) -> PublicationEntry {
+    PublicationEntry {
+        id: str_field(p, "id", "id"),
+        job_id: str_field(p, "job_id", "jobId"),
+        run_id: opt_str_field(p, "run_id", "runId"),
+        repo: opt_str_field(p, "repo", "repo_name"),
+        attr: opt_str_field(p, "attr", "attribute"),
+        branch: opt_str_field(p, "branch", "ref"),
+        target_cache: str_field(p, "target_cache", "targetCache"),
+        pin_name: opt_str_field(p, "pin_name", "pinName"),
+        endpoint: opt_str_field(p, "endpoint", "endpoint"),
+        status: str_field(p, "status", "status"),
+        attempts: p.get("attempts").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
+        last_error: opt_str_field(p, "last_error", "lastError"),
+        next_attempt_at: opt_ts_field(p, "next_attempt_at", "nextAttemptAt"),
+        created_at: opt_ts_field(p, "created_at", "createdAt"),
+    }
+}
+
+fn parse_schedule_list(val: serde_json::Value) -> Vec<ScheduleEntry> {
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("schedules").and_then(|a| a.as_array()))
+        .or_else(|| val.get("items").and_then(|a| a.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    arr.into_iter()
+        .map(|s| ScheduleEntry {
+            repo: str_field(&s, "repo", "repo_name"),
+            name: str_field(&s, "name", "name"),
+            cron: str_field(&s, "cron", "expr"),
+            branch: opt_str_field(&s, "branch", "ref").unwrap_or_default(),
+            paused: s.get("paused").and_then(|b| b.as_bool()).unwrap_or(false),
+            last_run_id: opt_str_field(&s, "last_run_id", "lastRunId"),
+            last_run_status: opt_str_field(&s, "last_run_status", "lastRunStatus"),
+            last_run_at: opt_ts_field(&s, "last_run_at", "lastRunAt"),
+            next_fire_at: opt_ts_field(&s, "next_fire_at", "next_run_at"),
+        })
+        .collect()
+}
+
+fn parse_provenance_list(val: serde_json::Value) -> ProvenanceList {
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("records").and_then(|a| a.as_array()))
+        .or_else(|| val.get("provenance").and_then(|a| a.as_array()))
+        .or_else(|| val.get("items").and_then(|a| a.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let records: Vec<ProvenanceRecord> = arr
+        .into_iter()
+        .map(|p| {
+            let envelope = p.get("envelope").cloned().unwrap_or_else(|| p.clone());
+            ProvenanceRecord {
+                id: str_field(&p, "id", "id"),
+                job_id: str_field(&p, "job_id", "jobId"),
+                run_id: str_field(&p, "run_id", "runId"),
+                repo: str_field(&p, "repo", "repo_name"),
+                out_path: opt_str_field(&p, "out_path", "output_path")
+                    .or_else(|| opt_str_field(&p, "store_path", "storePath"))
+                    .unwrap_or_default(),
+                subject_digest: str_field(&p, "subject_digest", "subjectDigest"),
+                predicate_type: str_field(&p, "predicate_type", "predicateType"),
+                signer_key_id: opt_str_field(&p, "signer_key_id", "key_id"),
+                bank_referrer_digest: opt_str_field(
+                    &p,
+                    "bank_referrer_digest",
+                    "bankReferrerDigest",
+                ),
+                created_at: opt_ts_field(&p, "created_at", "createdAt"),
+                envelope,
+            }
+        })
+        .collect();
+    let count = val
+        .get("count")
+        .and_then(|n| n.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(records.len());
+    ProvenanceList {
+        job_id: opt_str_field(&val, "job_id", "jobId"),
+        run_id: opt_str_field(&val, "run_id", "runId"),
+        count,
+        records,
+    }
+}
+
+fn parse_webhook_item(v: serde_json::Value) -> CastWebhookItem {
+    let repo = opt_str_field(&v, "repo", "repo").or_else(|| {
+        let o = opt_str_field(&v, "repo_owner", "repoOwner")?;
+        let n = opt_str_field(&v, "repo_name", "repoName")?;
+        if o.is_empty() || n.is_empty() {
+            None
+        } else {
+            Some(format!("{o}/{n}"))
+        }
+    });
+    CastWebhookItem {
+        id: str_field(&v, "id", "id"),
+        repo,
+        url: str_field(&v, "url", "url"),
+        format: opt_str_field(&v, "format", "format").unwrap_or_else(|| "generic".to_owned()),
+        events: parse_string_list(v.get("events"), Vec::new()),
+        has_secret: v
+            .get("has_secret")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        enabled: v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true),
+        created_at: opt_ts_field(&v, "created_at", "createdAt"),
+        updated_at: opt_ts_field(&v, "updated_at", "updatedAt"),
+    }
+}
+
+fn parse_webhook_delivery(v: serde_json::Value) -> WebhookDeliveryItem {
+    WebhookDeliveryItem {
+        id: str_field(&v, "id", "id"),
+        webhook_id: str_field(&v, "webhook_id", "webhookId"),
+        event: str_field(&v, "event", "event"),
+        status_code: v
+            .get("status_code")
+            .or_else(|| v.get("http_status"))
+            .and_then(|n| n.as_i64())
+            .map(|n| n as i32),
+        response_body: opt_str_field(&v, "response_body", "responseBody"),
+        attempts: v.get("attempts").and_then(|n| n.as_i64()).unwrap_or(0) as i32,
+        succeeded: v
+            .get("succeeded")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        error: opt_str_field(&v, "error", "last_error"),
+        created_at: opt_ts_field(&v, "created_at", "createdAt"),
+        delivered_at: opt_ts_field(&v, "delivered_at", "deliveredAt"),
     }
 }
 
@@ -4332,6 +7067,7 @@ fn parse_builder(v: serde_json::Value) -> BuilderSummary {
             })
             .unwrap_or_default(),
         enabled: v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false),
+        draining: v.get("draining").and_then(|b| b.as_bool()).unwrap_or(false),
         host_key: str_field(&v, "host_key", "hostKey"),
         last_check: opt_ts_field(&v, "last_check", "lastCheck"),
         last_error: opt_str_field(&v, "last_error", "lastError"),
@@ -4387,9 +7123,9 @@ mod tests {
     #[tokio::test]
     async fn truncated_global_history_fills_only_missing_repositories() {
         let upstream = Router::new().route(
-            "/api/v1/repos/{owner}/{name}/runs",
-            get(|Path((owner, name)): Path<(String, String)>| async move {
-                assert_eq!((owner.as_str(), name.as_str()), ("team/tools", "quiet"));
+            "/api/v1/repos/{*rest}",
+            get(|Path(rest): Path<String>| async move {
+                assert_eq!(rest, "team/tools/quiet/runs");
                 Json(json!([{"id":"older", "status":"succeeded"}, {"id":"oldest","status":"failed"}]))
             }),
         );
@@ -4419,7 +7155,7 @@ mod tests {
     #[test]
     fn nested_cast_routes_validate_each_component() {
         let full = validate_repo_parts("user/team/lib", "core").unwrap();
-        assert_eq!(encoded_repo(&full).unwrap(), "user%2Fteam%2Flib/core");
+        assert_eq!(encoded_repo(&full).unwrap(), "user/team/lib/core");
         for owner in ["user//team", "/team", "team/", "team/../other", "team/%2F"] {
             assert!(validate_repo_parts(owner, "core").is_err());
         }
@@ -4468,6 +7204,11 @@ mod tests {
 
     #[tokio::test]
     async fn enforces_visibility_logs_artifacts_and_admin_mutations() {
+        let creds: Arc<RwLock<BTreeMap<String, String>>> = Arc::new(RwLock::new(BTreeMap::new()));
+        let creds_get = Arc::clone(&creds);
+        let creds_put = Arc::clone(&creds);
+        let creds_del = Arc::clone(&creds);
+
         let upstream = Router::new()
             .route(
                 "/api/v1/repos",
@@ -4488,10 +7229,28 @@ mod tests {
                 }),
             )
             .route(
-                "/api/v1/repos/{owner}/{name}/runs",
-                get(|Path((owner, name)): Path<(String, String)>| async move {
-                    assert_eq!(owner, "open/team/lib");
-                    assert_eq!(name, "demo");
+                "/api/v1/queues",
+                get(|| async {
+                    Json(json!({
+                        "eval_queue": {"count": 0, "items": []},
+                        "build_queue": {
+                            "count": 2,
+                            "queued": 1,
+                            "building": 1,
+                            "items": [
+                                {"id": "j-pub", "run_id": "r-pub", "repo": "open/team/lib/demo", "attr": "checks.x86_64-linux.ok", "system": "x86_64-linux", "status": "building"},
+                                {"id": "j-priv", "run_id": "r-priv", "repo": "sec/vault", "attr": "checks.x86_64-linux.sec", "system": "x86_64-linux", "status": "queued"}
+                            ]
+                        },
+                        "publish_queue": {"count": 0, "pending": 0, "failed": 0, "items": []},
+                        "builders": []
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/repos/{*rest}",
+                get(|Path(rest): Path<String>| async move {
+                    assert_eq!(rest, "open/team/lib/demo/runs");
                     Json(json!([{"id": "r-pub", "repo_id": "pub1", "status": "running"}]))
                 }),
             )
@@ -4513,6 +7272,18 @@ mod tests {
                     }))
                 }),
             )
+            .route(
+                "/api/v1/jobs/j-pub",
+                get(|| async {
+                    Json(json!({"id": "j-pub", "run_id": "r-pub", "attr": "checks.x86_64-linux.ok", "system": "x86_64-linux", "status": "building"}))
+                }),
+            )
+            .route(
+                "/api/v1/jobs/j-priv",
+                get(|| async {
+                    Json(json!({"id": "j-priv", "run_id": "r-priv", "attr": "checks.x86_64-linux.sec", "system": "x86_64-linux", "status": "succeeded"}))
+                }),
+            )
             .route("/api/v1/runs/r-pub/jobs", get(|| async { Json(json!([])) }))
             .route("/api/v1/runs/r-priv/jobs", get(|| async { Json(json!([])) }))
             .route("/api/v1/jobs/j-pub/log", get(|| async { "public log line\n" }))
@@ -4530,16 +7301,52 @@ mod tests {
                 post(|| async { Json(json!({"id": "r-pub", "priority": 20})) }),
             )
             .route(
+                "/api/v1/daemon/credentials",
+                get(move || {
+                    let store = Arc::clone(&creds_get);
+                    async move {
+                        let map = store.read().unwrap();
+                        let items: Vec<_> = ["bank-token", "pin-token"]
+                            .iter()
+                            .map(|name| {
+                                json!({
+                                    "name": name,
+                                    "configured": map.contains_key(*name),
+                                    "updated_at": 1_700_000_000i64
+                                })
+                            })
+                            .collect();
+                        Json(serde_json::Value::Array(items))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/daemon/credentials/{name}",
+                put(move |Path(name): Path<String>, Json(body): Json<serde_json::Value>| {
+                    let store = Arc::clone(&creds_put);
+                    async move {
+                        if let Some(v) = body.get("value").and_then(|x| x.as_str()) {
+                            store.write().unwrap().insert(name, v.to_owned());
+                        }
+                        Json(json!({"ok": true}))
+                    }
+                })
+                .delete(move |Path(name): Path<String>| {
+                    let store = Arc::clone(&creds_del);
+                    async move {
+                        store.write().unwrap().remove(&name);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
                 "/readyz",
                 get(|| async { Json(json!({"status": "ok", "version": "0.2.0"})) }),
             );
         let upstream_url = spawn_router(upstream).await;
 
-        let tmp = std::env::temp_dir().join(format!("cast-test-secrets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
         let plugin = CastPlugin::new(CastPluginConfig {
             url: upstream_url,
-            secrets_dir: Some(tmp.clone()),
             ..Default::default()
         });
         let host = Arc::new(BffHost {
@@ -4553,7 +7360,6 @@ mod tests {
         let bff_url = spawn_router(app).await;
         let client = reqwest::Client::new();
 
-        // Anonymous overview hides private repo & run.
         let anon_ov: CastOverview = client
             .get(format!("{bff_url}/bff/v1/cast/overview"))
             .send()
@@ -4589,7 +7395,6 @@ mod tests {
             .unwrap();
         assert_eq!(history[0].repo, detail.run.repo);
 
-        // Signed-in non-admin sees private repo & private logs.
         let user_ov: CastOverview = client
             .get(format!("{bff_url}/bff/v1/cast/overview"))
             .header("x-user", "alice")
@@ -4617,7 +7422,6 @@ mod tests {
         assert_eq!(user_priv_log.status(), StatusCode::OK);
         assert!(user_priv_log.text().await.unwrap().contains("secret log"));
 
-        // Public artifact proxy works for anonymous, private artifact blocked for anonymous.
         let pub_art = client
             .get(format!(
                 "{bff_url}/bff/v1/cast/jobs/j-pub/artifacts/out.txt"
@@ -4637,7 +7441,6 @@ mod tests {
             .unwrap();
         assert_eq!(priv_art.status(), StatusCode::FORBIDDEN);
 
-        // Non-admin mutation rejected; build_admin allowed.
         let user_prio = client
             .post(format!("{bff_url}/bff/v1/cast/runs/r-pub/priority"))
             .header("x-user", "alice")
@@ -4657,7 +7460,6 @@ mod tests {
             .unwrap();
         assert_eq!(admin_prio.status(), StatusCode::OK);
 
-        // Daemon secrets CRUD.
         let put_sec = client
             .put(format!("{bff_url}/bff/v1/cast/daemon-secrets"))
             .header("x-user", "bob")
@@ -4702,8 +7504,6 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "bank-token" && !s.saved)
         );
-
-        let _ = std::fs::remove_dir_all(&tmp);
         let _ = Request::builder().uri("/");
     }
 
@@ -4831,8 +7631,11 @@ cast_s3_storage_configured 1
                             "host_key": ""
                         }
                     ]))
-                })
-                .post(move |Json(body): Json<serde_json::Value>| {
+                }),
+            )
+            .route(
+                "/api/v1/builders/worker-1",
+                patch(move |Json(body): Json<serde_json::Value>| {
                     let cap = Arc::clone(&cap_bld_clone);
                     async move {
                         *cap.write().unwrap() = Some(body);
@@ -4840,11 +7643,7 @@ cast_s3_storage_configured 1
                     }
                 }),
             )
-            .route("/api/v1/systems", get(|| async { Json(json!([])) }))
-            .route(
-                "/api/v1/builders/worker-1/capabilities",
-                get(|| async { Json(json!([])) }),
-            );
+            .route("/api/v1/systems", get(|| async { Json(json!([])) }));
         let upstream_url = spawn_router(upstream).await;
 
         let plugin = CastPlugin::new(CastPluginConfig {
@@ -4953,5 +7752,456 @@ cast_s3_storage_configured 1
         assert_eq!(trust_resp.status(), StatusCode::OK);
         let saved_bld = captured_builder.read().unwrap().clone().unwrap();
         assert_eq!(saved_bld["host_key"], hk.candidate);
+    }
+
+    #[tokio::test]
+    async fn protocol_alignment_covers_cast_phase_1_to_5_contracts() {
+        let feed_queries: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(Vec::new()));
+        let feed_q_clone = Arc::clone(&feed_queries);
+        let system_body: Arc<RwLock<Option<serde_json::Value>>> = Arc::new(RwLock::new(None));
+        let sys_body_clone = Arc::clone(&system_body);
+        let system_deleted: Arc<RwLock<bool>> = Arc::new(RwLock::new(false));
+        let sys_del_clone = Arc::clone(&system_deleted);
+        let repo_patch: Arc<RwLock<Option<(String, serde_json::Value)>>> =
+            Arc::new(RwLock::new(None));
+        let repo_patch_clone = Arc::clone(&repo_patch);
+        let log_queries: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(Vec::new()));
+        let log_q_clone = Arc::clone(&log_queries);
+        let cancel_all_called: Arc<RwLock<bool>> = Arc::new(RwLock::new(false));
+        let cancel_all_clone = Arc::clone(&cancel_all_called);
+
+        let upstream = Router::new()
+            .route(
+                "/api/v1/feed",
+                get(move |axum::extract::RawQuery(raw_q): axum::extract::RawQuery| {
+                    let qlog = Arc::clone(&feed_q_clone);
+                    async move {
+                        qlog.write().unwrap().push(raw_q.unwrap_or_default());
+                        Json(json!({
+                            "events": [{"seq": 1, "kind": "run.updated", "payload": {}}],
+                            "cursor": 1
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/attempts/att-1/observations",
+                get(|| async {
+                    Json(json!({
+                        "records": [{
+                            "id": 7,
+                            "attempt_id": "att-1",
+                            "sequence": 1,
+                            "observed_at": 1_700_000_123i64,
+                            "kind": "substituter",
+                            "endpoint": "https://cache.nixos.org:443",
+                            "authorized": true
+                        }],
+                        "next_after": 2
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/runs/r-1/manifests",
+                get(|| async {
+                    Json(json!([{
+                        "id": "m-1",
+                        "run_id": "r-1",
+                        "created_at": 1_700_000_000i64,
+                        "content": {
+                            "schema_version": 2,
+                            "inputs": [{
+                                "recipe": "default",
+                                "flake_dir": ".",
+                                "lock_file": "flake.lock",
+                                "lock_sha256": "deadbeef1234",
+                                "nodes": {
+                                    "nixpkgs": {
+                                        "type": "github",
+                                        "owner": "NixOS",
+                                        "repo": "nixpkgs",
+                                        "rev": "abcdef123456",
+                                        "direct": true
+                                    }
+                                }
+                            }],
+                            "jobs": [{
+                                "attribute": "checks.x86_64-linux.test",
+                                "system": "x86_64-linux",
+                                "candidates": [{"name": "bank-main", "endpoint": "https://bank.local"}]
+                            }],
+                            "disallowed_caches": ["https://rogue.invalid"],
+                            "empty_reason": null
+                        }
+                    }]))
+                }),
+            )
+            .route(
+                "/api/v1/runs/r-1",
+                get(|| async {
+                    Json(json!({
+                        "id": "r-1",
+                        "run_number": 99,
+                        "parent_run_id": "r-0",
+                        "attempt": 2,
+                        "repo_id": "repo-1",
+                        "branch": "main",
+                        "status": "succeeded"
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/runs/r-1/jobs",
+                get(|| async {
+                    Json(json!([{
+                        "id": "j-current",
+                        "run_id": "r-1",
+                        "attr": "packages.x86_64-linux.app",
+                        "system": "x86_64-linux",
+                        "status": "succeeded",
+                        "reused_from": {
+                            "id": "j-current",
+                            "source_run_id": "r-origin",
+                            "source_job_id": "j-origin",
+                            "source_log_id": "l-origin"
+                        }
+                    }]))
+                }),
+            )
+            .route(
+                "/api/v1/jobs/j-current",
+                get(|| async {
+                    Json(json!({
+                        "id": "j-current",
+                        "run_id": "r-1",
+                        "attr": "packages.x86_64-linux.app",
+                        "system": "x86_64-linux",
+                        "status": "succeeded"
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/jobs/j-current/attempts",
+                get(|| async {
+                    Json(json!([{
+                        "id": "att-1",
+                        "ordinal": 1,
+                        "status": "succeeded"
+                    }]))
+                }),
+            )
+            .route(
+                "/api/v1/jobs/j-current/log",
+                get(move |axum::extract::RawQuery(raw_q): axum::extract::RawQuery| {
+                    let qlog = Arc::clone(&log_q_clone);
+                    async move {
+                        let q = raw_q.unwrap_or_default();
+                        qlog.write().unwrap().push(q.clone());
+                        if q.contains("q=") {
+                            (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/json")],
+                                json!({
+                                    "query": "error",
+                                    "total_matches": 1,
+                                    "offset": 0,
+                                    "limit": 100,
+                                    "matches": [{"line": 42, "timestamp": "2026-01-01T00:00:00Z", "text": "error: failed"}]
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "text/plain")],
+                                "2026-01-01T00:00:00Z build ok\n".to_owned(),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/builders/worker-down/check",
+                post(|| async {
+                    Json(json!({
+                        "name": "worker-down",
+                        "reachable": false,
+                        "checked_at": 1_700_000_000i64,
+                        "error": "connection refused"
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/pins",
+                get(|| async {
+                    Json(json!([{
+                        "key": "pin-key-1",
+                        "name": "app-x86_64",
+                        "endpoint": "https://bank.local",
+                        "repo": "org/team/app",
+                        "claimed_at": 1_700_000_000i64
+                    }]))
+                }),
+            )
+            .route(
+                "/api/v1/systems/x86_64-linux",
+                put(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&sys_body_clone);
+                    async move {
+                        *cap.write().unwrap() = Some(body);
+                        Json(json!({"ok": true}))
+                    }
+                })
+                .delete(move || {
+                    let del = Arc::clone(&sys_del_clone);
+                    async move {
+                        *del.write().unwrap() = true;
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/repos",
+                get(|| async {
+                    Json(json!([{
+                        "id": "repo-1",
+                        "owner": "org/team",
+                        "name": "app",
+                        "enabled": true,
+                        "private": false,
+                        "forge": "forgejo"
+                    }]))
+                }),
+            )
+            .route(
+                "/api/v1/repos/{*rest}",
+                patch(move |Path(rest): Path<String>, Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&repo_patch_clone);
+                    async move {
+                        *cap.write().unwrap() = Some((rest, body));
+                        Json(json!({
+                            "id": "repo-1",
+                            "owner": "org/team",
+                            "name": "app",
+                            "default_branch": "release",
+                            "poll_interval": 120,
+                            "private": true,
+                            "enabled": true
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/runs/cancel-all",
+                post(move || {
+                    let flag = Arc::clone(&cancel_all_clone);
+                    async move {
+                        *flag.write().unwrap() = true;
+                        Json(json!({"cancelled": 3, "run_ids": ["r1", "r2", "r3"]}))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/runs",
+                get(|| async { Json(json!([])) }),
+            )
+            .route(
+                "/readyz",
+                get(|| async { Json(json!({"status": "ok", "version": "0.5.0"})) }),
+            );
+
+        let upstream_url = spawn_router(upstream).await;
+        let plugin = CastPlugin::new(CastPluginConfig {
+            url: upstream_url,
+            ..Default::default()
+        });
+        let host = Arc::new(BffHost {
+            app_id: "cast".to_owned(),
+            mode_is_fixture: false,
+            http: reqwest::Client::new(),
+            cache: BffCache::new(Duration::from_secs(1), 64),
+            auth: Arc::new(TestAuth),
+        });
+        let app = plugin.router(host).unwrap();
+        let bff_url = spawn_router(app).await;
+        let client = reqwest::Client::new();
+
+        // 1. Feed uses ?after= instead of ?since= on cursor advance
+        let mut feed_resp = client
+            .get(format!("{bff_url}/bff/v1/cast/feed/stream"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(feed_resp.status(), StatusCode::OK);
+        let _ = tokio::time::timeout(Duration::from_secs(2), feed_resp.chunk()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), feed_resp.chunk()).await;
+        drop(feed_resp);
+        let fqs = feed_queries.read().unwrap().clone();
+        assert!(fqs.iter().all(|q| !q.contains("since=")));
+        assert!(fqs.iter().any(|q| q.contains("after=1")));
+
+        // 2. Observations parses {"records": [...], "next_after": ...}
+        let obs: Vec<AttemptObservation> = client
+            .get(format!(
+                "{bff_url}/bff/v1/cast/attempts/att-1/observations?job_id=j-current"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].host, "cache.nixos.org");
+        assert_eq!(obs[0].port, Some(443));
+        assert_eq!(obs[0].protocol, "https");
+        assert!(obs[0].authorized);
+
+        // 3. Manifests unwraps row.content.{jobs, inputs, disallowed_caches}
+        let manifests: Vec<RunManifest> = client
+            .get(format!("{bff_url}/bff/v1/cast/runs/r-1/manifests"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(manifests[0].lock_sha256.as_deref(), Some("deadbeef1234"));
+        assert_eq!(manifests[0].jobs.len(), 1);
+        assert_eq!(manifests[0].jobs[0].candidates, vec!["bank-main"]);
+        assert_eq!(manifests[0].inputs.len(), 1);
+        assert!(manifests[0].inputs[0].nodes.contains_key("nixpkgs"));
+        assert_eq!(
+            manifests[0].disallowed_caches,
+            vec!["https://rogue.invalid"]
+        );
+
+        // 4. Run detail parses run_number, parent_run_id, attempt, and reused_from.source_*
+        let detail: RunDetail = client
+            .get(format!("{bff_url}/bff/v1/cast/runs/r-1"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail.run.number, Some(99));
+        assert_eq!(detail.run.parent_run_id.as_deref(), Some("r-0"));
+        assert_eq!(detail.run.attempt, 2);
+        assert_eq!(
+            detail.jobs[0].reused_from,
+            Some(ReusedFrom {
+                run_id: Some("r-origin".to_owned()),
+                job_id: Some("j-origin".to_owned()),
+                log_id: Some("l-origin".to_owned()),
+            })
+        );
+
+        // 5. Builder check inspects {"reachable": false, "error": ...}
+        let check: ActionResult = client
+            .post(format!("{bff_url}/bff/v1/cast/builders/worker-down/check"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!check.ok);
+        assert!(check.message.contains("connection refused"));
+
+        // 6. Pins maps name, endpoint, repo, claimed_at
+        let pins: Vec<PinClaim> = client
+            .get(format!("{bff_url}/bff/v1/cast/pins"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].pin_name.as_deref(), Some("app-x86_64"));
+        assert_eq!(pins[0].endpoint.as_deref(), Some("https://bank.local"));
+        assert_eq!(pins[0].cache.as_deref(), Some("https://bank.local"));
+        assert_eq!(pins[0].repo, "org/team/app");
+        assert!(pins[0].updated_at.is_some());
+
+        // 7. Systems sends clean {"builder": ...} only, and DELETE unassigns
+        let sys_put = client
+            .put(format!("{bff_url}/bff/v1/cast/systems/x86_64-linux"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({"builder_name": "worker-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sys_put.status(), StatusCode::OK);
+        let sent_sys = system_body.read().unwrap().clone().unwrap();
+        assert_eq!(sent_sys, json!({"builder": "worker-1"}));
+
+        let sys_del = client
+            .delete(format!("{bff_url}/bff/v1/cast/systems/x86_64-linux"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sys_del.status(), StatusCode::OK);
+        assert!(*system_deleted.read().unwrap());
+
+        // 8. Nested repo PATCH forwards org/team/app cleanly without %2F
+        let patch_resp = client
+            .patch(format!("{bff_url}/bff/v1/cast/repos/org/team/app"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .json(&json!({"default_branch": "release", "poll_interval": 120, "private": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        let (patched_path, patched_body) = repo_patch.read().unwrap().clone().unwrap();
+        assert_eq!(patched_path, "org/team/app");
+        assert_eq!(patched_body["default_branch"], "release");
+
+        // 9. Cancel-all calls POST /api/v1/runs/cancel-all directly
+        let cancel_resp: ActionResult = client
+            .post(format!("{bff_url}/bff/v1/cast/runs/cancel-all"))
+            .header("x-user", "bob")
+            .header("x-roles", "cast_admin")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(cancel_resp.ok);
+        assert!(*cancel_all_called.read().unwrap());
+
+        // 10. Log proxy passes tail=2000&timestamps=true and supports ?q= search
+        let log_resp = client
+            .get(format!("{bff_url}/bff/v1/cast/jobs/j-current/log"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(log_resp.status(), StatusCode::OK);
+        let search_resp: LogSearchResponse = client
+            .get(format!("{bff_url}/bff/v1/cast/jobs/j-current/log?q=error"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(search_resp.total_matches, 1);
+        let lqs = log_queries.read().unwrap().clone();
+        assert!(
+            lqs.iter()
+                .any(|q| q.contains("tail=2000") && q.contains("timestamps=true"))
+        );
+        assert!(lqs.iter().any(|q| q.contains("q=error")));
     }
 }

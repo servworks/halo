@@ -2,11 +2,16 @@
 
 use crate::protocol::{
     AddRepoReq, ArtifactItem, AttemptObservation, BuilderInput, BuilderInspectResult,
-    BuilderPolicy, BuildersState, CastMetrics, CastOverview, DaemonSecretStatus, DispatchRunReq,
-    HostkeyCandidateResult, JobAttempt, LogStreamEvent, PinClaim, ProbeBuilderReq,
-    PutDaemonSecretsReq, PutSecretReq, RepoRulesConfig, RepoSettingsPayload, RunDetail,
-    RunManifest, RunSummary, SecretStatus, SetRepoCachesReq, SetRunPriorityReq, SetSystemReq,
-    ToggleRepoReq, TransferPinReq, TriggerRefReq, TriggerRunReq, is_valid_secret_name,
+    BuilderPolicy, BuildersState, CastAnalytics, CastMetrics, CastOverview, CastTokenItem,
+    CastWebhookItem, CreateCastTokenReq, CreateCastWebhookReq, CreatedCastToken,
+    DaemonSecretStatus, DispatchRunReq, FlakeInputsSnapshot, GcReport, GcReq,
+    HostkeyCandidateResult, JobAttempt, LogSearchResponse, LogStreamEvent, PinClaim,
+    ProbeBuilderReq, ProvenanceList, ProvenanceVerifyReq, ProvenanceVerifyResult,
+    PutDaemonSecretsReq, PutSecretReq, RepoRefsPage, RepoRulesConfig, RepoSettingsPayload,
+    RestartRunReq, RetryFailedPublicationsReq, RunCompareResult, RunDetail, RunManifest,
+    RunSummary, ScheduleEntry, SecretStatus, SetRepoCachesReq, SetRunPriorityReq, SetSystemReq,
+    ToggleRepoReq, TransferPinReq, TriggerRefReq, TriggerRepoReq, TriggerRunReq, UpdateRepoReq,
+    WebhookDeliveryItem, is_valid_secret_name,
 };
 use halo_core::{HaloTransport, HaloTransportExt, format::validate_slug};
 use halo_protocol::{ActionResult, UiError, routes::encode_segment};
@@ -36,10 +41,14 @@ pub struct CastStore {
     pub status_filter: String,
     pub repo_filter: String,
     pub repo_runs: BTreeMap<String, Vec<RunSummary>>,
+    pub repo_refs: BTreeMap<String, RepoRefsPage>,
+    pub repo_flake_inputs: BTreeMap<String, FlakeInputsSnapshot>,
+    pub repo_schedules: BTreeMap<String, Vec<ScheduleEntry>>,
     pub active_run: LoadState<RunDetail>,
     pub active_manifests: LoadState<Vec<RunManifest>>,
     pub job_attempts: BTreeMap<String, Vec<JobAttempt>>,
     pub attempt_observations: BTreeMap<String, Vec<AttemptObservation>>,
+    pub job_provenance: BTreeMap<String, ProvenanceList>,
     pub repo_settings: LoadState<RepoSettingsPayload>,
     pub repo_settings_for: String,
     pub active_log_job: Option<String>,
@@ -53,6 +62,9 @@ pub struct CastStore {
     pub builder_policies: BTreeMap<String, BuilderPolicy>,
     pub pins: LoadState<Vec<PinClaim>>,
     pub metrics: LoadState<CastMetrics>,
+    pub analytics: LoadState<CastAnalytics>,
+    pub tokens: LoadState<Vec<CastTokenItem>>,
+    pub webhooks: LoadState<Vec<CastWebhookItem>>,
     pub daemon_secrets: LoadState<Vec<DaemonSecretStatus>>,
     pub secrets: LoadState<Vec<SecretStatus>>,
     pub secrets_scope: String,
@@ -238,14 +250,107 @@ impl CastStore {
         api: &T,
         attempt_id: &str,
     ) -> Result<Vec<AttemptObservation>, UiError> {
-        let url = format!(
+        self.load_attempt_observations_for_job(api, attempt_id, None)
+            .await
+    }
+
+    pub async fn load_attempt_observations_for_job<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        attempt_id: &str,
+        job_id: Option<&str>,
+    ) -> Result<Vec<AttemptObservation>, UiError> {
+        let mut url = format!(
             "/bff/v1/cast/attempts/{}/observations",
             encode_segment(attempt_id)
         );
+        if let Some(jid) = job_id.filter(|s| !s.is_empty()) {
+            url.push_str("?job_id=");
+            url.push_str(&encode_segment(jid));
+        }
         let obs: Vec<AttemptObservation> = api.get_json(&url).await?;
         self.attempt_observations
             .insert(attempt_id.to_owned(), obs.clone());
         Ok(obs)
+    }
+
+    pub async fn trigger_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: TriggerRepoReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("{}/trigger", repo_url_prefix(repo)?);
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_overview(api).await;
+        self.load_repo_runs(api, repo, None).await;
+        Ok(res)
+    }
+
+    pub async fn update_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: UpdateRepoReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = repo_url_prefix(repo)?;
+        let res: ActionResult = api.patch_json(&url, &req).await?;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn load_repo_refs<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+    ) -> Result<RepoRefsPage, UiError> {
+        let url = format!("{}/refs?limit=200", repo_url_prefix(repo)?);
+        let page: RepoRefsPage = api.get_json(&url).await?;
+        self.repo_refs.insert(repo.to_owned(), page.clone());
+        Ok(page)
+    }
+
+    pub async fn load_repo_flake_inputs<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+    ) -> Result<FlakeInputsSnapshot, UiError> {
+        let url = format!("{}/flake-inputs", repo_url_prefix(repo)?);
+        let snap: FlakeInputsSnapshot = api.get_json(&url).await?;
+        self.repo_flake_inputs.insert(repo.to_owned(), snap.clone());
+        Ok(snap)
+    }
+
+    pub async fn load_repo_schedules<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+    ) -> Result<Vec<ScheduleEntry>, UiError> {
+        let url = format!("{}/schedules", repo_url_prefix(repo)?);
+        let entries: Vec<ScheduleEntry> = api.get_json(&url).await?;
+        self.repo_schedules.insert(repo.to_owned(), entries.clone());
+        Ok(entries)
+    }
+
+    pub async fn schedule_action<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        name: &str,
+        action: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "{}/schedules/{}/{}",
+            repo_url_prefix(repo)?,
+            encode_segment(name),
+            action
+        );
+        let res: ActionResult = api.post_empty(&url).await?;
+        let _ = self.load_repo_schedules(api, repo).await;
+        if action == "fire" {
+            self.refresh(api).await;
+        }
+        Ok(res)
     }
 
     pub async fn add_repo<T: HaloTransport + ?Sized>(
@@ -390,6 +495,43 @@ impl CastStore {
         Ok(res)
     }
 
+    pub async fn restart_run_with_options<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        run_id: &str,
+        req: RestartRunReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/runs/{}/restart", encode_segment(run_id));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_run<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        run_id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/runs/{}", encode_segment(run_id));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.refresh(api).await;
+        Ok(res)
+    }
+
+    pub async fn compare_runs<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        from: &str,
+        to: &str,
+    ) -> Result<RunCompareResult, UiError> {
+        let url = format!(
+            "/bff/v1/cast/runs/compare?from={}&to={}",
+            encode_segment(from),
+            encode_segment(to)
+        );
+        api.get_json(&url).await
+    }
+
     pub async fn set_run_priority<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
@@ -411,6 +553,34 @@ impl CastStore {
         api.post_empty(&url).await
     }
 
+    pub async fn cancel_job<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        job_id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/jobs/{}/cancel", encode_segment(job_id));
+        api.post_empty(&url).await
+    }
+
+    pub async fn load_job_provenance<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        job_id: &str,
+    ) -> Result<ProvenanceList, UiError> {
+        let url = format!("/bff/v1/cast/jobs/{}/provenance", encode_segment(job_id));
+        let prov: ProvenanceList = api.get_json(&url).await?;
+        self.job_provenance.insert(job_id.to_owned(), prov.clone());
+        Ok(prov)
+    }
+
+    pub async fn verify_provenance<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        req: ProvenanceVerifyReq,
+    ) -> Result<ProvenanceVerifyResult, UiError> {
+        api.post_json("/bff/v1/cast/provenance/verify", &req).await
+    }
+
     pub async fn retry_publication<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
@@ -418,6 +588,15 @@ impl CastStore {
     ) -> Result<ActionResult, UiError> {
         let url = format!("/bff/v1/cast/publications/{}/retry", encode_segment(pub_id));
         api.post_empty(&url).await
+    }
+
+    pub async fn retry_failed_publications<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RetryFailedPublicationsReq,
+    ) -> Result<ActionResult, UiError> {
+        api.post_json("/bff/v1/cast/publications/retry-failed", &req)
+            .await
     }
 
     pub async fn job_log<T: HaloTransport + ?Sized>(
@@ -438,12 +617,33 @@ impl CastStore {
         api.request_text("GET", &url, None).await
     }
 
+    pub async fn search_log<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        kind: &str,
+        id: &str,
+        query: &str,
+    ) -> Result<LogSearchResponse, UiError> {
+        let seg = if kind == "run" { "runs" } else { "jobs" };
+        let url = format!(
+            "/bff/v1/cast/{seg}/{}/log?q={}&limit=200",
+            encode_segment(id),
+            encode_segment(query)
+        );
+        api.get_json(&url).await
+    }
+
     pub async fn load_builders<T: HaloTransport + ?Sized>(&mut self, api: &T) {
         if self.builders.data().is_none() {
             self.builders = LoadState::Loading;
         }
         match api.get_json::<BuildersState>("/bff/v1/cast/builders").await {
-            Ok(b) => self.builders = LoadState::Ready(b),
+            Ok(b) => {
+                for (name, pol) in &b.policies {
+                    self.builder_policies.insert(name.clone(), pol.clone());
+                }
+                self.builders = LoadState::Ready(b);
+            }
             Err(err) => {
                 if self.builders.data().is_none() {
                     self.builders = LoadState::Error(err);
@@ -764,6 +964,145 @@ impl CastStore {
         Ok(res)
     }
 
+    pub async fn set_builder_draining<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        name: &str,
+        draining: bool,
+    ) -> Result<ActionResult, UiError> {
+        let action = if draining { "drain" } else { "undrain" };
+        let url = format!("/bff/v1/cast/builders/{}/{}", encode_segment(name), action);
+        let res: ActionResult = api.post_empty(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
+    }
+
+    pub async fn delete_system<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        system: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/systems/{}", encode_segment(system));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_builders(api).await;
+        Ok(res)
+    }
+
+    pub async fn load_analytics_overview<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        days: Option<u64>,
+    ) {
+        if self.analytics.data().is_none() {
+            self.analytics = LoadState::Loading;
+        }
+        let mut url = "/bff/v1/cast/analytics/overview".to_owned();
+        if let Some(d) = days {
+            url.push_str(&format!("?days={d}"));
+        }
+        match api.get_json::<CastAnalytics>(&url).await {
+            Ok(a) => self.analytics = LoadState::Ready(a),
+            Err(err) => {
+                if self.analytics.data().is_none() {
+                    self.analytics = LoadState::Error(err);
+                }
+            }
+        }
+    }
+
+    pub async fn load_tokens<T: HaloTransport + ?Sized>(&mut self, api: &T) {
+        if self.tokens.data().is_none() {
+            self.tokens = LoadState::Loading;
+        }
+        match api
+            .get_json::<Vec<CastTokenItem>>("/bff/v1/cast/tokens")
+            .await
+        {
+            Ok(t) => self.tokens = LoadState::Ready(t),
+            Err(err) => {
+                if self.tokens.data().is_none() {
+                    self.tokens = LoadState::Error(err);
+                }
+            }
+        }
+    }
+
+    pub async fn create_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: CreateCastTokenReq,
+    ) -> Result<CreatedCastToken, UiError> {
+        let created: CreatedCastToken = api.post_json("/bff/v1/cast/tokens", &req).await?;
+        self.load_tokens(api).await;
+        Ok(created)
+    }
+
+    pub async fn revoke_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        jti: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/tokens/{}", encode_segment(jti));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_tokens(api).await;
+        Ok(res)
+    }
+
+    pub async fn run_gc<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        dry_run: bool,
+    ) -> Result<GcReport, UiError> {
+        api.post_json("/bff/v1/cast/gc", &GcReq { dry_run }).await
+    }
+
+    pub async fn load_webhooks<T: HaloTransport + ?Sized>(&mut self, api: &T) {
+        if self.webhooks.data().is_none() {
+            self.webhooks = LoadState::Loading;
+        }
+        match api
+            .get_json::<Vec<CastWebhookItem>>("/bff/v1/cast/webhooks")
+            .await
+        {
+            Ok(w) => self.webhooks = LoadState::Ready(w),
+            Err(err) => {
+                if self.webhooks.data().is_none() {
+                    self.webhooks = LoadState::Error(err);
+                }
+            }
+        }
+    }
+
+    pub async fn create_webhook<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: CreateCastWebhookReq,
+    ) -> Result<CastWebhookItem, UiError> {
+        let item: CastWebhookItem = api.post_json("/bff/v1/cast/webhooks", &req).await?;
+        self.load_webhooks(api).await;
+        Ok(item)
+    }
+
+    pub async fn delete_webhook<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/cast/webhooks/{}", encode_segment(id));
+        let res: ActionResult = api.delete_json(&url).await?;
+        self.load_webhooks(api).await;
+        Ok(res)
+    }
+
+    pub async fn test_webhook<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        id: &str,
+    ) -> Result<WebhookDeliveryItem, UiError> {
+        let url = format!("/bff/v1/cast/webhooks/{}/test", encode_segment(id));
+        api.post_empty(&url).await
+    }
+
     pub async fn delete_secret<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
@@ -819,7 +1158,7 @@ mod tests {
             assert_eq!(name, "demo");
             assert_eq!(
                 repo_url_prefix(&format!("{owner}/{name}")).unwrap(),
-                "/bff/v1/cast/repos/alice%2Fteam%2Flibs/demo"
+                "/bff/v1/cast/repos/alice/team/libs/demo"
             );
         }
         assert_eq!(

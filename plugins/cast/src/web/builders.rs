@@ -231,6 +231,9 @@ fn SystemRow(
     let sys_cancel = system.clone();
     let b_cancel = assigned.clone();
     let c_cancel = transport.clone();
+    let sys_del = system.clone();
+    let c_del = transport.clone();
+    let has_assigned = !assigned.is_empty();
 
     rsx! {
         tr {
@@ -307,24 +310,47 @@ fn SystemRow(
             }
             td { "data-label": "Last test", CheckBadge { entry: check_entry } }
             td { "data-label": "", class: "num",
-                button {
-                    r#type: "button",
-                    class: "ghost small",
-                    onclick: move |_| {
-                        let client = c_test.clone();
-                        let sys = sys_test.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            match st.test_system(&client, &sys).await {
-                                Ok(res) => {
-                                    store.set(st);
-                                    on_flash.call(Flash::success(res.message));
+                span { class: "actions",
+                    button {
+                        r#type: "button",
+                        class: "ghost small",
+                        onclick: move |_| {
+                            let client = c_test.clone();
+                            let sys = sys_test.clone();
+                            spawn(async move {
+                                let mut st = store.read().clone();
+                                match st.test_system(&client, &sys).await {
+                                    Ok(res) => {
+                                        store.set(st);
+                                        on_flash.call(Flash::success(res.message));
+                                    }
+                                    Err(err) => on_flash.call(Flash::error(err.message)),
                                 }
-                                Err(err) => on_flash.call(Flash::error(err.message)),
-                            }
-                        });
-                    },
-                    "Test build"
+                            });
+                        },
+                        "Test build"
+                    }
+                    if has_assigned {
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| {
+                                let client = c_del.clone();
+                                let sys = sys_del.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.delete_system(&client, &sys).await {
+                                        Ok(res) => {
+                                            store.set(st);
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(err) => on_flash.call(Flash::error(err.message)),
+                                    }
+                                });
+                            },
+                            "Unassign"
+                        }
+                    }
                 }
             }
         }
@@ -369,7 +395,7 @@ fn MachineTile(
 
     let tile_tone = if !machine.enabled {
         StatusTone::None
-    } else if machine.host_key.is_empty() {
+    } else if machine.draining || machine.host_key.is_empty() {
         StatusTone::Warn
     } else {
         StatusTone::Ok
@@ -388,6 +414,7 @@ fn MachineTile(
     };
 
     let bn_check = machine.name.clone();
+    let bn_drain = machine.name.clone();
     let bn_key = machine.name.clone();
     let bn_rm = machine.name.clone();
     let bn_save = machine.name.clone();
@@ -401,6 +428,7 @@ fn MachineTile(
     let machine_for_trust = machine.clone();
 
     let c_check = transport.clone();
+    let c_drain = transport.clone();
     let c_key = transport.clone();
     let c_rm = transport.clone();
     let c_save = transport.clone();
@@ -477,6 +505,9 @@ fn MachineTile(
                 "{machine.name}"
                 if !machine.enabled {
                     Badge { label: "off", tone: StatusTone::None }
+                }
+                if machine.draining {
+                    Badge { label: "draining", tone: StatusTone::Warn }
                 }
             }
             dl {
@@ -588,7 +619,11 @@ fn MachineTile(
                             match st.check_builder(&client, &name).await {
                                 Ok(res) => {
                                     store.set(st);
-                                    on_flash.call(Flash::success(res.message));
+                                    if res.ok {
+                                        on_flash.call(Flash::success(res.message));
+                                    } else {
+                                        on_flash.call(Flash::error(res.message));
+                                    }
                                 }
                                 Err(err) => {
                                     st.load_builders(&client).await;
@@ -599,6 +634,26 @@ fn MachineTile(
                         });
                     },
                     "Check"
+                }
+                button {
+                    r#type: "button",
+                    class: "ghost small",
+                    onclick: move |_| {
+                        let client = c_drain.clone();
+                        let name = bn_drain.clone();
+                        let next_drain = !machine.draining;
+                        spawn(async move {
+                            let mut st = store.read().clone();
+                            match st.set_builder_draining(&client, &name, next_drain).await {
+                                Ok(res) => {
+                                    store.set(st);
+                                    on_flash.call(Flash::success(res.message));
+                                }
+                                Err(err) => on_flash.call(Flash::error(err.message)),
+                            }
+                        });
+                    },
+                    if machine.draining { "Resume" } else { "Drain" }
                 }
                 button {
                     r#type: "button",

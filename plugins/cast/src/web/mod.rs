@@ -49,7 +49,7 @@ impl HaloWebPlugin for CastWebPlugin {
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
-            "new-repo" | "repo" | "folder" | "rules" | "build" | "log" => "repos",
+            "new-repo" | "repo" | "folder" | "refs" | "rules" | "build" | "log" => "repos",
             "new-builder" => "builders",
             "new-secret" => "settings",
             section => section,
@@ -110,6 +110,7 @@ impl HaloWebPlugin for CastWebPlugin {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RepoTab {
     Builds,
+    Refs,
     Rules,
 }
 
@@ -151,10 +152,10 @@ impl RepoRoute {
             Self::Repo {
                 owner, name, tab, ..
             } => {
-                let part = if *tab == RepoTab::Rules {
-                    "rules"
-                } else {
-                    "repo"
+                let part = match tab {
+                    RepoTab::Rules => "rules",
+                    RepoTab::Refs => "refs",
+                    RepoTab::Builds => "repo",
                 };
                 format!("{part}:{owner}/{name}")
             }
@@ -190,7 +191,9 @@ impl RepoRoute {
                     owner: (*owner).into(),
                 });
             }
-            ["repo" | "rules", full] | ["build", _, full] | ["log", _, _, full, _] => *full,
+            ["repo" | "refs" | "rules", full] | ["build", _, full] | ["log", _, _, full, _] => {
+                *full
+            }
             ["build", id] => {
                 let run = ov.runs.iter().find(|r| r.id == *id)?;
                 &ov.repos
@@ -208,14 +211,14 @@ impl RepoRoute {
             .unwrap_or_else(|| "pull_based".into());
         let (owner, name) = (owner.to_owned(), name.to_owned());
         match parts.as_slice() {
-            [kind @ ("rules" | "repo"), _] => Some(Self::Repo {
+            [kind @ ("rules" | "refs" | "repo"), _] => Some(Self::Repo {
                 forge,
                 owner,
                 name,
-                tab: if *kind == "rules" {
-                    RepoTab::Rules
-                } else {
-                    RepoTab::Builds
+                tab: match *kind {
+                    "rules" => RepoTab::Rules,
+                    "refs" => RepoTab::Refs,
+                    _ => RepoTab::Builds,
                 },
             }),
             ["build", id, ..] if is_valid_identifier(id) => Some(Self::Build {
@@ -403,18 +406,28 @@ pub fn repo_band_tabs(
     run_count: Option<usize>,
     latest_failed: bool,
 ) -> Vec<BandTab> {
-    let mut tabs = vec![BandTab {
-        id: "builds".to_owned(),
-        label: "Builds".to_owned(),
-        icon: "builds".to_owned(),
-        count: run_count.filter(|&c| c > 0).map(|c| c.to_string()),
-        tone: if latest_failed {
-            StatusTone::Fail
-        } else {
-            StatusTone::None
+    let mut tabs = vec![
+        BandTab {
+            id: "builds".to_owned(),
+            label: "Builds".to_owned(),
+            icon: "builds".to_owned(),
+            count: run_count.filter(|&c| c > 0).map(|c| c.to_string()),
+            tone: if latest_failed {
+                StatusTone::Fail
+            } else {
+                StatusTone::None
+            },
+            active: active_tab == RepoTab::Builds,
         },
-        active: active_tab == RepoTab::Builds,
-    }];
+        BandTab {
+            id: "refs".to_owned(),
+            label: "Refs & Inputs".to_owned(),
+            icon: "branch".to_owned(),
+            count: None,
+            tone: StatusTone::None,
+            active: active_tab == RepoTab::Refs,
+        },
+    ];
     if is_admin {
         tabs.push(BandTab {
             id: "rules".to_owned(),
@@ -893,6 +906,7 @@ mod tests {
         for section in [
             "folder:veco:team/tools",
             "repo:team/tools/cli",
+            "refs:team/tools/cli",
             "rules:team/tools/cli",
             "build:r-12:team/tools/cli",
             "log:r-12:eval:team/tools/cli:eval",

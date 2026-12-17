@@ -2,10 +2,12 @@
 
 use crate::protocol::{
     ArtifactEntry, BankOverview, BankSshKeyItem, BulkDeletePathsReq, BulkDeletePinsReq,
-    CacheConfigInfo, CreateBankSshKeyReq, CreateBankTokenReq, CreateCacheReq, CreatedBankToken,
-    GlobalPathHit, IssuedToken, LfsCacheListing, OciCacheListing, OciManifestInspect,
-    PathListResult, PinTokenStatus, PrunePreviewResult, PutPinReq, PutReleaseRefReq,
-    ReleaseRepoView, RevokeJtiReq, StorePathDetail, UpdateCacheReq,
+    CacheConfigInfo, CacheSummary, CacheUpstreamItem, CreateBankSshKeyReq, CreateBankTokenReq,
+    CreateCacheReq, CreateUpstreamReq, CreatedBankToken, GcRunEntry, GlobalPathHit, IssuedToken,
+    LfsCacheListing, OciCacheListing, OciManifestInspect, PatchArtifactReq, PathListResult,
+    PinTokenStatus, PrewarmUpstreamReq, PrunePreviewResult, PutPinReq, PutReleaseRefReq,
+    ReleaseRepoView, RevokeJtiReq, RotateBankTokenReq, StorePathDetail, UpdateCacheReq,
+    UpdateUpstreamReq,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -67,6 +69,11 @@ pub struct BankStore {
     pub last_created_token: Option<CreatedBankToken>,
     pub pin_token: LoadState<PinTokenStatus>,
     pub ssh_keys: LoadState<Vec<BankSshKeyItem>>,
+    pub deleted_caches: LoadState<Vec<CacheSummary>>,
+    pub nar_ls: LoadState<serde_json::Value>,
+    pub upstreams: LoadState<Vec<CacheUpstreamItem>>,
+    pub gc_runs: LoadState<Vec<GcRunEntry>>,
+    pub gc_preview: LoadState<GcRunEntry>,
 }
 
 impl BankStore {
@@ -168,6 +175,8 @@ impl BankStore {
         self.cache_releases = LoadState::Idle;
         self.cache_lfs = LoadState::Idle;
         self.path_detail = LoadState::Idle;
+        self.nar_ls = LoadState::Idle;
+        self.upstreams = LoadState::Idle;
     }
 
     pub async fn load_path_detail<T: HaloTransport + ?Sized>(
@@ -852,6 +861,255 @@ impl BankStore {
         self.load_ssh_keys(transport).await;
         Ok(res)
     }
+
+    pub async fn load_deleted_caches<T: HaloTransport + ?Sized>(&mut self, transport: &T) {
+        self.deleted_caches = LoadState::Loading;
+        match transport
+            .get_json::<Vec<CacheSummary>>("/bff/v1/bank/caches?include_deleted=true")
+            .await
+        {
+            Ok(list) => {
+                let deleted: Vec<CacheSummary> = list
+                    .into_iter()
+                    .filter(|c| c.deleted_at.is_some())
+                    .collect();
+                self.deleted_caches = LoadState::Ready(deleted);
+            }
+            Err(err) => self.deleted_caches = LoadState::Error(err),
+        }
+    }
+
+    pub async fn restore_cache<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_cache_name(&cache) {
+            return Err(UiError::bad_request("invalid cache name"));
+        }
+        let url = format!("/bff/v1/bank/caches/{}/restore", encode_segment(&cache));
+        let res: ActionResult = transport.post_empty(&url).await?;
+        self.load_overview(transport).await;
+        self.load_deleted_caches(transport).await;
+        Ok(res)
+    }
+
+    pub async fn load_nar_ls<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        hash: String,
+    ) {
+        if !validate_cache_name(&cache) || hash.trim().is_empty() {
+            self.nar_ls = LoadState::Error(UiError::bad_request("invalid cache or hash"));
+            return;
+        }
+        self.nar_ls = LoadState::Loading;
+        let url = format!(
+            "/bff/v1/bank/caches/{}/nar-ls/{}",
+            encode_segment(&cache),
+            encode_segment(hash.trim())
+        );
+        match transport.get_json(&url).await {
+            Ok(doc) => self.nar_ls = LoadState::Ready(doc),
+            Err(err) => self.nar_ls = LoadState::Error(err),
+        }
+    }
+
+    pub async fn patch_artifact<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        req: PatchArtifactReq,
+    ) -> Result<ArtifactEntry, UiError> {
+        if !validate_cache_name(&cache) || req.path.trim().is_empty() {
+            return Err(UiError::bad_request("invalid cache or artifact path"));
+        }
+        let url = format!("/bff/v1/bank/caches/{}/artifacts", encode_segment(&cache));
+        let updated: ArtifactEntry = transport.patch_json(&url, &req).await?;
+        self.load_cache_artifacts(transport, cache, None, None, None)
+            .await;
+        Ok(updated)
+    }
+
+    pub async fn delete_release_ref<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        repo: String,
+        channel: String,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_cache_name(&cache) || repo.trim().is_empty() || channel.trim().is_empty() {
+            return Err(UiError::bad_request("invalid cache, repo, or channel"));
+        }
+        let url = format!(
+            "/bff/v1/bank/caches/{}/releases/ref?repo={}&channel={}",
+            encode_segment(&cache),
+            encode_segment(repo.trim()),
+            encode_segment(channel.trim())
+        );
+        let res: ActionResult = transport.delete_json(&url).await?;
+        self.load_cache_releases(transport, cache).await;
+        Ok(res)
+    }
+
+    pub async fn delete_lfs_object<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        repo: String,
+        oid: String,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_cache_name(&cache) || repo.trim().is_empty() || oid.trim().is_empty() {
+            return Err(UiError::bad_request("invalid cache, repo, or oid"));
+        }
+        let url = format!(
+            "/bff/v1/bank/caches/{}/lfs/object?repo={}&oid={}",
+            encode_segment(&cache),
+            encode_segment(repo.trim()),
+            encode_segment(oid.trim())
+        );
+        let res: ActionResult = transport.delete_json(&url).await?;
+        self.load_cache_lfs(transport, cache).await;
+        self.load_overview(transport).await;
+        Ok(res)
+    }
+
+    pub async fn load_upstreams<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+    ) {
+        if !validate_cache_name(&cache) {
+            self.upstreams = LoadState::Error(UiError::bad_request("invalid cache name"));
+            return;
+        }
+        self.upstreams = LoadState::Loading;
+        let url = format!("/bff/v1/bank/caches/{}/upstreams", encode_segment(&cache));
+        match transport.get_json(&url).await {
+            Ok(list) => self.upstreams = LoadState::Ready(list),
+            Err(err) => self.upstreams = LoadState::Error(err),
+        }
+    }
+
+    pub async fn create_upstream<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        req: CreateUpstreamReq,
+    ) -> Result<CacheUpstreamItem, UiError> {
+        if !validate_cache_name(&cache) || req.url.trim().is_empty() {
+            return Err(UiError::bad_request("cache and upstream URL are required"));
+        }
+        let url = format!("/bff/v1/bank/caches/{}/upstreams", encode_segment(&cache));
+        let item: CacheUpstreamItem = transport.post_json(&url, &req).await?;
+        self.load_upstreams(transport, cache).await;
+        Ok(item)
+    }
+
+    pub async fn update_upstream<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        id: i64,
+        req: UpdateUpstreamReq,
+    ) -> Result<CacheUpstreamItem, UiError> {
+        if !validate_cache_name(&cache) {
+            return Err(UiError::bad_request("invalid cache name"));
+        }
+        let url = format!(
+            "/bff/v1/bank/caches/{}/upstreams/{id}",
+            encode_segment(&cache)
+        );
+        let item: CacheUpstreamItem = transport.patch_json(&url, &req).await?;
+        self.load_upstreams(transport, cache).await;
+        Ok(item)
+    }
+
+    pub async fn delete_upstream<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        id: i64,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_cache_name(&cache) {
+            return Err(UiError::bad_request("invalid cache name"));
+        }
+        let url = format!(
+            "/bff/v1/bank/caches/{}/upstreams/{id}",
+            encode_segment(&cache)
+        );
+        let res: ActionResult = transport.delete_json(&url).await?;
+        self.load_upstreams(transport, cache).await;
+        Ok(res)
+    }
+
+    pub async fn prewarm_upstream<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        cache: String,
+        id: i64,
+        req: PrewarmUpstreamReq,
+    ) -> Result<ActionResult, UiError> {
+        if !validate_cache_name(&cache) || req.store_paths.is_empty() {
+            return Err(UiError::bad_request("store paths are required"));
+        }
+        let url = format!(
+            "/bff/v1/bank/caches/{}/upstreams/{id}/prewarm",
+            encode_segment(&cache)
+        );
+        let res: ActionResult = transport.post_json(&url, &req).await?;
+        self.load_overview(transport).await;
+        self.load_upstreams(transport, cache).await;
+        Ok(res)
+    }
+
+    pub async fn rotate_token<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        id: String,
+        req: RotateBankTokenReq,
+    ) -> Result<CreatedBankToken, UiError> {
+        let url = format!("/bff/v1/bank/tokens/{}/rotate", encode_segment(&id));
+        let created: CreatedBankToken = transport.post_json(&url, &req).await?;
+        self.last_created_token = Some(created.clone());
+        self.load_tokens(transport).await;
+        Ok(created)
+    }
+
+    pub async fn preview_gc<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+    ) -> Result<GcRunEntry, UiError> {
+        self.gc_preview = LoadState::Loading;
+        match transport
+            .post_empty::<GcRunEntry>("/bff/v1/bank/gc/preview")
+            .await
+        {
+            Ok(res) => {
+                self.gc_preview = LoadState::Ready(res.clone());
+                Ok(res)
+            }
+            Err(err) => {
+                self.gc_preview = LoadState::Error(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn load_gc_runs<T: HaloTransport + ?Sized>(&mut self, transport: &T) {
+        if !self.gc_runs.is_ready() {
+            self.gc_runs = LoadState::Loading;
+        }
+        match transport.get_json("/bff/v1/bank/gc/runs").await {
+            Ok(list) => self.gc_runs = LoadState::Ready(list),
+            Err(err) => {
+                if !self.gc_runs.is_ready() {
+                    self.gc_runs = LoadState::Error(err);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -912,6 +1170,7 @@ mod tests {
                     state: Some(PathRetentionState::Unpinned),
                     held_by_pins: Vec::new(),
                     system: "x86_64-linux".to_owned(),
+                    download_count: 0,
                 }],
                 total: 1,
                 page: 1,

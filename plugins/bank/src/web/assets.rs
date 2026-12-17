@@ -1,7 +1,7 @@
 //! Asset browsers (OCI, Generic Artifacts, Releases, Git LFS) and Store Path Detail modal for `bank`.
 
 use super::{PUBLIC_URL, fmt_when, store_path_parts};
-use crate::protocol::{CacheSummary, PutPinReq, PutReleaseRefReq};
+use crate::protocol::{CacheSummary, PatchArtifactReq, PutPinReq, PutReleaseRefReq};
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
 use halo_core::format::{format_bytes, format_count};
@@ -50,13 +50,19 @@ pub(crate) fn PathDetailModal(
         async move {
             quick_pin_open.set(false);
             if let Some(sp) = path {
-                store.write().path_detail = LoadState::Loading;
+                {
+                    let mut live = store.write();
+                    live.path_detail = LoadState::Loading;
+                    live.nar_ls = LoadState::Idle;
+                }
                 let mut st = BankStore::default();
                 st.load_path_detail(&client, c_arg, sp).await;
                 store.write().path_detail = st.path_detail;
             } else {
                 history.set(Vec::new());
-                store.write().path_detail = LoadState::Idle;
+                let mut live = store.write();
+                live.path_detail = LoadState::Idle;
+                live.nar_ls = LoadState::Idle;
             }
         }
     });
@@ -147,6 +153,29 @@ pub(crate) fn PathDetailModal(
                                     Icon { name: "download".to_owned(), size: 14 }
                                     "Download .nar"
                                 }
+                                {
+                                    let c_ls = transport.clone();
+                                    let ls_cache = d.cache.clone();
+                                    let ls_hash = d.hash.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "ghost small",
+                                            onclick: move |_| {
+                                                let client = c_ls.clone();
+                                                let cn = ls_cache.clone();
+                                                let h = ls_hash.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    st.load_nar_ls(&client, cn, h).await;
+                                                    store.write().nar_ls = st.nar_ls;
+                                                });
+                                            },
+                                            Icon { name: "file-text".to_owned(), size: 14 }
+                                            "Inspect files (.ls)"
+                                        }
+                                    }
+                                }
                                 if is_admin {
                                     button {
                                         r#type: "button",
@@ -220,9 +249,28 @@ pub(crate) fn PathDetailModal(
                                     }
                                 }
                                 div { class: "kpi",
-                                    span { class: "label", "Closure links" }
-                                    span { class: "val", "{d.references.len()} → / ← {d.referrers.len()}" }
-                                    span { class: "sub", "refs / referrers" }
+                                    span { class: "label", "Closure" }
+                                    span { class: "val",
+                                        if d.closure_size_bytes > 0 {
+                                            "{format_bytes(d.closure_size_bytes)}"
+                                        } else {
+                                            "{d.references.len()} → / ← {d.referrers.len()}"
+                                        }
+                                    }
+                                    span { class: "sub",
+                                        if d.closure_count > 0 {
+                                            "{d.closure_count} path(s) · {d.references.len()} refs / {d.referrers.len()} referrers"
+                                        } else {
+                                            "refs / referrers"
+                                        }
+                                    }
+                                }
+                                if d.download_count > 0 {
+                                    div { class: "kpi",
+                                        span { class: "label", "Downloads" }
+                                        span { class: "val", "{format_count(d.download_count)}" }
+                                        span { class: "sub", "{d.chunk_sharing_count} shared chunk(s)" }
+                                    }
                                 }
                             }
                             dl { class: "detail-grid",
@@ -335,6 +383,24 @@ pub(crate) fn PathDetailModal(
                                         }
                                     }
                                 }
+                            }
+                            match &current.nar_ls {
+                                LoadState::Loading => rsx! { div { style: "margin-top: 14px;", SkeletonRows { count: 2 } } },
+                                LoadState::Error(err) => rsx! { div { class: "flash warn", style: "margin-top: 14px;", "NAR listing unavailable: {err}" } },
+                                LoadState::Ready(ls_doc) => {
+                                    let pretty_ls = serde_json::to_string_pretty(ls_doc)
+                                        .unwrap_or_else(|_| ls_doc.to_string());
+                                    rsx! {
+                                        div { style: "margin-top: 14px;",
+                                            h4 { style: "margin: 0 0 6px;", "NAR file listing (.ls)" }
+                                            div { class: "cmd",
+                                                CopyButton { text: pretty_ls.clone(), title: "Copy .ls JSON".to_owned() }
+                                                pre { "{pretty_ls}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                LoadState::Idle => rsx! {},
                             }
                             if let Some(raw) = &d.raw_narinfo {
                                 div { style: "margin-top: 14px;",
@@ -618,6 +684,32 @@ pub(crate) fn CacheOciTab(
                                         }
                                     }
                                 }
+                                if !info.attestations.is_empty() {
+                                    h4 { style: "margin: 14px 0 6px;", "Attestations ({info.attestations.len()})" }
+                                    table { class: "record-table",
+                                        thead {
+                                            tr {
+                                                th { "Status" }
+                                                th { "Artifact type" }
+                                                th { "Detail" }
+                                            }
+                                        }
+                                        tbody {
+                                            for att in &info.attestations {
+                                                tr {
+                                                    td { "data-label": "Status",
+                                                        Badge {
+                                                            label: att.verification_status.clone(),
+                                                            tone: if att.verified { StatusTone::Ok } else { StatusTone::Warn },
+                                                        }
+                                                    }
+                                                    td { "data-label": "Artifact type", code { "{att.artifact_type}" } }
+                                                    td { "data-label": "Detail", class: "mute", "{att.verification_detail}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 h4 { style: "margin: 14px 0 6px;", "Manifest JSON" }
                                 div { class: "cmd",
                                     CopyButton { text: pretty.clone(), title: "Copy manifest JSON".to_owned() }
@@ -872,6 +964,12 @@ pub(crate) fn CacheArtifactsTab(
                                                                 if a.immutable {
                                                                     Badge { label: "immutable", tone: StatusTone::Ok }
                                                                 }
+                                                                if a.yanked {
+                                                                    Badge { label: "yanked", tone: StatusTone::Fail }
+                                                                }
+                                                                if a.download_count > 0 {
+                                                                    span { class: "chip", "{format_count(a.download_count)} dl" }
+                                                                }
                                                                 if let Some(exp) = &a.expires_at {
                                                                     Badge { label: format!("exp {}", fmt_when(Some(exp))), tone: StatusTone::Warn }
                                                                 }
@@ -904,6 +1002,36 @@ pub(crate) fn CacheArtifactsTab(
                                                                     Icon { name: "download".to_owned(), size: 14 }
                                                                 }
                                                                 if is_admin {
+                                                                    {
+                                                                        let c_yank = transport.clone();
+                                                                        let cn_yank = cache.name.clone();
+                                                                        let p_yank = a.path.clone();
+                                                                        let next_yank = !a.yanked;
+                                                                        rsx! {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "ghost small",
+                                                                                onclick: move |_| {
+                                                                                    let client = c_yank.clone();
+                                                                                    let cname = cn_yank.clone();
+                                                                                    let req = PatchArtifactReq {
+                                                                                        path: p_yank.clone(),
+                                                                                        yanked: Some(next_yank),
+                                                                                        ..PatchArtifactReq::default()
+                                                                                    };
+                                                                                    spawn(async move {
+                                                                                        let mut st = store.read().clone();
+                                                                                        match st.patch_artifact(&client, cname, req).await {
+                                                                                            Ok(_) => on_flash.call(Flash::success(if next_yank { "artifact yanked" } else { "artifact unyanked" })),
+                                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                        }
+                                                                                        store.set(st);
+                                                                                    });
+                                                                                },
+                                                                                if a.yanked { "Unyank" } else { "Yank" }
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     ConfirmButton {
                                                                         label: "Delete".to_owned(),
                                                                         on_confirm: move |_| {
@@ -994,7 +1122,11 @@ pub(crate) fn CacheReleasesTab(
                         .find(|r| r.repo == active_repo)
                         .cloned()
                         .unwrap_or_else(|| repos[0].clone());
-                    let all_tags: Vec<String> = view.releases.keys().rev().cloned().collect();
+                    let all_tags: Vec<String> = if !view.versions.is_empty() {
+                        view.versions.iter().map(|v| v.version.clone()).collect()
+                    } else {
+                        view.releases.keys().rev().cloned().collect()
+                    };
 
                     rsx! {
                         if repos.len() > 1 {
@@ -1027,15 +1159,42 @@ pub(crate) fn CacheReleasesTab(
                                 } else {
                                     div { class: "channel-grid",
                                         for ch in &view.refs {
-                                            div { class: "channel-card",
-                                                div { class: "channel-top",
-                                                    Badge { label: ch.channel.clone(), tone: StatusTone::Ok }
-                                                    span { class: "mute", "→" }
-                                                    b { "{ch.target}" }
-                                                }
-                                                span { class: "mute", style: "font-size: var(--site-font-tiny);",
-                                                    "Updated {fmt_when(Some(&ch.updated_at))}"
-                                                    if let Some(by) = &ch.updated_by { " by {by}" }
+                                            {
+                                                let ch_name = ch.channel.clone();
+                                                let ch_repo = view.repo.clone();
+                                                let ch_cache = cache.name.clone();
+                                                let c_del_ref = transport.clone();
+                                                rsx! {
+                                                    div { class: "channel-card",
+                                                        div { class: "channel-top",
+                                                            Badge { label: ch.channel.clone(), tone: StatusTone::Ok }
+                                                            span { class: "mute", "→" }
+                                                            b { "{ch.target}" }
+                                                            if is_admin {
+                                                                ConfirmButton {
+                                                                    label: "Delete".to_owned(),
+                                                                    on_confirm: move |_| {
+                                                                        let client = c_del_ref.clone();
+                                                                        let cn = ch_cache.clone();
+                                                                        let rp = ch_repo.clone();
+                                                                        let channel = ch_name.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.delete_release_ref(&client, cn, rp, channel).await {
+                                                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        span { class: "mute", style: "font-size: var(--site-font-tiny);",
+                                                            "Updated {fmt_when(Some(&ch.updated_at))}"
+                                                            if let Some(by) = &ch.updated_by { " by {by}" }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1206,6 +1365,8 @@ pub(crate) fn CacheLfsTab(
     transport: BrowserTransport,
     mut store: Signal<BankStore>,
     cache: CacheSummary,
+    is_admin: bool,
+    on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut loaded_cache = use_signal(String::new);
     let mut repo_filter = use_signal(String::new);
@@ -1334,8 +1495,37 @@ pub(crate) fn CacheLfsTab(
                                                         td { "data-label": "Uploaded by", class: "mute", "{obj.created_by.as_deref().unwrap_or(\"—\")}" }
                                                         td { "data-label": "Created", class: "mute", "{fmt_when(Some(&obj.created_at))}" }
                                                         td { "data-label": "", class: "num",
-                                                            a { class: "btn ghost small", href: "{dl_href}", target: "_blank", rel: "noopener",
-                                                                Icon { name: "download".to_owned(), size: 14 }
+                                                            {
+                                                                let c_del = transport.clone();
+                                                                let cn_del = cache.name.clone();
+                                                                let r_del = obj.repo.clone();
+                                                                let o_del = obj.oid.clone();
+                                                                rsx! {
+                                                                    div { class: "row-actions",
+                                                                        a { class: "btn ghost small", href: "{dl_href}", target: "_blank", rel: "noopener",
+                                                                            Icon { name: "download".to_owned(), size: 14 }
+                                                                        }
+                                                                        if is_admin {
+                                                                            ConfirmButton {
+                                                                                label: "Delete".to_owned(),
+                                                                                on_confirm: move |_| {
+                                                                                    let client = c_del.clone();
+                                                                                    let cn = cn_del.clone();
+                                                                                    let repo = r_del.clone();
+                                                                                    let oid = o_del.clone();
+                                                                                    spawn(async move {
+                                                                                        let mut st = store.read().clone();
+                                                                                        match st.delete_lfs_object(&client, cn, repo, oid).await {
+                                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                        }
+                                                                                        store.set(st);
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }

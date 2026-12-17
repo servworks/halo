@@ -109,6 +109,13 @@ pub fn RepoRulesView(
                         name: n_tab.clone(),
                         tab: RepoTab::Builds,
                     });
+                } else if tid == "refs" {
+                    route.set(RepoRoute::Repo {
+                        forge: f_tab.clone(),
+                        owner: o_tab.clone(),
+                        name: n_tab.clone(),
+                        tab: RepoTab::Refs,
+                    });
                 }
             },
         }
@@ -207,12 +214,14 @@ fn RepoRulesForm(
         + split_lines(&paths()).len()
         + split_lines(&paths_ignore()).len();
 
-    let source = if settings.effective.is_some() {
+    let source = if !settings.effective_source.is_empty() {
+        settings.effective_source.as_str()
+    } else if settings.effective.is_some() {
         settings.source.as_str()
     } else {
         "pending refresh"
     };
-    let has_lua_file = source == ".cast.lua" || source == ".muros.lua";
+    let has_lua_file = settings.lua_override || source == ".cast.lua" || source == ".muros.lua";
     let effective_json =
         serde_json::to_string_pretty(&settings.effective).unwrap_or_else(|_| "null".to_owned());
 

@@ -5,8 +5,8 @@ use super::assets::{
 };
 use super::{ADMINS_ONLY, PUBLIC_URL, fmt_when, state_badge, store_path_parts};
 use crate::protocol::{
-    CacheRetentionConfig, CacheSummary, CreateBankTokenReq, PathRetentionState, PutPinReq, SYSTEMS,
-    UpdateCacheReq,
+    CacheRetentionConfig, CacheSummary, CreateBankTokenReq, CreateUpstreamReq, PathRetentionState,
+    PrewarmUpstreamReq, PutPinReq, SYSTEMS, UpdateCacheReq, UpdateUpstreamReq,
 };
 use crate::state::{BankStore, LoadState};
 use dioxus::prelude::*;
@@ -164,6 +164,8 @@ pub(crate) fn CacheWorkspace(
                 transport: transport.clone(),
                 store,
                 cache: cache.clone(),
+                is_admin,
+                on_flash,
             }
         } else if active == "settings" {
             if is_admin {
@@ -969,6 +971,13 @@ fn CacheSettingsTab(
     let mut new_upstream = use_signal(String::new);
     let mut cfg_ret_mode = use_signal(|| "global".to_owned());
     let mut cfg_ret_days = use_signal(|| "30".to_owned());
+    let mut cfg_quota_gib = use_signal(String::new);
+    let mut up_url = use_signal(String::new);
+    let mut up_keys = use_signal(String::new);
+    let mut up_priority = use_signal(|| "40".to_owned());
+    let mut up_mode = use_signal(|| "pull_through".to_owned());
+    let mut prewarm_paths = use_signal(String::new);
+    let mut prewarm_closure = use_signal(|| true);
 
     let cname_load = cache.name.clone();
     let t_load = transport.clone();
@@ -980,8 +989,11 @@ fn CacheSettingsTab(
             let cn = cname_load.clone();
             spawn(async move {
                 let mut st = store.read().clone();
-                st.load_cache_config(&client, cn).await;
-                store.write().cache_config = st.cache_config;
+                st.load_cache_config(&client, cn.clone()).await;
+                st.load_upstreams(&client, cn).await;
+                let mut live = store.write();
+                live.cache_config = st.cache_config;
+                live.upstreams = st.upstreams;
             });
         }
     });
@@ -998,6 +1010,11 @@ fn CacheSettingsTab(
             cfg.store_dir.clone()
         });
         cfg_upstreams.set(cfg.upstream_cache_key_names.clone());
+        cfg_quota_gib.set(
+            cfg.quota_bytes
+                .map(|b| format!("{:.2}", b as f64 / 1_073_741_824.0))
+                .unwrap_or_default(),
+        );
         match &cfg.retention_period {
             Some(CacheRetentionConfig::Period(0)) => {
                 cfg_ret_mode.set("never".to_owned());
@@ -1128,6 +1145,12 @@ fn CacheSettingsTab(
                                             span { class: "mute", "days" }
                                         }
                                     }
+                                    label { "quota (GiB)" }
+                                    input {
+                                        placeholder: "unlimited (leave empty)",
+                                        value: "{cfg_quota_gib}",
+                                        oninput: move |e| cfg_quota_gib.set(e.value()),
+                                    }
                                 }
                                 div { class: "actions",
                                     {
@@ -1139,6 +1162,17 @@ fn CacheSettingsTab(
                                                 onclick: move |_| {
                                                     let Ok(prio) = cfg_priority().trim().parse::<i32>() else {
                                                         on_flash.call(Flash::error("priority must be an integer"));
+                                                        return;
+                                                    };
+                                                    let quota_raw = cfg_quota_gib().trim().to_owned();
+                                                    let quota_bytes = if quota_raw.is_empty() {
+                                                        Some(None)
+                                                    } else if let Ok(gib) = quota_raw.parse::<f64>()
+                                                        && gib >= 0.0
+                                                    {
+                                                        Some(Some((gib * 1_073_741_824.0).round() as u64))
+                                                    } else {
+                                                        on_flash.call(Flash::error("quota must be a non-negative number (GiB)"));
                                                         return;
                                                     };
                                                     let retention = match cfg_ret_mode().as_str() {
@@ -1154,7 +1188,8 @@ fn CacheSettingsTab(
                                                         store_dir: Some(cfg_store_dir().trim().to_owned()),
                                                         upstream_cache_key_names: Some(cfg_upstreams()),
                                                         retention_period: Some(retention),
-                                                            ..UpdateCacheReq::default()
+                                                        quota_bytes,
+                                                        ..UpdateCacheReq::default()
                                                     };
                                                     let client = c.clone();
                                                     let name = cn.clone();
@@ -1224,6 +1259,229 @@ fn CacheSettingsTab(
                                             "Make {other_vis}"
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            section { class: "set",
+                h3 { "Pull-through upstreams" }
+                div {
+                    div { class: "toolbar",
+                        details { class: "reveal",
+                            summary {
+                                Icon { name: "plus".to_owned(), size: 15 }
+                                "Add upstream"
+                            }
+                            div { class: "panel",
+                                div { class: "stack",
+                                    div { class: "fields",
+                                        label { "URL" }
+                                        input {
+                                            placeholder: "https://cache.nixos.org",
+                                            value: "{up_url}",
+                                            oninput: move |e| up_url.set(e.value()),
+                                        }
+                                        label { "public keys (comma-separated)" }
+                                        input {
+                                            placeholder: "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=",
+                                            value: "{up_keys}",
+                                            oninput: move |e| up_keys.set(e.value()),
+                                        }
+                                        label { "priority" }
+                                        input {
+                                            r#type: "number",
+                                            value: "{up_priority}",
+                                            oninput: move |e| up_priority.set(e.value()),
+                                        }
+                                        label { "mode" }
+                                        select {
+                                            value: "{up_mode}",
+                                            onchange: move |e| up_mode.set(e.value()),
+                                            option { value: "pull_through", "pull_through" }
+                                            option { value: "mirror", "mirror" }
+                                            option { value: "prewarm_only", "prewarm_only" }
+                                        }
+                                    }
+                                    div { class: "actions",
+                                        {
+                                            let c = transport.clone();
+                                            let cn = cache.name.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    onclick: move |_| {
+                                                        let keys: Vec<String> = up_keys()
+                                                            .split(',')
+                                                            .map(|s| s.trim().to_owned())
+                                                            .filter(|s| !s.is_empty())
+                                                            .collect();
+                                                        let req = CreateUpstreamReq {
+                                                            url: up_url().trim().to_owned(),
+                                                            public_keys: keys,
+                                                            priority: up_priority().trim().parse::<i32>().ok(),
+                                                            enabled: Some(true),
+                                                            pull_through: Some(up_mode() != "prewarm_only"),
+                                                            mirror_mode: Some(up_mode()),
+                                                        };
+                                                        let client = c.clone();
+                                                        let name = cn.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.create_upstream(&client, name, req).await {
+                                                                Ok(_) => {
+                                                                    up_url.set(String::new());
+                                                                    up_keys.set(String::new());
+                                                                    on_flash.call(Flash::success("upstream added"));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Add upstream"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    match &current.upstreams {
+                        LoadState::Idle | LoadState::Loading => rsx! { SkeletonRows { count: 2 } },
+                        LoadState::Error(err) => rsx! { div { class: "flash warn", "{err}" } },
+                        LoadState::Ready(list) if list.is_empty() => rsx! {
+                            p { class: "mute", "No pull-through upstreams configured for this cache." }
+                        },
+                        LoadState::Ready(list) => rsx! {
+                            table { class: "record-table",
+                                thead {
+                                    tr {
+                                        th { "URL" }
+                                        th { "Mode" }
+                                        th { class: "num", "Priority" }
+                                        th { "Hits / Miss / Err" }
+                                        th { "Status" }
+                                        th { "" }
+                                    }
+                                }
+                                tbody {
+                                    for u in list {
+                                        {
+                                            let uid = u.id;
+                                            let next_en = !u.enabled;
+                                            let c_tog = transport.clone();
+                                            let cn_tog = cache.name.clone();
+                                            let c_del = transport.clone();
+                                            let cn_del = cache.name.clone();
+                                            let c_pre = transport.clone();
+                                            let cn_pre = cache.name.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "URL", code { "{u.url}" } }
+                                                    td { "data-label": "Mode", Badge { label: u.mirror_mode.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "Priority", class: "num", "{u.priority}" }
+                                                    td { "data-label": "Stats", "{u.hits} / {u.misses} / {u.errors}" }
+                                                    td { "data-label": "Status",
+                                                        Badge {
+                                                            label: if u.enabled { "enabled" } else { "disabled" },
+                                                            tone: if u.enabled { StatusTone::Ok } else { StatusTone::Warn },
+                                                        }
+                                                    }
+                                                    td { "data-label": "", class: "num",
+                                                        div { class: "row-actions",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "ghost small",
+                                                                onclick: move |_| {
+                                                                    let client = c_tog.clone();
+                                                                    let name = cn_tog.clone();
+                                                                    let req = UpdateUpstreamReq {
+                                                                        enabled: Some(next_en),
+                                                                        ..UpdateUpstreamReq::default()
+                                                                    };
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.update_upstream(&client, name, uid, req).await {
+                                                                            Ok(_) => on_flash.call(Flash::success("upstream updated")),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                },
+                                                                if u.enabled { "Disable" } else { "Enable" }
+                                                            }
+                                                            if u.enabled {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ghost small",
+                                                                    onclick: move |_| {
+                                                                        let paths: Vec<String> = prewarm_paths()
+                                                                            .split_whitespace()
+                                                                            .map(str::to_owned)
+                                                                            .collect();
+                                                                        if paths.is_empty() {
+                                                                            on_flash.call(Flash::error("enter store paths below to prewarm"));
+                                                                            return;
+                                                                        }
+                                                                        let client = c_pre.clone();
+                                                                        let name = cn_pre.clone();
+                                                                        let req = PrewarmUpstreamReq {
+                                                                            store_paths: paths,
+                                                                            include_closure: prewarm_closure(),
+                                                                        };
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.prewarm_upstream(&client, name, uid, req).await {
+                                                                                Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Prewarm"
+                                                                }
+                                                            }
+                                                            ConfirmButton {
+                                                                label: "Delete".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c_del.clone();
+                                                                    let name = cn_del.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.delete_upstream(&client, name, uid).await {
+                                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "fields", style: "margin-top: 10px;",
+                                label { "prewarm store paths (space-separated)" }
+                                input {
+                                    placeholder: "/nix/store/...",
+                                    value: "{prewarm_paths}",
+                                    oninput: move |e| prewarm_paths.set(e.value()),
+                                }
+                                label { style: "display:inline-flex;align-items:center;gap:8px;",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: prewarm_closure(),
+                                        onchange: move |e| prewarm_closure.set(e.checked()),
+                                    }
+                                    span { "Include transitive closure" }
                                 }
                             }
                         }

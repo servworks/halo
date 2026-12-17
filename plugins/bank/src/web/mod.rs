@@ -548,7 +548,7 @@ pub fn BankView(
                                                         onclick: move |_| {
                                                             let client = c.clone();
                                                             let new_name = cache_name().trim().to_owned();
-                                                            let req = CreateCacheReq { name: new_name.clone(), is_public: cache_public() };
+                                                            let req = CreateCacheReq { name: new_name.clone(), is_public: cache_public(), ..CreateCacheReq::default() };
                                                             spawn(async move {
                                                                 let mut st = store.read().clone();
                                                                 match st.create_cache(&client, req).await {

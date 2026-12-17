@@ -44,6 +44,14 @@ pub struct CacheSummary {
     pub release_count: u64,
     #[serde(default)]
     pub lfs_count: u64,
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
+    #[serde(default)]
+    pub deduplicated_bytes: u64,
+    #[serde(default)]
+    pub retention_period: Option<i32>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +78,8 @@ pub struct CacheConfigInfo {
     pub upstream_cache_key_names: Vec<String>,
     #[serde(default)]
     pub retention_period: Option<CacheRetentionConfig>,
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +96,8 @@ pub struct StorePathItem {
     pub held_by_pins: Vec<String>,
     #[serde(default)]
     pub system: String,
+    #[serde(default)]
+    pub download_count: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +140,14 @@ pub struct StorePathDetail {
     pub raw_narinfo: Option<String>,
     #[serde(default)]
     pub is_public: bool,
+    #[serde(default)]
+    pub closure_count: u64,
+    #[serde(default)]
+    pub closure_size_bytes: u64,
+    #[serde(default)]
+    pub chunk_sharing_count: u64,
+    #[serde(default)]
+    pub download_count: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +182,10 @@ pub struct PinEntry {
     pub updated_by: Option<String>,
     #[serde(default)]
     pub closure_count: u64,
+    #[serde(default)]
+    pub broken: bool,
+    #[serde(default)]
+    pub nar_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +205,10 @@ pub struct IssuedToken {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    pub alg: Option<String>,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +344,31 @@ pub struct ArtifactEntry {
     pub updated_at: String,
     #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub download_count: u64,
+    #[serde(default)]
+    pub yanked: bool,
+    #[serde(default)]
+    pub yank_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchArtifactReq {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immutable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yanked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yank_reason: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,6 +400,8 @@ pub struct OciManifestEntry {
     pub created_by: Option<String>,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub download_count: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +432,23 @@ pub struct OciReferrerItem {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciAttestationItem {
+    pub referrer_digest: String,
+    #[serde(default)]
+    pub artifact_type: String,
+    #[serde(default)]
+    pub payload_type: Option<String>,
+    #[serde(default)]
+    pub statement: serde_json::Value,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub verification_status: String,
+    #[serde(default)]
+    pub verification_detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OciManifestInspect {
     pub repo: String,
     pub reference: String,
@@ -385,6 +457,10 @@ pub struct OciManifestInspect {
     pub manifest_json: serde_json::Value,
     #[serde(default)]
     pub referrers: Vec<OciReferrerItem>,
+    #[serde(default)]
+    pub download_count: u64,
+    #[serde(default)]
+    pub attestations: Vec<OciAttestationItem>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +486,33 @@ pub struct ReleaseAsset {
     pub immutable: bool,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub download_count: u64,
+    #[serde(default)]
+    pub yanked: bool,
+    #[serde(default)]
+    pub yank_reason: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseVersionSummary {
+    pub version: String,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub asset_count: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub download_count: u64,
+    #[serde(default)]
+    pub yanked: bool,
+    #[serde(default)]
+    pub yanked_count: u64,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +532,8 @@ pub struct ReleaseRepoView {
     pub refs: Vec<ReleaseChannelRef>,
     #[serde(default)]
     pub releases: BTreeMap<String, Vec<ReleaseAsset>>,
+    #[serde(default)]
+    pub versions: Vec<ReleaseVersionSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +559,8 @@ pub struct LfsObjectEntry {
     pub created_by: Option<String>,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub download_count: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,11 +606,15 @@ pub struct BankOverview {
     pub metrics: Option<BankMetricsSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCacheReq {
     pub name: String,
     #[serde(default)]
     pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_period: Option<CacheRetentionConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +629,8 @@ pub struct UpdateCacheReq {
     pub upstream_cache_key_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_period: Option<CacheRetentionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<Option<u64>>,
     #[serde(default)]
     pub rotate_keypair: bool,
 }
@@ -562,4 +675,103 @@ pub struct RevokeJtiReq {
     pub subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateBankTokenReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcRunEntry {
+    pub id: i64,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub cache_name: Option<String>,
+    #[serde(default)]
+    pub objects_deleted: i64,
+    #[serde(default)]
+    pub blobs_deleted: i64,
+    #[serde(default)]
+    pub chunks_deleted: i64,
+    #[serde(default)]
+    pub bytes_reclaimed: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheUpstreamItem {
+    pub id: i64,
+    pub url: String,
+    #[serde(default)]
+    pub public_keys: Vec<String>,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub pull_through: bool,
+    #[serde(default)]
+    pub mirror_mode: String,
+    #[serde(default)]
+    pub hits: i64,
+    #[serde(default)]
+    pub misses: i64,
+    #[serde(default)]
+    pub errors: i64,
+    #[serde(default)]
+    pub last_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateUpstreamReq {
+    pub url: String,
+    #[serde(default)]
+    pub public_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_through: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUpstreamReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_through: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrewarmUpstreamReq {
+    pub store_paths: Vec<String>,
+    #[serde(default)]
+    pub include_closure: bool,
 }

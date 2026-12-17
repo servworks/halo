@@ -1,7 +1,9 @@
 //! Queues view: active builds with priority segmented control, publish queue, and build jobs.
 
-use crate::protocol::QueuesState;
-use crate::protocol::{JobDetail, JobPublication, RepoSummary, RunSummary, is_active_status};
+use crate::protocol::{
+    JobDetail, JobPublication, QueuesState, RepoSummary, RetryFailedPublicationsReq, RunSummary,
+    is_active_status,
+};
 use crate::state::CastStore;
 use crate::web::{
     RepoRoute, RepoTab, fmt_took, fmt_when, run_label, run_target, short_error, status_tone,
@@ -74,8 +76,8 @@ pub fn QueuesPage(
             queues.restart();
         }
     });
-    let active_entries = match &*queues.read() {
-        Some(Ok(q)) => q.active_runs.clone(),
+    let queues_state = match &*queues.read() {
+        Some(Ok(q)) => q.clone(),
         Some(Err(e)) => {
             return rsx! {
                 PageBand { title: "Queues".to_owned(), icon: "builds".to_owned() }
@@ -90,10 +92,14 @@ pub fn QueuesPage(
             };
         }
     };
+    let active_entries = queues_state.active_runs.clone();
+    let builder_slots = queues_state.builders.clone();
+    let queue_publications = queues_state.publications.clone();
 
     let mut active_jobs: Vec<(RepoSummary, RunSummary, JobDetail, Vec<JobPublication>)> =
         Vec::new();
     let mut pending_pubs: Vec<(RepoSummary, RunSummary, JobDetail, JobPublication)> = Vec::new();
+    let mut seen_pub_ids = std::collections::BTreeSet::new();
     let mut pub_errors = 0usize;
 
     for entry in &active_entries {
@@ -115,18 +121,36 @@ pub fn QueuesPage(
                 ));
             }
             for p in pend {
-                if p.last_error.is_some() {
+                if !p.id.is_empty() {
+                    seen_pub_ids.insert(p.id.clone());
+                }
+                if p.last_error.is_some() || p.status == "failed" {
                     pub_errors += 1;
                 }
                 pending_pubs.push((entry.repo.clone(), entry.detail.run.clone(), j.clone(), p));
             }
         }
     }
+    let extra_pubs: Vec<_> = queue_publications
+        .into_iter()
+        .filter(|p| {
+            !p.status.is_empty()
+                && p.status != "succeeded"
+                && p.status != "published"
+                && (p.id.is_empty() || !seen_pub_ids.contains(&p.id))
+        })
+        .collect();
+    for p in &extra_pubs {
+        if p.last_error.is_some() || p.status == "failed" {
+            pub_errors += 1;
+        }
+    }
 
     let c_stop_all = transport.clone();
+    let c_retry_all_pubs = transport.clone();
     let runs_count = active_entries.len();
     let jobs_count = active_jobs.len();
-    let pubs_count = pending_pubs.len();
+    let pubs_count = pending_pubs.len() + extra_pubs.len();
     let page = match section.as_str() {
         "builds" | "jobs" | "uploads" => section.as_str(),
         _ => "all",
@@ -187,6 +211,75 @@ pub fn QueuesPage(
                     }
                 }
             },
+        }
+        if page == "all" && !builder_slots.is_empty() {
+            section { class: "set cast-queue",
+                h3 {
+                    "Builder slots"
+                    span { class: "note", "{builder_slots.len()} machines" }
+                }
+                div {
+                    table { class: "record-table",
+                        thead {
+                            tr {
+                                th { "builder" }
+                                th { "systems" }
+                                th { "state" }
+                                th { class: "num", "Slots" }
+                            }
+                        }
+                        tbody {
+                            for b in &builder_slots {
+                                {
+                                    let b_tone = if !b.enabled {
+                                        StatusTone::None
+                                    } else if b.draining {
+                                        StatusTone::Warn
+                                    } else if b.reachable {
+                                        StatusTone::Ok
+                                    } else {
+                                        StatusTone::Fail
+                                    };
+                                    let b_label = if !b.enabled {
+                                        "disabled"
+                                    } else if b.draining {
+                                        "draining"
+                                    } else if b.reachable {
+                                        "ready"
+                                    } else {
+                                        "unreachable"
+                                    };
+                                    rsx! {
+                                        tr {
+                                            td { "data-label": "Builder",
+                                                StatusDot { tone: b_tone }
+                                                strong { "{b.name}" }
+                                            }
+                                            td { "data-label": "Systems",
+                                                if b.systems.is_empty() {
+                                                    span { class: "mute", "—" }
+                                                } else {
+                                                    span { "{b.systems.join(\", \")}" }
+                                                }
+                                            }
+                                            td { "data-label": "State",
+                                                Badge { label: b_label.to_owned(), tone: b_tone }
+                                                if let Some(err) = &b.last_error {
+                                                    " "
+                                                    span { class: "mute", "{short_error(err, 80)}" }
+                                                }
+                                            }
+                                            td { "data-label": "Slots", class: "num",
+                                                "{b.active_jobs} / {b.max_jobs} active · {b.free_slots} free"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if page == "all" || page == "builds" {
             section { class: "set cast-queue",
@@ -446,7 +539,7 @@ pub fn QueuesPage(
                                         let n_l = repo.name.clone();
                                         let rid_open = detail.id.clone();
                                         let rid_log = detail.id.clone();
-                                        let rid_stop = detail.id.clone();
+                                        let jid_cancel = job.id.clone();
                                         let jid_log = job.id.clone();
                                         let jattr_log = job.attr.clone();
                                         let c_stop = transport.clone();
@@ -514,17 +607,16 @@ pub fn QueuesPage(
                                                         }
                                                         if is_admin {
                                                             ConfirmButton {
-                                                                label: "Stop build".to_owned(),
+                                                                label: "Cancel job".to_owned(),
                                                                 class: "danger small".to_owned(),
                                                                 on_confirm: move |_| {
                                                                     let client = c_stop.clone();
-                                                                    let id = rid_stop.clone();
+                                                                    let id = jid_cancel.clone();
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
-                                                                        match st.cancel_run(&client, &id).await {
+                                                                        match st.cancel_job(&client, &id).await {
                                                                             Ok(res) => {
                                                                                 queues.restart();
-                                                                                store.write().overview = st.overview;
                                                                                 on_flash.call(Flash::success(res.message));
                                                                             }
                                                                             Err(e) => on_flash.call(Flash::error(e.message)),
@@ -555,9 +647,36 @@ pub fn QueuesPage(
                     }
                     "Uploads"
                     span { class: "note", "Pending and retrying uploads" }
+                    if is_admin && pub_errors > 0 {
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            style: "margin-left: auto;",
+                            onclick: move |_| {
+                                let client = c_retry_all_pubs.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st
+                                        .retry_failed_publications(
+                                            &client,
+                                            RetryFailedPublicationsReq::default(),
+                                        )
+                                        .await
+                                    {
+                                        Ok(res) => {
+                                            queues.restart();
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            },
+                            "Retry failed ({pub_errors})"
+                        }
+                    }
                 }
                 div {
-                    if pending_pubs.is_empty() {
+                    if pending_pubs.is_empty() && extra_pubs.is_empty() {
                         div { class: "empty", "no pending cache uploads" }
                     } else {
                         table { class: "record-table",
@@ -687,6 +806,76 @@ pub fn QueuesPage(
                                                                     });
                                                                 }
                                                             }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                for pub_item in extra_pubs {
+                                    {
+                                        let p_tone = if pub_item.last_error.is_some() || pub_item.status == "failed" {
+                                            StatusTone::Fail
+                                        } else {
+                                            StatusTone::Warn
+                                        };
+                                        let cache_name = if pub_item.target_cache.is_empty() {
+                                            "default"
+                                        } else {
+                                            pub_item.target_cache.as_str()
+                                        };
+                                        let attempts_sfx = if pub_item.attempts > 0 {
+                                            format!(" #{}", pub_item.attempts)
+                                        } else {
+                                            String::new()
+                                        };
+                                        let err_short = pub_item
+                                            .last_error
+                                            .as_deref()
+                                            .map(|e| short_error(e, 240));
+                                        let pid_retry = pub_item.id.clone();
+                                        let c_retry = transport.clone();
+                                        rsx! {
+                                            tr {
+                                                td { "data-label": "Repository",
+                                                    "{pub_item.repo.as_deref().unwrap_or(\"—\")}"
+                                                }
+                                                td { "data-label": "Attribute",
+                                                    code { "{pub_item.attr.as_deref().unwrap_or(&pub_item.job_id)}" }
+                                                    if let Some(es) = err_short {
+                                                        div { class: "mute attr-error", "{es}" }
+                                                    }
+                                                }
+                                                td { "data-label": "Cache",
+                                                    code { "{cache_name}" }
+                                                    if let Some(pin) = &pub_item.pin_name {
+                                                        " "
+                                                        span { class: "mute", "pin {pin}" }
+                                                    }
+                                                }
+                                                td { "data-label": "Status", Badge { label: format!("{}{attempts_sfx}", pub_item.status), tone: p_tone } }
+                                                td { "data-label": "Retry", span { class: "mute", "{when_next(pub_item.next_attempt_at.as_deref())}" } }
+                                                td { "data-label": "", class: "num",
+                                                    if is_admin && pub_item.status == "failed" {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost small",
+                                                            onclick: move |_| {
+                                                                let client = c_retry.clone();
+                                                                let id = pid_retry.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.retry_publication(&client, &id).await {
+                                                                        Ok(res) => {
+                                                                            queues.restart();
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Retry"
                                                         }
                                                     }
                                                 }

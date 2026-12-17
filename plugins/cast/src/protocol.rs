@@ -189,12 +189,13 @@ pub fn split_repo(full: &str) -> Option<(&str, &str)> {
 
 pub fn repo_path(full: &str) -> Option<String> {
     use halo_protocol::routes::encode_segment;
-    let (owner, name) = split_repo(full)?;
-    Some(format!(
-        "{}/{}",
-        encode_segment(owner),
-        encode_segment(name)
-    ))
+    let _ = split_repo(full)?;
+    Some(
+        full.split('/')
+            .map(encode_segment)
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +220,22 @@ pub struct RepoSummary {
     pub poll_interval: u64,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default_priority: Option<i32>,
+    #[serde(default)]
+    pub build_timeout_secs: Option<i64>,
+    #[serde(default)]
+    pub eval_timeout_secs: Option<i64>,
+    #[serde(default)]
+    pub max_concurrent_jobs: Option<i32>,
+    #[serde(default)]
+    pub retention_run_age_secs: Option<i64>,
+    #[serde(default)]
+    pub retention_runs_per_repo: Option<i32>,
+    #[serde(default)]
+    pub credentials_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +255,10 @@ pub struct RunSummary {
     pub id: String,
     #[serde(default)]
     pub number: Option<i64>,
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    #[serde(default)]
+    pub attempt: i32,
     #[serde(default)]
     pub repo_id: String,
     #[serde(default)]
@@ -372,10 +393,47 @@ pub struct QueueRunEntry {
     pub detail: RunDetail,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueBuilderStatus {
+    pub name: String,
+    #[serde(default)]
+    pub systems: Vec<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub draining: bool,
+    #[serde(default)]
+    pub max_jobs: usize,
+    #[serde(default)]
+    pub active_jobs: usize,
+    #[serde(default)]
+    pub free_slots: usize,
+    #[serde(default)]
+    pub last_check: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub reachable: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueuesState {
     #[serde(default)]
     pub active_runs: Vec<QueueRunEntry>,
+    #[serde(default)]
+    pub builders: Vec<QueueBuilderStatus>,
+    #[serde(default)]
+    pub publications: Vec<PublicationEntry>,
+    #[serde(default)]
+    pub eval_count: usize,
+    #[serde(default)]
+    pub build_queued: usize,
+    #[serde(default)]
+    pub build_running: usize,
+    #[serde(default)]
+    pub publish_pending: usize,
+    #[serde(default)]
+    pub publish_failed: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +455,8 @@ pub struct BuilderSummary {
     #[serde(default)]
     pub systems: Vec<String>,
     pub enabled: bool,
+    #[serde(default)]
+    pub draining: bool,
     #[serde(default)]
     pub host_key: String,
     #[serde(default)]
@@ -429,6 +489,8 @@ pub struct BuildersState {
     pub systems: Vec<SystemAssignment>,
     #[serde(default)]
     pub capabilities: BTreeMap<String, BTreeMap<String, CapabilityRecord>>,
+    #[serde(default)]
+    pub policies: BTreeMap<String, BuilderPolicy>,
     #[serde(default)]
     pub default_systems: Vec<String>,
     #[serde(default)]
@@ -520,6 +582,8 @@ pub struct DaemonSecretStatus {
     pub name: String,
     pub label: String,
     pub saved: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +598,10 @@ pub struct SecretStatus {
     pub scope: String,
     #[serde(default)]
     pub refs: Vec<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -602,6 +670,10 @@ pub struct RepoSettingsPayload {
     pub default_branch: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub lua_override: bool,
+    #[serde(default)]
+    pub effective_source: String,
     #[serde(default)]
     pub decision: String,
     #[serde(default)]
@@ -699,6 +771,94 @@ pub struct DispatchRunReq {
     pub inputs: BTreeMap<String, String>,
     #[serde(default)]
     pub r#ref: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    pub force_rebuild: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerRepoReq {
+    #[serde(default)]
+    pub r#ref: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<String>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    pub force_rebuild: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRepoReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(
+        default,
+        alias = "poll_interval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub poll_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_ref: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_priority: Option<Option<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_timeout_secs: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_timeout_secs: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_jobs: Option<Option<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_run_age_secs: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_runs_per_repo: Option<Option<i32>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartRunReq {
+    #[serde(default)]
+    pub failed_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchSecretReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -723,6 +883,40 @@ pub struct ManifestJobEntry {
     pub alias_of: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeInputNode {
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub rev: Option<String>,
+    #[serde(default)]
+    pub nar_hash: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<i64>,
+    #[serde(default)]
+    pub direct: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManifestInputLock {
+    #[serde(default)]
+    pub recipe: Option<String>,
+    #[serde(default)]
+    pub flake_dir: String,
+    #[serde(default)]
+    pub lock_file: String,
+    #[serde(default)]
+    pub lock_sha256: Option<String>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, FlakeInputNode>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunManifest {
     #[serde(default)]
@@ -735,6 +929,8 @@ pub struct RunManifest {
     pub empty_reason: Option<String>,
     #[serde(default)]
     pub jobs: Vec<ManifestJobEntry>,
+    #[serde(default)]
+    pub inputs: Vec<ManifestInputLock>,
     #[serde(default)]
     pub raw: Option<serde_json::Value>,
 }
@@ -790,6 +986,8 @@ pub struct PinClaim {
     #[serde(default)]
     pub cache: Option<String>,
     #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
     pub pin_name: Option<String>,
     #[serde(default)]
     pub store_path: Option<String>,
@@ -834,4 +1032,641 @@ pub enum LogStreamEvent {
     Data { chunk: String },
     Done,
     Error { error: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRefItem {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub commit_oid: String,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub latest_run_id: Option<String>,
+    #[serde(default)]
+    pub latest_run_status: Option<String>,
+    #[serde(default)]
+    pub latest_run_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRefsPage {
+    #[serde(default)]
+    pub items: Vec<RepoRefItem>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakeInputChange {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub from_rev: Option<String>,
+    #[serde(default)]
+    pub to_rev: Option<String>,
+    #[serde(default)]
+    pub from_nar_hash: Option<String>,
+    #[serde(default)]
+    pub to_nar_hash: Option<String>,
+    #[serde(default)]
+    pub from_last_modified: Option<i64>,
+    #[serde(default)]
+    pub to_last_modified: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlakeInputDiff {
+    #[serde(default)]
+    pub added: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub removed: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub changed: Vec<FlakeInputChange>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlakeInputsSnapshot {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub previous_run_id: Option<String>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, FlakeInputNode>,
+    #[serde(default)]
+    pub diff: Option<FlakeInputDiff>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoOutputItem {
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub attr: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub drv_path: Option<String>,
+    #[serde(default)]
+    pub out_path: Option<String>,
+    #[serde(default)]
+    pub last_status: String,
+    #[serde(default)]
+    pub cache_status: String,
+    #[serde(default)]
+    pub last_duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoOutputsPage {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub r#ref: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub items: Vec<RepoOutputItem>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleEntry {
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cron: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub last_run_id: Option<String>,
+    #[serde(default)]
+    pub last_run_status: Option<String>,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub next_fire_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCompareSummary {
+    #[serde(default)]
+    pub regressions: usize,
+    #[serde(default)]
+    pub fixes: usize,
+    #[serde(default)]
+    pub still_failing: usize,
+    #[serde(default)]
+    pub unchanged: usize,
+    #[serde(default)]
+    pub added: usize,
+    #[serde(default)]
+    pub removed: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCompareJob {
+    #[serde(default)]
+    pub attr: String,
+    #[serde(default)]
+    pub system: Option<String>,
+    #[serde(default)]
+    pub change: String,
+    #[serde(default)]
+    pub from_job_id: Option<String>,
+    #[serde(default)]
+    pub to_job_id: Option<String>,
+    #[serde(default)]
+    pub from_status: Option<String>,
+    #[serde(default)]
+    pub to_status: Option<String>,
+    #[serde(default)]
+    pub from_duration_ms: Option<i64>,
+    #[serde(default)]
+    pub to_duration_ms: Option<i64>,
+    #[serde(default)]
+    pub duration_delta_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunCompareResult {
+    pub from: RunSummary,
+    pub to: RunSummary,
+    #[serde(default)]
+    pub summary: RunCompareSummary,
+    #[serde(default)]
+    pub jobs: Vec<RunCompareJob>,
+    #[serde(default)]
+    pub flake_inputs: FlakeInputDiff,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvenanceRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub out_path: String,
+    #[serde(default)]
+    pub subject_digest: String,
+    #[serde(default)]
+    pub predicate_type: String,
+    #[serde(default)]
+    pub signer_key_id: Option<String>,
+    #[serde(default)]
+    pub bank_referrer_digest: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub envelope: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvenanceList {
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub records: Vec<ProvenanceRecord>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvenanceVerifyReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvenanceVerifyResult {
+    #[serde(default)]
+    pub valid: bool,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub subject_digest: Option<String>,
+    #[serde(default)]
+    pub predicate_type: Option<String>,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub attr: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub target_cache: String,
+    #[serde(default)]
+    pub pin_name: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub next_attempt_at: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationsPage {
+    #[serde(default)]
+    pub items: Vec<PublicationEntry>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryFailedPublicationsReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogSearchMatch {
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogSearchResponse {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub total_matches: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub matches: Vec<LogSearchMatch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalyticsTotals {
+    #[serde(default)]
+    pub runs: usize,
+    #[serde(default)]
+    pub runs_succeeded: usize,
+    #[serde(default)]
+    pub runs_failed: usize,
+    #[serde(default)]
+    pub runs_cancelled: usize,
+    #[serde(default)]
+    pub jobs: usize,
+    #[serde(default)]
+    pub jobs_succeeded: usize,
+    #[serde(default)]
+    pub jobs_cached: usize,
+    #[serde(default)]
+    pub jobs_failed: usize,
+    #[serde(default)]
+    pub jobs_reused: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalyticsDuration {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub avg_ms: Option<i64>,
+    #[serde(default)]
+    pub p50_ms: Option<i64>,
+    #[serde(default)]
+    pub p95_ms: Option<i64>,
+    #[serde(default)]
+    pub min_ms: Option<i64>,
+    #[serde(default)]
+    pub max_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsCacheHitRates {
+    #[serde(default)]
+    pub total_jobs: usize,
+    #[serde(default)]
+    pub cached_jobs: usize,
+    #[serde(default)]
+    pub reused_jobs: usize,
+    #[serde(default)]
+    pub nix_cache_hit_rate: f64,
+    #[serde(default)]
+    pub reuse_hit_rate: f64,
+    #[serde(default)]
+    pub action_cache_entries: usize,
+    #[serde(default)]
+    pub action_cache_hits: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsFlakyJob {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub attr: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub pass_count: usize,
+    #[serde(default)]
+    pub fail_count: usize,
+    #[serde(default)]
+    pub same_commit_flips: usize,
+    #[serde(default)]
+    pub status_transitions: usize,
+    #[serde(default)]
+    pub flake_rate: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsDailyTrend {
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub succeeded: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub cancelled: usize,
+    #[serde(default)]
+    pub pass_rate: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsBuilderStat {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub jobs_total: usize,
+    #[serde(default)]
+    pub jobs_succeeded: usize,
+    #[serde(default)]
+    pub jobs_failed: usize,
+    #[serde(default)]
+    pub avg_duration_ms: Option<i64>,
+    #[serde(default)]
+    pub active_jobs: usize,
+    #[serde(default)]
+    pub max_jobs: usize,
+    #[serde(default)]
+    pub utilization: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CastAnalytics {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub window_days: u64,
+    #[serde(default)]
+    pub totals: AnalyticsTotals,
+    #[serde(default)]
+    pub daily_trends: Vec<AnalyticsDailyTrend>,
+    #[serde(default)]
+    pub duration_ms: AnalyticsDuration,
+    #[serde(default)]
+    pub cache_hit_rates: AnalyticsCacheHitRates,
+    #[serde(default)]
+    pub flaky_jobs: Vec<AnalyticsFlakyJob>,
+    #[serde(default)]
+    pub builders: Vec<AnalyticsBuilderStat>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CastTokenItem {
+    #[serde(default)]
+    pub jti: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub scopes: serde_json::Value,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub issued_by: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCastTokenReq {
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validity: Option<String>,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub read: Vec<String>,
+    #[serde(default)]
+    pub trigger: Vec<String>,
+    #[serde(default)]
+    pub control: Vec<String>,
+    #[serde(default)]
+    pub register: Vec<String>,
+    #[serde(default)]
+    pub exec: Vec<String>,
+    #[serde(default)]
+    pub allow_exec: bool,
+    #[serde(default)]
+    pub repo_admin: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CreatedCastToken {
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub jti: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub alg: String,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcReq {
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcReport {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub runs: usize,
+    #[serde(default)]
+    pub logs: usize,
+    #[serde(default)]
+    pub directories: usize,
+    #[serde(default)]
+    pub feed: usize,
+    #[serde(default)]
+    pub artifacts: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastWebhookItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub has_secret: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCastWebhookReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub format: String,
+    pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCastWebhookReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebhookDeliveryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub webhook_id: String,
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub status_code: Option<i32>,
+    #[serde(default)]
+    pub response_body: Option<String>,
+    #[serde(default)]
+    pub attempts: i32,
+    #[serde(default)]
+    pub succeeded: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub delivered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebhookDeliveriesPage {
+    #[serde(default)]
+    pub items: Vec<WebhookDeliveryItem>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub has_more: bool,
 }
