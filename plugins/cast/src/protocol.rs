@@ -236,6 +236,8 @@ pub struct RepoSummary {
     pub retention_runs_per_repo: Option<i32>,
     #[serde(default)]
     pub credentials_ref: Option<String>,
+    #[serde(default)]
+    pub latest_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +267,10 @@ pub struct RunSummary {
     pub repo: String,
     #[serde(default)]
     pub branch: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub commit: String,
     #[serde(default)]

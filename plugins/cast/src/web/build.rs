@@ -9,13 +9,14 @@ use crate::state::{CastStore, LoadState};
 use crate::web::{
     LogStreamSlot, RepoRoute, RepoTab, close_log_stream, download_text_file, fmt_secs_compact,
     fmt_took, fmt_when, now_secs, open_log_stream, repo_band_tabs, run_label, run_target,
-    short_error, status_tone,
+    run_version_tag, short_error, status_tone,
 };
 use dioxus::prelude::*;
 use halo_core::format::{format_bytes, parse_iso_to_epoch};
 use halo_plugin::{
     kit::{
-        Badge, ConfirmButton, CopyButton, LiveStatusPill, PageBand, StatusDot, copy_with_feedback,
+        Badge, ConfirmButton, CopyButton, Icon, LiveStatusPill, PageBand, StatusDot,
+        copy_with_feedback,
     },
     web::BrowserTransport,
 };
@@ -189,8 +190,10 @@ pub fn BuildDetailView(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     mut live_enabled: Signal<bool>,
+    live_clock: Signal<u64>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let _tick = live_clock();
     let mut selected_attempts_job = use_signal(|| Option::<(String, String)>::None);
     let mut attempts = use_signal(|| LoadState::Idle);
     let mut selected_prov_job = use_signal(|| Option::<(String, String)>::None);
@@ -436,6 +439,14 @@ pub fn BuildDetailView(
                     Badge { label: format!("attempt #{}", detail.run.attempt), tone: StatusTone::None }
                 }
                 span { "{target}" }
+                if let Some(ver) = run_version_tag(&detail.run) {
+                    if ver != target {
+                        span { class: "cast-tag",
+                            Icon { name: "tag".to_owned(), size: 12 }
+                            span { "{ver}" }
+                        }
+                    }
+                }
                 if !detail.run.commit.is_empty() {
                     code { title:"{detail.run.commit}", "{detail.run.commit.chars().take(10).collect::<String>()}" }
                 }

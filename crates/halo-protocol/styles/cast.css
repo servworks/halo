@@ -31,7 +31,10 @@ main .cast-switch button[aria-pressed=true] { border-color: var(--accent); font-
 .cast-project a { color: var(--fg); }
 .cast-project a, .cast-result { text-decoration: none; }
 .cast-project a:hover, a.cast-result:hover { color: var(--accent-ink); text-decoration: underline; }
-.cast-branch { grid-area: branch; padding-left: 25px; color: var(--mute); font-size: var(--site-font-tiny); }
+.cast-branch { grid-area: branch; padding-left: 25px; color: var(--mute); font-size: var(--site-font-tiny); flex-wrap: wrap; }
+.cast-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-family: var(--mono); font-size: var(--site-font-tiny); font-weight: 500; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); white-space: nowrap; }
+.cast-tag svg { color: var(--accent-ink); flex: none; }
+.cast-sha { font-family: var(--mono); font-size: var(--site-font-tiny); color: var(--mute); }
 .cast-result { grid-area: result; justify-self: end; gap: var(--s3); font-size: var(--site-font-small); font-variant-numeric: tabular-nums; }
 .cast-result .pill { min-width: 90px; justify-content: center; }
 .cast-duration, .cast-row time { text-align: right; color: var(--mute); font-size: var(--site-font-small); font-variant-numeric: tabular-nums; }

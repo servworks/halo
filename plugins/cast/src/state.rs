@@ -152,7 +152,10 @@ impl CastStore {
 
     /// Background refresh that preserves already-loaded state so mounted drawers stay open.
     pub async fn refresh<T: HaloTransport + ?Sized>(&mut self, api: &T) {
-        if let Ok(ov) = api.get_json::<CastOverview>("/bff/v1/cast/overview").await {
+        if let Ok(ov) = api
+            .get_json::<CastOverview>("/bff/v1/cast/overview?fresh=1")
+            .await
+        {
             self.overview = LoadState::Ready(ov);
         }
     }

@@ -7,7 +7,8 @@ use crate::protocol::{
 use crate::state::{CastStore, Folder, LoadState};
 use crate::web::{
     LogStreamSlot, RepoRoute, RepoTab, build, duration_sec, fmt_secs_compact, fmt_took, fmt_when,
-    plural, repo_band_tabs, repo_runs_for, rules, run_label, run_target, status_tone,
+    plural, repo_band_tabs, repo_runs_for, rules, run_label, run_target, run_version_tag,
+    status_tone,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
@@ -119,6 +120,7 @@ pub fn ReposRouter(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     live_enabled: Signal<bool>,
+    live_clock: Signal<u64>,
     auto_open_add_repo: bool,
     log_stream: LogStreamSlot,
     on_flash: EventHandler<Flash>,
@@ -144,6 +146,7 @@ pub fn ReposRouter(
                 is_admin,
                 route,
                 live_enabled,
+                live_clock,
                 auto_open_add_repo,
                 on_flash,
             }
@@ -176,6 +179,7 @@ pub fn ReposRouter(
                         is_admin,
                         route,
                         live_enabled,
+                        live_clock,
                         on_flash,
                     }
                 },
@@ -219,6 +223,7 @@ pub fn ReposRouter(
                 is_admin,
                 route,
                 live_enabled,
+                live_clock,
                 on_flash,
             }
         },
@@ -386,9 +391,11 @@ fn RepoBrowser(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     mut live_enabled: Signal<bool>,
+    live_clock: Signal<u64>,
     auto_open_add_repo: bool,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let _tick = live_clock();
     let mut query = use_signal(String::new);
     let mut filter = use_signal(String::new);
     let mut recent = use_signal(|| false);
@@ -406,10 +413,7 @@ fn RepoBrowser(
     let status = filter();
     let scoped: Vec<_> = repos
         .iter()
-        .filter(|r| {
-            (path.is_empty() || (r.forge == forge && Folder::contains(&path, &r.owner)))
-                && r.full_name.to_lowercase().contains(&search)
-        })
+        .filter(|r| path.is_empty() || (r.forge == forge && Folder::contains(&path, &r.owner)))
         .collect();
     let mut rows = vec![];
     let mut active = 0;
@@ -424,6 +428,21 @@ fn RepoBrowser(
         } else {
             rows.push((*repo, latest));
         }
+    }
+    if !search.is_empty() {
+        rows.retain(|(repo, run)| {
+            repo.full_name.to_lowercase().contains(&search)
+                || repo
+                    .latest_tag
+                    .as_deref()
+                    .is_some_and(|t| t.to_lowercase().contains(&search))
+                || run.is_some_and(|r| {
+                    r.branch.to_lowercase().contains(&search)
+                        || r.commit.to_lowercase().contains(&search)
+                        || run_version_tag(r).is_some_and(|t| t.to_lowercase().contains(&search))
+                        || r.tags.iter().any(|t| t.to_lowercase().contains(&search))
+                })
+        });
     }
     rows.retain(|(_, run)| match status.as_str() {
         "active" => run.is_some_and(|r| is_active_status(&r.status)),
@@ -552,6 +571,13 @@ fn RepoBrowser(
                             let repo_target = RepoRoute::Repo { forge: repo.forge.clone(), owner: repo.owner.clone(), name: repo.name.clone(), tab: RepoTab::Builds };
                             let owner = if repo.owner == path { "" } else { repo.owner.strip_prefix(&format!("{path}/")).unwrap_or(&repo.owner) };
                             let branch = run.map(run_target).filter(|s| !s.is_empty()).unwrap_or_else(|| repo.default_branch.clone());
+                            let version_tag = run
+                                .and_then(run_version_tag)
+                                .or_else(|| (!recent()).then(|| repo.latest_tag.clone()).flatten());
+                            let short_sha = run
+                                .map(|b| &b.commit[..b.commit.len().min(7)])
+                                .filter(|s| !s.is_empty());
+                            let show_branch = version_tag.as_deref() != Some(branch.as_str());
                             rsx! {
                                 div { class: "cast-row open-row",
                                     div { class: "cast-project",
@@ -563,11 +589,22 @@ fn RepoBrowser(
                                             if !owner.is_empty() { span { class: "mute", "{owner} / " } }
                                             strong { "{repo.name}" }
                                         }
+                                        if let Some(ref ver) = version_tag {
+                                            span { class: "cast-tag", title: "Version {ver}",
+                                                Icon { name: "tag".to_owned(), size: 12 }
+                                                span { "{ver}" }
+                                            }
+                                        }
                                         if repo.private { Badge { label: "Private".to_owned(), tone: StatusTone::None } }
                                     }
                                     span { class: "cast-branch", title: "{branch}",
-                                        Icon { name: "branch".to_owned(), size: 13 }
-                                        span { "{branch}" }
+                                        if show_branch {
+                                            Icon { name: "branch".to_owned(), size: 13 }
+                                            span { "{branch}" }
+                                        }
+                                        if let Some(sha) = short_sha {
+                                            code { class: "cast-sha", "{sha}" }
+                                        }
                                     }
                                     if let Some(b) = run {
                                         {
@@ -607,8 +644,10 @@ fn RepoDetailView(
     is_admin: bool,
     mut route: Signal<RepoRoute>,
     mut live_enabled: Signal<bool>,
+    live_clock: Signal<u64>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let _tick = live_clock();
     let mut loaded_for = use_signal(String::new);
     let mut status_pill = use_signal(|| "all".to_owned());
     let mut branch_filter = use_signal(String::new);
@@ -756,6 +795,8 @@ fn RepoDetailView(
             };
             let branch_ok = bf.is_empty()
                 || run_target(b).to_ascii_lowercase().contains(&bf)
+                || run_version_tag(b).is_some_and(|t| t.to_ascii_lowercase().contains(&bf))
+                || b.tags.iter().any(|t| t.to_ascii_lowercase().contains(&bf))
                 || b.commit.to_ascii_lowercase().contains(&bf)
                 || b.id.contains(&bf)
                 || run_label(b.number, &b.id).contains(&bf);
@@ -1336,7 +1377,16 @@ fn RepoDetailView(
                                     Badge { label: l.status.clone(), tone: ltone }
                                 }
                                 dt { "branch" }
-                                dd { "{l.branch}" }
+                                dd {
+                                    "{l.branch}"
+                                    if let Some(ver) = run_version_tag(l) {
+                                        " "
+                                        span { class: "cast-tag",
+                                            Icon { name: "tag".to_owned(), size: 12 }
+                                            span { "{ver}" }
+                                        }
+                                    }
+                                }
                                 dt { "started" }
                                 dd { "{fmt_when(&l.created_at)}" }
                             }
@@ -1466,7 +1516,18 @@ fn RepoDetailView(
                                                 }
                                             }
                                             td { "data-label": "Status", Badge { label: b.status.clone(), tone: status_tone(&b.status) } }
-                                            td { "data-label": "Target", "{target}" }
+                                            td { "data-label": "Target",
+                                                "{target}"
+                                                if let Some(ver) = run_version_tag(b) {
+                                                    if ver != target {
+                                                        " "
+                                                        span { class: "cast-tag",
+                                                            Icon { name: "tag".to_owned(), size: 12 }
+                                                            span { "{ver}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             td { "data-label": "Commit",
                                                 if short_sha.is_empty() { "—" } else { code { "{short_sha}" } }
                                             }

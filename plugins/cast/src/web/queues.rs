@@ -6,13 +6,13 @@ use crate::protocol::{
 };
 use crate::state::CastStore;
 use crate::web::{
-    RepoRoute, RepoTab, fmt_took, fmt_when, run_label, run_target, short_error, status_tone,
-    when_next,
+    RepoRoute, RepoTab, fmt_took, fmt_when, run_label, run_target, run_version_tag, short_error,
+    status_tone, when_next,
 };
 use dioxus::prelude::*;
 use halo_core::HaloTransportExt;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, LiveStatusPill, PageBand, StatusDot},
+    kit::{Badge, ConfirmButton, Icon, LiveStatusPill, PageBand, StatusDot},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -61,8 +61,10 @@ pub fn QueuesPage(
     mut route: Signal<RepoRoute>,
     mut live_enabled: Signal<bool>,
     feed_tick: Signal<u64>,
+    live_clock: Signal<u64>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let _tick = live_clock();
     let client = transport.clone();
     let mut queues = use_resource(move || {
         let client = client.clone();
@@ -455,7 +457,18 @@ pub fn QueuesPage(
                                                     }
                                                 }
                                                 td { "data-label": "Status", Badge { label: detail.run.status.clone(), tone: status_tone(&detail.run.status) } }
-                                                td { "data-label": "Target", "{target}" }
+                                                td { "data-label": "Target",
+                                                    "{target}"
+                                                    if let Some(ver) = run_version_tag(&detail.run) {
+                                                        if ver != target {
+                                                            " "
+                                                            span { class: "cast-tag",
+                                                                Icon { name: "tag".to_owned(), size: 12 }
+                                                                span { "{ver}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 td { "data-label": "Progress", span { class: "mute", "{progress}" } }
                                                 td { "data-label": "Started", span { class: "mute", "{fmt_when(&detail.run.created_at)}" } }
                                                 td { "data-label": "Elapsed", class: "num", "{elapsed_disp}" }

@@ -1118,12 +1118,27 @@ async fn cast_nested_repo_badge(
         .await
 }
 
+#[derive(Default, Deserialize)]
+struct OverviewQuery {
+    #[serde(default)]
+    fresh: Option<String>,
+}
+
 async fn cast_overview(
     State(state): State<Arc<CastRouteState>>,
     headers: HeaderMap,
+    Query(q): Query<OverviewQuery>,
 ) -> BffResult<Json<CastOverview>> {
     let signed_in = state.host.identity(&headers).signed_in();
-    let mut ov = state.backend.overview().await?;
+    let fresh = q
+        .fresh
+        .as_deref()
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let mut ov = if fresh {
+        state.backend.overview_fresh().await?
+    } else {
+        state.backend.overview().await?
+    };
     let global_limit_reached = ov.runs.len() == 100;
     filter_visible_overview(&mut ov, signed_in);
     if global_limit_reached {
@@ -2338,6 +2353,11 @@ impl CastBackend {
         }
     }
 
+    pub async fn overview_fresh(&self) -> BffResult<CastOverview> {
+        self.cache.invalidate("cast:overview").await;
+        self.overview().await
+    }
+
     pub async fn overview(&self) -> BffResult<CastOverview> {
         const KEY: &str = "cast:overview";
         if let Some(ov) = self.cache.get_json::<CastOverview>(KEY).await {
@@ -3209,7 +3229,7 @@ impl CastBackend {
             let token_loader = TokenFileLoader::new(token_path);
             let mut cursor: Option<String> = None;
             loop {
-                let mut url = format!("{base_url}/api/v1/feed?wait=20s");
+                let mut url = format!("{base_url}/api/v1/feed?wait=10s");
                 if let Some(ref seq) = cursor {
                     url.push_str("&after=");
                     url.push_str(&encode_segment(seq));
@@ -3255,9 +3275,10 @@ impl CastBackend {
                                     .data(serde_json::to_string(&ev).unwrap_or_default()),
                             );
                         } else {
+                            cache.invalidate("cast:overview").await;
                             let ev = FeedEvent {
                                 seq: cursor.clone(),
-                                kind: "heartbeat".to_owned(),
+                                kind: "poll".to_owned(),
                             };
                             yield Ok(
                                 SseEvent::default()
@@ -3285,11 +3306,11 @@ impl CastBackend {
                                 .data(serde_json::to_string(&ev).unwrap_or_default()),
                         );
                     }
-                    Ok(resp) if resp.status() == StatusCode::NOT_FOUND => {
-                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    _ => {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
                         cache.invalidate("cast:overview").await;
                         let ev = FeedEvent {
-                            seq: None,
+                            seq: cursor.clone(),
                             kind: "poll".to_owned(),
                         };
                         yield Ok(
@@ -3298,13 +3319,10 @@ impl CastBackend {
                                 .data(serde_json::to_string(&ev).unwrap_or_default()),
                         );
                     }
-                    _ => {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
                 }
             }
         };
-        Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
     }
 
     pub async fn add_repo(&self, req: &AddRepoReq) -> BffResult<ActionResult> {
@@ -6235,6 +6253,7 @@ fn parse_repo_summary(v: serde_json::Value) -> RepoSummary {
             .and_then(|n| n.as_i64())
             .map(|n| n as i32),
         credentials_ref: opt_str_field(&v, "credentials_ref", "credentialsRef"),
+        latest_tag: opt_str_field(&v, "latest_tag", "latestTag"),
     }
 }
 
@@ -6252,15 +6271,41 @@ fn parse_run_summary(v: serde_json::Value) -> RunSummary {
             tag: t.get("tag").and_then(|x| x.as_str()).map(str::to_owned),
             source: t.get("source").and_then(|x| x.as_str()).map(str::to_owned),
         });
-    let base_branch = opt_str_field(&v, "branch", "ref")
+    let raw_branch = opt_str_field(&v, "branch", "ref")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "main".to_owned());
-    let branch = match trigger.as_ref().and_then(|t| t.tag.as_deref()) {
-        Some(tag) if !tag.is_empty() && !base_branch.contains(tag) => {
-            format!("{base_branch} · tag {tag}")
-        }
-        _ => base_branch,
-    };
+    let branch_tag = raw_branch
+        .strip_prefix("refs/tags/")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let branch = raw_branch
+        .strip_prefix("refs/heads/")
+        .or_else(|| raw_branch.strip_prefix("refs/tags/"))
+        .unwrap_or(&raw_branch)
+        .to_owned();
+    let mut tags: Vec<String> = v
+        .get("tags")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.strip_prefix("refs/tags/").unwrap_or(s).trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let tag = opt_str_field(&v, "tag", "version")
+        .or_else(|| trigger.as_ref().and_then(|t| t.tag.clone()))
+        .or(branch_tag)
+        .map(|s| s.strip_prefix("refs/tags/").unwrap_or(&s).trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| tags.first().cloned());
+    if let Some(ref primary) = tag
+        && !tags.iter().any(|x| x == primary)
+    {
+        tags.insert(0, primary.clone());
+    }
     RunSummary {
         id: str_field(&v, "id", "id"),
         number: v
@@ -6272,6 +6317,8 @@ fn parse_run_summary(v: serde_json::Value) -> RunSummary {
         repo_id: str_field(&v, "repo_id", "repoId"),
         repo: str_field(&v, "repo", "repo_name"),
         branch,
+        tag,
+        tags,
         commit: str_field(&v, "commit", "commit_sha"),
         pr_number: v
             .get("pr_number")

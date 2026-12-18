@@ -351,6 +351,16 @@ pub fn plural(n: usize, word: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { word } else { many })
 }
 
+pub fn run_version_tag(run: &RunSummary) -> Option<String> {
+    run.tag
+        .as_deref()
+        .or_else(|| run.trigger.as_ref().and_then(|t| t.tag.as_deref()))
+        .or_else(|| run.tags.first().map(String::as_str))
+        .map(|s| s.strip_prefix("refs/tags/").unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn run_target(run: &RunSummary) -> String {
     if let Some(pr) = run.pr_number {
         format!("PR #{pr}")
@@ -574,6 +584,7 @@ pub fn open_log_stream(
 struct ActiveFeedStream {
     source: web_sys::EventSource,
     _on_feed: Closure<dyn FnMut(web_sys::MessageEvent)>,
+    _on_error: Closure<dyn FnMut()>,
 }
 
 impl Drop for ActiveFeedStream {
@@ -586,6 +597,28 @@ impl Drop for ActiveFeedStream {
 struct FeedStreamSlot(Rc<RefCell<Option<ActiveFeedStream>>>);
 
 impl FeedStreamSlot {
+    fn close(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
+struct ActiveInterval {
+    id: i32,
+    _cb: Closure<dyn FnMut()>,
+}
+
+impl Drop for ActiveInterval {
+    fn drop(&mut self) {
+        if let Some(win) = web_sys::window() {
+            win.clear_interval_with_handle(self.id);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct LiveIntervalSlot(Rc<RefCell<Option<ActiveInterval>>>);
+
+impl LiveIntervalSlot {
     fn close(&self) {
         self.0.borrow_mut().take();
     }
@@ -610,9 +643,14 @@ fn build_palette_items(repos: &[RepoSummary], runs: &[RunSummary]) -> Vec<Palett
     let mut items = Vec::new();
     for r in repos.iter().take(40) {
         let latest = repo_runs_for(r, runs).first().copied();
-        let desc = match latest {
-            Some(l) => format!("{} · {}", l.status, r.default_branch),
-            None => format!("repository · {}", r.default_branch),
+        let ver = latest
+            .and_then(run_version_tag)
+            .or_else(|| r.latest_tag.clone());
+        let desc = match (latest, ver) {
+            (Some(l), Some(v)) => format!("{} · {} · {}", l.status, v, r.default_branch),
+            (Some(l), None) => format!("{} · {}", l.status, r.default_branch),
+            (None, Some(v)) => format!("repository · {v} · {}", r.default_branch),
+            (None, None) => format!("repository · {}", r.default_branch),
         };
         items.push(PaletteItem {
             id: format!("cast-repo:{}", r.full_name),
@@ -635,10 +673,14 @@ fn build_palette_items(repos: &[RepoSummary], runs: &[RunSummary]) -> Vec<Palett
         } else {
             run.repo.clone()
         };
+        let desc = match run_version_tag(run) {
+            Some(v) => format!("{} · {} · {}", run.status, v, run.branch),
+            None => format!("{} · {}", run.status, run.branch),
+        };
         items.push(PaletteItem {
             id: format!("cast-build:{}", run.id),
             label: format!("{repo_label} {lbl}"),
-            description: format!("{} · {}", run.status, run.branch),
+            description: desc,
             icon: "builds".to_owned(),
             kind: PaletteKind::Entity,
             target: format!("tab:build:{}", run.id),
@@ -662,14 +704,19 @@ pub fn CastView(
     let log_stream_drop = log_stream.clone();
     let feed_stream = use_hook(FeedStreamSlot::default);
     let feed_stream_drop = feed_stream.clone();
+    let live_interval = use_hook(LiveIntervalSlot::default);
+    let live_interval_drop = live_interval.clone();
     use_drop(move || {
         log_stream_drop.close();
         feed_stream_drop.close();
+        live_interval_drop.close();
     });
 
     let mut loaded = use_signal(|| false);
     let live_enabled = use_signal(|| true);
     let mut feed_tick = use_signal(|| 0u64);
+    let mut live_clock = use_signal(|| 0u64);
+    let mut sse_reconnect = use_signal(|| 0u64);
     let mut route = use_signal(|| RepoRoute::Home);
     let mut last_nav_seq = use_signal(|| None::<u64>);
     let mut mirrored = use_signal(|| RepoRoute::Home);
@@ -728,9 +775,10 @@ pub fn CastView(
         }
     });
 
-    // Live `/api/v1/feed` SSE auto-refresh bridge.
+    // Live `/api/v1/feed` SSE auto-refresh bridge with auto-reconnect.
     let feed_slot = feed_stream.clone();
     use_effect(move || {
+        let _reconnect = sse_reconnect();
         if !live_enabled() {
             feed_slot.close();
             return;
@@ -754,23 +802,85 @@ pub fn CastView(
                 }
             }) as Box<dyn FnMut(web_sys::MessageEvent)>);
             let _ = es.add_event_listener_with_callback("feed", on_feed.as_ref().unchecked_ref());
+            let source_err = es.clone();
+            let slot_err = feed_slot.clone();
+            let on_error = Closure::wrap(Box::new(move || {
+                if source_err.ready_state() == web_sys::EventSource::CLOSED {
+                    slot_err.close();
+                    if let Ok(cur) = sse_reconnect.try_peek().map(|v| *v + 1) {
+                        sse_reconnect.set(cur);
+                    }
+                }
+            }) as Box<dyn FnMut()>);
+            es.set_onerror(Some(on_error.as_ref().unchecked_ref()));
             *feed_slot.0.borrow_mut() = Some(ActiveFeedStream {
                 source: es,
                 _on_feed: on_feed,
+                _on_error: on_error,
             });
         }
     });
 
+    // Live 1s elapsed-time ticker & resilient periodic refresh (3s when active, 15s when idle).
+    let timer_slot = live_interval.clone();
+    use_effect(move || {
+        if !live_enabled() {
+            timer_slot.close();
+            return;
+        }
+        if timer_slot.0.borrow().is_some() {
+            return;
+        }
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let mut secs = 0u64;
+        let cb = Closure::wrap(Box::new(move || {
+            secs = secs.wrapping_add(1);
+            let has_active = store.try_peek().ok().is_some_and(|st| {
+                st.overview
+                    .data()
+                    .is_some_and(|ov| ov.runs.iter().any(|r| is_active_status(&r.status)))
+                    || st
+                        .active_run
+                        .data()
+                        .is_some_and(|d| is_active_status(&d.run.status))
+            });
+            if (has_active || secs.is_multiple_of(10))
+                && let Ok(next_c) = live_clock.try_peek().map(|v| *v + 1)
+            {
+                live_clock.set(next_c);
+            }
+            let poll_every = if has_active { 3 } else { 15 };
+            if secs.is_multiple_of(poll_every)
+                && let Ok(next_f) = feed_tick.try_peek().map(|v| *v + 1)
+            {
+                feed_tick.set(next_f);
+            }
+        }) as Box<dyn FnMut()>);
+        if let Ok(id) = win.set_interval_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(),
+            1000,
+        ) {
+            *timer_slot.0.borrow_mut() = Some(ActiveInterval { id, _cb: cb });
+        }
+    });
+
     let t_feed = transport.clone();
+    let tab_for_feed = effective_tab.clone();
     use_effect(move || {
         if feed_tick() == 0 {
             return;
         }
         let c = t_feed.clone();
         let cur_route = route.peek().clone();
+        let cur_tab = tab_for_feed.clone();
         spawn(async move {
             let mut st = store.read().clone();
             st.refresh(&c).await;
+            if cur_tab == "builders" && is_admin {
+                st.load_builders(&c).await;
+            }
             match cur_route {
                 RepoRoute::Build { ref run_id, .. } => {
                     st.load_run(&c, run_id.clone()).await;
@@ -778,22 +888,36 @@ pub fn CastView(
                 RepoRoute::Repo {
                     ref owner,
                     ref name,
+                    tab,
                     ..
                 } => {
                     let full = format!("{owner}/{name}");
                     st.load_repo_runs(&c, &full, None).await;
+                    if tab == RepoTab::Refs {
+                        let _ = st.load_repo_refs(&c, &full).await;
+                    }
                 }
                 _ => {}
             }
             let mut current = store.write();
             current.overview = st.overview;
+            if cur_tab == "builders" && is_admin {
+                current.builders = st.builders;
+            }
             if *route.peek() == cur_route {
                 match cur_route {
                     RepoRoute::Build { .. } => current.active_run = st.active_run,
-                    RepoRoute::Repo { owner, name, .. } => {
+                    RepoRoute::Repo {
+                        owner, name, tab, ..
+                    } => {
                         let full = format!("{owner}/{name}");
                         if let Some(runs) = st.repo_runs.remove(&full) {
-                            current.repo_runs.insert(full, runs);
+                            current.repo_runs.insert(full.clone(), runs);
+                        }
+                        if tab == RepoTab::Refs
+                            && let Some(refs) = st.repo_refs.remove(&full)
+                        {
+                            current.repo_refs.insert(full, refs);
                         }
                     }
                     _ => {}
@@ -864,6 +988,7 @@ pub fn CastView(
                 section:active_tab.strip_prefix("queues:").unwrap_or("all").to_owned(),
                 on_section,
                 feed_tick,
+                live_clock,
                 store,
                 transport: transport.clone(),
                 is_admin,
@@ -887,6 +1012,7 @@ pub fn CastView(
                 is_admin,
                 route,
                 live_enabled,
+                live_clock,
                 auto_open_add_repo: open_add_repo(),
                 log_stream: log_stream.clone(),
                 on_flash,
