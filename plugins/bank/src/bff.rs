@@ -1347,6 +1347,9 @@ pub struct BankBackend {
     base_url: String,
     host_header: Option<String>,
     token: TokenFileLoader,
+    pins_db_path: Option<PathBuf>,
+    legacy_pins_json: Option<PathBuf>,
+    legacy_pins_migrated: AtomicBool,
     pin_token_env: Option<String>,
     pin_token_file: TokenFileLoader,
     gc_running: AtomicBool,
@@ -1364,8 +1367,8 @@ impl BankBackend {
         _server_db: Option<PathBuf>,
         _admin_bin: String,
         _server_config: Option<PathBuf>,
-        _pins_db_path: Option<PathBuf>,
-        _legacy_pins_json: Option<PathBuf>,
+        pins_db_path: Option<PathBuf>,
+        legacy_pins_json: Option<PathBuf>,
         pin_token_env: Option<String>,
         pin_token_file: TokenFileLoader,
         cache: BffCache,
@@ -1375,6 +1378,9 @@ impl BankBackend {
             base_url: base_url.trim_end_matches('/').to_owned(),
             host_header,
             token,
+            pins_db_path,
+            legacy_pins_json,
+            legacy_pins_migrated: AtomicBool::new(false),
             pin_token_env,
             pin_token_file,
             gc_running: AtomicBool::new(false),
@@ -1479,18 +1485,276 @@ impl BankBackend {
         send_json_with_token(&self.http, &self.token, Method::GET, &url, None, &hdrs).await
     }
 
+    fn read_legacy_pins(&self) -> Vec<PinEntry> {
+        let mut by_key: BTreeMap<(String, String), PinEntry> = BTreeMap::new();
+
+        if let Some(json_path) = self.legacy_pins_json.as_deref()
+            && json_path.is_file()
+            && let Ok(text) = std::fs::read_to_string(json_path)
+            && let Ok(map) = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&text)
+        {
+            for (name, rec) in map {
+                let store_path = rec
+                    .get("storePath")
+                    .or_else(|| rec.get("store_path"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if store_path.is_empty() {
+                    continue;
+                }
+                let cache = rec
+                    .get("cache")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("packages")
+                    .to_owned();
+                let updated_at = rec
+                    .get("updatedAt")
+                    .or_else(|| rec.get("updated_at"))
+                    .or_else(|| rec.get("updated"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let updated_by = rec
+                    .get("updatedBy")
+                    .or_else(|| rec.get("updated_by"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                by_key.insert(
+                    (cache.clone(), name.clone()),
+                    PinEntry {
+                        name,
+                        store_path,
+                        cache: cache.clone(),
+                        caches: vec![cache],
+                        source: rec
+                            .get("source")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("legacy")
+                            .to_owned(),
+                        updated_at,
+                        updated_by,
+                        closure_count: 1,
+                        broken: false,
+                        nar_size: None,
+                    },
+                );
+            }
+        }
+
+        if let Some(db_path) = self.pins_db_path.as_deref()
+            && db_path.is_file()
+            && let Ok(conn) = rusqlite::Connection::open_with_flags(
+                db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            && let Ok(mut stmt) = conn.prepare(
+                "SELECT cache, name, store_path, source, updated_at, updated_by FROM pins ORDER BY name",
+            )
+            && let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0).unwrap_or_default(),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3).unwrap_or_else(|_| "legacy".to_owned()),
+                    row.get::<_, String>(4).unwrap_or_default(),
+                    row.get::<_, Option<String>>(5).ok().flatten(),
+                ))
+            })
+        {
+            for (raw_cache, name, store_path, source, updated_at, updated_by) in rows.flatten() {
+                if store_path.trim().is_empty() {
+                    continue;
+                }
+                let cache = if raw_cache.trim().is_empty() {
+                    "packages".to_owned()
+                } else {
+                    raw_cache
+                };
+                by_key.insert(
+                    (cache.clone(), name.clone()),
+                    PinEntry {
+                        name,
+                        store_path,
+                        cache: cache.clone(),
+                        caches: vec![cache],
+                        source,
+                        updated_at,
+                        updated_by: updated_by.filter(|s| !s.is_empty()),
+                        closure_count: 1,
+                        broken: false,
+                        nar_size: None,
+                    },
+                );
+            }
+        }
+
+        by_key.into_values().collect()
+    }
+
+    fn delete_legacy_pin_record(&self, cache: Option<&str>, name: &str) {
+        if let Some(db_path) = self.pins_db_path.as_deref()
+            && db_path.is_file()
+            && let Ok(conn) = rusqlite::Connection::open(db_path)
+        {
+            if let Some(c) = cache {
+                let _ = conn.execute(
+                    "DELETE FROM pins WHERE cache = ?1 AND name = ?2",
+                    rusqlite::params![c, name],
+                );
+            } else {
+                let _ = conn.execute("DELETE FROM pins WHERE name = ?1", rusqlite::params![name]);
+            }
+        }
+    }
+
+    async fn migrate_legacy_pins_once(&self, caches: &[CacheSummary]) -> usize {
+        if self.legacy_pins_migrated.load(Ordering::Acquire) {
+            return 0;
+        }
+        let legacy = self.read_legacy_pins();
+        if legacy.is_empty() {
+            self.legacy_pins_migrated.store(true, Ordering::Release);
+            return 0;
+        }
+        if caches.is_empty() {
+            return 0;
+        }
+
+        let cache_names: HashSet<&str> = caches.iter().map(|c| c.name.as_str()).collect();
+        let fallback_cache = if cache_names.contains("packages") {
+            "packages".to_owned()
+        } else {
+            caches[0].name.clone()
+        };
+
+        let existing_batches: Vec<(String, Vec<PinEntry>)> =
+            stream::iter(caches.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+                .map(|cname| async move {
+                    let pins = self.fetch_cache_pins(&cname).await;
+                    (cname, pins)
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+        let mut existing: HashSet<(String, String)> = HashSet::new();
+        for (cname, pins) in existing_batches {
+            for p in pins {
+                existing.insert((cname.clone(), p.name));
+            }
+        }
+
+        let hdrs = self.extra_headers();
+        let mut migrated = 0usize;
+        let mut all_synced = true;
+        for pin in legacy {
+            if !validate_pin_name(&pin.name) || !validate_store_path(&pin.store_path) {
+                continue;
+            }
+            let target_cache = if cache_names.contains(pin.cache.as_str()) {
+                pin.cache.clone()
+            } else if let Ok(Some(found)) = self.find_cache_holding_path(&pin.store_path).await {
+                found
+            } else {
+                fallback_cache.clone()
+            };
+            if existing.contains(&(target_cache.clone(), pin.name.clone())) {
+                continue;
+            }
+            let url = format!(
+                "{}/{}/-/pins/{}?allow_missing=true",
+                self.base_url,
+                encode_segment(&target_cache),
+                encode_segment(&pin.name)
+            );
+            let body = serde_json::json!({ "storePath": pin.store_path });
+            match send_text_with_token(
+                &self.http,
+                &self.token,
+                Method::PUT,
+                &url,
+                Some(&body),
+                &hdrs,
+            )
+            .await
+            {
+                Ok(_) => {
+                    migrated += 1;
+                    existing.insert((target_cache, pin.name));
+                }
+                Err(_) => {
+                    all_synced = false;
+                }
+            }
+        }
+
+        if all_synced {
+            self.legacy_pins_migrated.store(true, Ordering::Release);
+        }
+        migrated
+    }
+
     async fn fetch_cache_pins(&self, cache: &str) -> Vec<PinEntry> {
         let hdrs = self.extra_headers();
-        let url = format!(
+        let v1_url = format!(
             "{}/api/v1/caches/{}/pins",
             self.base_url,
             encode_segment(cache)
         );
-        let Ok(val) = send_json_with_token::<serde_json::Value>(
+        if let Ok(val) = send_json_with_token::<serde_json::Value>(
             &self.http,
             &self.token,
             Method::GET,
-            &url,
+            &v1_url,
+            None,
+            &hdrs,
+        )
+        .await
+            && let Some(arr) = val.get("items").and_then(|v| v.as_array())
+        {
+            return arr
+                .iter()
+                .filter_map(|p| {
+                    let name = p.get("name").and_then(|v| v.as_str())?.to_owned();
+                    let store_path = p.get("store_path").and_then(|v| v.as_str())?.to_owned();
+                    if store_path.is_empty() {
+                        return None;
+                    }
+                    Some(PinEntry {
+                        name,
+                        store_path,
+                        cache: cache.to_owned(),
+                        caches: vec![cache.to_owned()],
+                        source: "api".to_owned(),
+                        updated_at: p
+                            .get("updated_at")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        updated_by: p
+                            .get("updated_by")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        closure_count: 1,
+                        broken: p.get("broken").and_then(|v| v.as_bool()).unwrap_or(false),
+                        nar_size: p.get("nar_size").and_then(|v| v.as_u64()),
+                    })
+                })
+                .collect();
+        }
+
+        let legacy_url = format!("{}/{}/-/pins", self.base_url, encode_segment(cache));
+        let Ok(map) = send_json_with_token::<BTreeMap<String, serde_json::Value>>(
+            &self.http,
+            &self.token,
+            Method::GET,
+            &legacy_url,
             None,
             &hdrs,
         )
@@ -1498,40 +1762,40 @@ impl BankBackend {
         else {
             return Vec::new();
         };
-        val.get("items")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|p| {
-                        let name = p.get("name").and_then(|v| v.as_str())?.to_owned();
-                        let store_path = p.get("store_path").and_then(|v| v.as_str())?.to_owned();
-                        if store_path.is_empty() {
-                            return None;
-                        }
-                        Some(PinEntry {
-                            name,
-                            store_path,
-                            cache: cache.to_owned(),
-                            caches: vec![cache.to_owned()],
-                            source: "api".to_owned(),
-                            updated_at: p
-                                .get("updated_at")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_owned(),
-                            updated_by: p
-                                .get("updated_by")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned),
-                            closure_count: 1,
-                            broken: p.get("broken").and_then(|v| v.as_bool()).unwrap_or(false),
-                            nar_size: p.get("nar_size").and_then(|v| v.as_u64()),
-                        })
-                    })
-                    .collect()
+        map.into_iter()
+            .filter_map(|(name, rec)| {
+                let store_path = rec
+                    .get("storePath")
+                    .or_else(|| rec.get("store_path"))
+                    .and_then(|v| v.as_str())?
+                    .to_owned();
+                if store_path.is_empty() {
+                    return None;
+                }
+                Some(PinEntry {
+                    name,
+                    store_path,
+                    cache: cache.to_owned(),
+                    caches: vec![cache.to_owned()],
+                    source: "api".to_owned(),
+                    updated_at: rec
+                        .get("updatedAt")
+                        .or_else(|| rec.get("updated_at"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    updated_by: rec
+                        .get("updatedBy")
+                        .or_else(|| rec.get("updated_by"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    closure_count: 1,
+                    broken: false,
+                    nar_size: None,
+                })
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     async fn find_cache_holding_path(&self, store_path: &str) -> BffResult<Option<String>> {
@@ -1569,11 +1833,13 @@ impl BankBackend {
             .list_caches(false)
             .await
             .map_err(|e| anyhow::anyhow!("{}", e.0.message))?;
+        let _ = self.migrate_legacy_pins_once(&caches).await;
         let public_caches: Vec<String> = caches
-            .into_iter()
+            .iter()
             .filter(|c| c.is_public)
-            .map(|c| c.name)
+            .map(|c| c.name.clone())
             .collect();
+        let public_set: HashSet<String> = public_caches.iter().cloned().collect();
         let batches: Vec<Vec<PinEntry>> = stream::iter(public_caches)
             .map(|cname| async move { self.fetch_cache_pins(&cname).await })
             .buffer_unordered(8)
@@ -1587,6 +1853,16 @@ impl BankBackend {
                     .entry((pin.name, pin.store_path))
                     .or_default()
                     .insert(pin.cache);
+            }
+        }
+        if !self.legacy_pins_migrated.load(Ordering::Acquire) {
+            for pin in self.read_legacy_pins() {
+                if !pin.store_path.is_empty() && public_set.contains(&pin.cache) {
+                    merged
+                        .entry((pin.name, pin.store_path))
+                        .or_default()
+                        .insert(pin.cache);
+                }
             }
         }
         Ok(merged
@@ -1720,11 +1996,17 @@ impl BankBackend {
             );
         }
 
-        let pin_targets: Vec<String> = caches
-            .iter()
-            .filter(|c| c.pin_count > 0)
-            .map(|c| c.name.clone())
-            .collect();
+        let migrated_pins = self.migrate_legacy_pins_once(&caches).await;
+        let pin_targets: Vec<String> =
+            if migrated_pins > 0 || caches.iter().all(|c| c.pin_count == 0) {
+                caches.iter().map(|c| c.name.clone()).collect()
+            } else {
+                caches
+                    .iter()
+                    .filter(|c| c.pin_count > 0)
+                    .map(|c| c.name.clone())
+                    .collect()
+            };
         let pin_batches: Vec<Vec<PinEntry>> = stream::iter(pin_targets)
             .map(|cname| async move { self.fetch_cache_pins(&cname).await })
             .buffer_unordered(8)
@@ -1732,7 +2014,9 @@ impl BankBackend {
             .await;
 
         let mut merged_pins: BTreeMap<(String, String), PinEntry> = BTreeMap::new();
+        let mut cache_pin_counts: HashMap<String, u64> = HashMap::new();
         for p in pin_batches.into_iter().flatten() {
+            *cache_pin_counts.entry(p.cache.clone()).or_insert(0) += 1;
             let key = (p.name.clone(), p.store_path.clone());
             merged_pins
                 .entry(key)
@@ -1743,6 +2027,34 @@ impl BankBackend {
                     existing.broken &= p.broken;
                 })
                 .or_insert(p);
+        }
+        if !self.legacy_pins_migrated.load(Ordering::Acquire) {
+            let valid_caches: HashSet<String> = caches.iter().map(|c| c.name.clone()).collect();
+            let default_cache = if valid_caches.contains("packages") {
+                Some("packages".to_owned())
+            } else {
+                caches.first().map(|c| c.name.clone())
+            };
+            for mut p in self.read_legacy_pins() {
+                if !valid_caches.contains(&p.cache)
+                    && let Some(ref fb) = default_cache
+                {
+                    p.cache = fb.clone();
+                    p.caches = vec![fb.clone()];
+                }
+                let key = (p.name.clone(), p.store_path.clone());
+                if let std::collections::btree_map::Entry::Vacant(e) = merged_pins.entry(key) {
+                    *cache_pin_counts.entry(p.cache.clone()).or_insert(0) += 1;
+                    e.insert(p);
+                }
+            }
+        }
+        for c in &mut caches {
+            if let Some(&cnt) = cache_pin_counts.get(&c.name)
+                && cnt > c.pin_count
+            {
+                c.pin_count = cnt;
+            }
         }
         let pins: Vec<PinEntry> = merged_pins.into_values().collect();
 
@@ -3812,6 +4124,7 @@ impl BankBackend {
             let _ =
                 send_text_with_token(&self.http, &self.token, Method::DELETE, &url, None, &hdrs)
                     .await?;
+            self.delete_legacy_pin_record(Some(c), name);
         } else {
             let caches = self.list_caches(false).await?;
             for c in caches {
@@ -3834,6 +4147,7 @@ impl BankBackend {
                     .await?;
                 }
             }
+            self.delete_legacy_pin_record(None, name);
         }
         self.cache.invalidate("bank:overview").await;
         Ok(ActionResult {
@@ -5243,5 +5557,124 @@ mod tests {
         assert_eq!(cachix[0].name, "app-x86_64-linux");
 
         backend.restore_cache("bresilla").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_pins_db_and_json_auto_migrate_to_bank_and_appear_in_overview() {
+        use axum::routing::{get, put};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "halo-bank-legacy-pins-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("pins.db");
+        let json_path = dir.join("pins.json");
+        let sp = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-my-app-1.0";
+        std::fs::write(
+            &json_path,
+            serde_json::json!({
+                "my-app-x86_64-linux": {
+                    "storePath": sp,
+                    "source": "ci",
+                    "updated": "2026-12-17T00:00:00Z"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let conn = init_pins_db(&db_path, Some(&json_path)).unwrap();
+        drop(conn);
+
+        let stored_pins: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let stored_put = stored_pins.clone();
+        let stored_get = stored_pins.clone();
+        let app = axum::Router::new()
+            .route(
+                "/readyz",
+                get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
+            )
+            .route(
+                "/api/v1/caches",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "caches": [{
+                            "name": "packages",
+                            "is_public": true,
+                            "object_count": 1,
+                            "pin_count": 0
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/caches/packages/pins",
+                get(move || {
+                    let s = stored_get.clone();
+                    async move {
+                        let items: Vec<_> = s
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|(n, p)| {
+                                serde_json::json!({
+                                    "name": n,
+                                    "store_path": p,
+                                    "updated_at": "2026-12-18T00:00:00Z",
+                                    "broken": false
+                                })
+                            })
+                            .collect();
+                        Json(serde_json::json!({ "items": items, "total": items.len() }))
+                    }
+                }),
+            )
+            .route(
+                "/packages/-/pins/{name}",
+                put(move |AxumPath(name): AxumPath<String>, body: Bytes| {
+                    let s = stored_put.clone();
+                    async move {
+                        let val: serde_json::Value =
+                            serde_json::from_slice(&body).unwrap_or_default();
+                        let sp = val["storePath"].as_str().unwrap_or("").to_owned();
+                        s.lock().unwrap().push((name, sp));
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let backend = BankBackend::new(
+            reqwest::Client::new(),
+            format!("http://{addr}"),
+            None,
+            TokenFileLoader::new(None),
+            None,
+            "bank".to_owned(),
+            None,
+            Some(db_path),
+            Some(json_path),
+            None,
+            TokenFileLoader::new(None),
+            BffCache::new(Duration::from_secs(60), 64),
+        );
+
+        let ov = backend.overview().await.unwrap();
+        assert_eq!(ov.pins.len(), 1);
+        assert_eq!(ov.pins[0].name, "my-app-x86_64-linux");
+        assert_eq!(ov.pins[0].store_path, sp);
+        assert_eq!(ov.caches[0].pin_count, 1);
+        assert_eq!(stored_pins.lock().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
