@@ -1,5 +1,5 @@
 :root {
-  --id-radius: var(--site-radius, 8px);
+  --id-radius: var(--site-radius-large, 12px);
   --id-radius-sm: var(--site-radius-small, 6px);
   --id-hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --id-active: color-mix(in srgb, var(--accent) 13%, transparent);
@@ -19,7 +19,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
   min-width: 0;
 }

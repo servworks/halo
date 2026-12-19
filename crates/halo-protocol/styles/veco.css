@@ -20,53 +20,7 @@ html, body { overflow-x: clip; }
 html { accent-color: var(--accent); }
 a { color: var(--accent-ink); }
 
-/* Right-hand user profile and create dropdown menus in top header */
-header .site-account > div {
-  min-width: 224px;
-  padding: 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--git-radius);
-  background: var(--raised);
-  box-shadow: var(--popup-shadow);
-}
-header .site-account > div .mute {
-  padding: 6px 10px;
-  font-size: var(--site-font-tiny);
-  font-weight: 600;
-  color: var(--fg);
-}
-header .site-account > div a.item,
-header .site-account > div button.item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--site-nav-height);
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--git-radius-sm);
-  color: var(--fg);
-  font-size: var(--site-font-small);
-}
-header .site-account > div a.item svg,
-header .site-account > div button.item svg {
-  width: 14px;
-  height: 14px;
-  color: var(--mute);
-  flex: none;
-}
-header .site-account > div a.item:hover,
-header .site-account > div button.item:hover {
-  background: var(--git-hover);
-  color: var(--fg);
-}
-header .site-account > div a.item:hover svg,
-header .site-account > div button.item:hover svg { color: var(--accent-ink); }
-header .site-account > div .acct-sep {
-  margin: 4px 2px;
-  border: 0;
-  border-top: 1px solid var(--line);
-}
-header .nav-create > summary svg { width: 16px; height: 16px; }
+/* Shared header account/create popovers are styled canonically in header.css. */
 
 /* Zero-specificity icon default so component-specific icon sizes win cleanly. */
 :where(main svg:not(.spark, .dag-svg, .treemap-svg, .heatmap-svg, .punchcard-svg, .rad-topo-svg, .sparkline-svg)) {

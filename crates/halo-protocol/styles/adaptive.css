@@ -11,12 +11,12 @@
   }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   :is(button, summary, a, [role=button]) { touch-action: manipulation; }
-  header > .site-logo, header .site-search-btn, header .site-account > summary, header .site-nav-toggle {
+  header .site-logo, header .site-search-btn, header .site-account > summary, header .site-nav-toggle, header .rail-collapse-btn, .acct-back-btn {
     box-sizing: border-box;
-    min-width: 44px;
-    min-height: 44px;
-    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
   }
+  .account-hue-dot { width: 28px; height: 28px; }
   header .site-search-btn svg { width: 18px; height: 18px; }
   header .who > a.item { display: inline-flex; align-items: center; min-height: 40px; }
   header .site-search-btn kbd { display: none; }
@@ -69,7 +69,7 @@
 }
 
 @media (max-width: 720px) {
-  main { padding-bottom: calc(var(--s7) + env(safe-area-inset-bottom)); }
+  main { width: calc(100% - 20px); padding-bottom: calc(var(--s7) + env(safe-area-inset-bottom)); }
   .modal-backdrop { padding: 8px; }
   .modal-card { padding: var(--s3); max-height: calc(100dvh - 16px); }
   .toast-stack { inset-inline: 8px; max-width: none; }

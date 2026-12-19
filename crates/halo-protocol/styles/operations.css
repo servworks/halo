@@ -9,10 +9,9 @@ main > :is(.toolbar,.actions,.filter-pills) { row-gap: var(--s2); }
 main :is(section.set, .grid, .stack, .tile, .panel, .fields, .toolbar, .actions, .row, .split-2) > * { min-width: 0; }
 main :is(section.set, .tile, .panel, .fields) { overflow-wrap: anywhere; }
 main :is(.toolbar, .tb, .filter-pills) :is(.fpill, .filter-field input) { font-size: var(--site-font-small); }
-main :is(.tile,section.set) > h3 { font-size: var(--site-font-normal, 14px); font-weight: 600; }
-main section.set > h3 { line-height: 1.5; }
-main section.set > h3 .note { font-size: var(--site-font-small); margin-inline-start: var(--s2); }
-main section.set > h3 .note::before { content: none; }
+main :is(.tile,section.set) > h3 { font-size: var(--site-font-small); font-weight: 600; }
+main section.set > h3 { line-height: 1.45; }
+main section.set > h3 .note { font-size: var(--site-font-small); }
 main :is(.fields, .stack, .panel) :is(input:not([type=checkbox],[type=radio]),select,textarea) { box-sizing: border-box; max-width: 100%; }
 main :is(.actions, .toolbar, .tb, .summary, .row-actions) > :is(button,summary,.btn), main .reveal > summary { white-space: normal; text-align: center; }
 main .record-table :is(td,th) { overflow-wrap: anywhere; }

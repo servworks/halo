@@ -438,10 +438,13 @@ const INIT_JS: &str = concat!(
   });
   document.addEventListener("click",function(e){
     dismissNav(e.target);
+    var path=e.composedPath?e.composedPath():[];
+    var keepOpen=e.target&&e.target.closest&&e.target.closest("[data-keep-open]");
     var pops=document.querySelectorAll(openMenus);
     for(var i=0;i<pops.length;i++){
-      if(!pops[i].contains(e.target))pops[i].removeAttribute("open");
-      else if(e.target.closest("button.item, a.item")){
+      var inside=pops[i].contains(e.target)||path.indexOf(pops[i])!==-1;
+      if(!inside)pops[i].removeAttribute("open");
+      else if(!keepOpen&&e.target.closest&&e.target.closest("button.item, a.item")){
         pops[i].removeAttribute("open");
         if(e.detail===0)pops[i].querySelector("summary")?.focus({preventScroll:true});
       }

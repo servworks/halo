@@ -1201,20 +1201,84 @@ pub fn ConfirmButton(
     }
 }
 
+fn close_account_menus() {
+    use wasm_bindgen::JsCast;
+    if let Some(doc) = web_sys::window().and_then(|w| w.document())
+        && let Ok(list) = doc.query_selector_all("details.site-account[open]")
+    {
+        for i in 0..list.length() {
+            if let Some(node) = list.item(i)
+                && let Ok(el) = node.dyn_into::<web_sys::Element>()
+            {
+                let _ = el.remove_attribute("open");
+            }
+        }
+    }
+}
+
+fn nav_icon_for(tab_id: &str) -> &'static str {
+    match tab_id {
+        "hive" | "devices" | "cluster" => "server",
+        "nest" => "disk",
+        "dump" => "drive",
+        "theme" => "palette",
+        "buckets" => "box",
+        "caches" => "database",
+        "pins" => "pins",
+        "repos" | "workspace" => "repo",
+        "queues" => "builds",
+        "builders" => "cpu",
+        "overview" => "overview",
+        "tunnels" => "broadcast",
+        "edges" => "branch",
+        "posture" => "shield",
+        "topology" => "fork",
+        "persons" | "groups" => "users",
+        "oauth2" | "ssh" | "keys" | "tokens" => "key",
+        "service_accounts" => "bot",
+        "system" | "settings" => "settings",
+        "profile" => "user",
+        "issues" => "issue",
+        "patches" => "pr",
+        "explore" => "globe",
+        "work" | "board" => "kanban",
+        "plan" | "roadmap" => "milestone",
+        "insights" | "dashboard" => "overview",
+        "inbox" => "comment",
+        _ => "folder",
+    }
+}
+
 #[component]
 fn AccountAppearance() -> Element {
     let Some(ctx) = try_consume_context::<UiPrefsCtx>() else {
         return rsx! {};
     };
     let current = ctx.prefs.read();
+    let cur_style = current.style;
+    let cur_theme = current.theme;
+    let cur_hue = current.accent_hue;
+    let cur_locked = current.hue_locked;
+    let cur_zoom = current.zoom_pct;
+    drop(current);
+
+    let swatches: &[(u16, &str)] = &[
+        (210, "Blue"),
+        (165, "Teal"),
+        (265, "Violet"),
+        (340, "Rose"),
+        (28, "Amber"),
+        (135, "Green"),
+    ];
+
     rsx! {
         div { class: "account-appearance",
-            div { class: "account-caption", "Theme & style" }
-            div { class: "account-styles", role: "group", aria_label: "Theme",
+            div { class: "account-caption", "Skin" }
+            div { class: "account-styles", role: "group", aria_label: "Skin",
                 for style in [StylePreset::Pixel, StylePreset::Tsugumori, StylePreset::Material] {
                     button {
                         r#type: "button", class: "account-choice",
-                        aria_pressed: current.style == style,
+                        aria_pressed: cur_style == style,
                         onclick: move |_| {
                             let mut prefs = ctx.prefs.peek().clone();
                             prefs.style = style;
@@ -1225,11 +1289,12 @@ fn AccountAppearance() -> Element {
                     }
                 }
             }
+            div { class: "account-caption", "Color mode" }
             div { class: "account-modes", role: "group", aria_label: "Color mode",
                 for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
                     button {
                         r#type: "button", class: "account-choice",
-                        aria_pressed: current.theme == mode,
+                        aria_pressed: cur_theme == mode,
                         onclick: move |_| {
                             let mut prefs = ctx.prefs.peek().clone();
                             prefs.theme = mode;
@@ -1237,6 +1302,74 @@ fn AccountAppearance() -> Element {
                         },
                         "{mode.as_str()}"
                     }
+                }
+            }
+            div { class: "account-caption", "Accent" }
+            div { class: "account-hues", role: "group", aria_label: "Accent color",
+                for &(hue, name) in swatches {
+                    button {
+                        r#type: "button",
+                        class: "account-hue-dot",
+                        title: "{name}",
+                        aria_label: "Accent {name}",
+                        aria_pressed: cur_locked && cur_hue == hue,
+                        style: "--sw: hsl({hue} 65% 50%);",
+                        onclick: move |_| {
+                            let mut prefs = ctx.prefs.peek().clone();
+                            prefs.hue_locked = true;
+                            prefs.set_hue(hue);
+                            ctx.on_change.call(prefs);
+                        },
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "account-choice account-shuffle",
+                    title: "Shuffle accent color on reload",
+                    aria_pressed: !cur_locked,
+                    onclick: move |_| {
+                        let mut prefs = ctx.prefs.peek().clone();
+                        prefs.hue_locked = false;
+                        prefs.set_hue(prefs.accent_hue.wrapping_add(73));
+                        ctx.on_change.call(prefs);
+                    },
+                    "Auto"
+                }
+            }
+            div { class: "account-caption", "Zoom" }
+            div { class: "account-zoom", role: "group", aria_label: "Interface zoom",
+                button {
+                    r#type: "button",
+                    class: "account-choice",
+                    aria_label: "Zoom out",
+                    onclick: move |_| {
+                        let mut prefs = ctx.prefs.peek().clone();
+                        prefs.zoom_out();
+                        ctx.on_change.call(prefs);
+                    },
+                    "−"
+                }
+                button {
+                    r#type: "button",
+                    class: "account-choice",
+                    title: "Reset zoom to 100%",
+                    onclick: move |_| {
+                        let mut prefs = ctx.prefs.peek().clone();
+                        prefs.reset_zoom();
+                        ctx.on_change.call(prefs);
+                    },
+                    "{cur_zoom}%"
+                }
+                button {
+                    r#type: "button",
+                    class: "account-choice",
+                    aria_label: "Zoom in",
+                    onclick: move |_| {
+                        let mut prefs = ctx.prefs.peek().clone();
+                        prefs.zoom_in();
+                        ctx.on_change.call(prefs);
+                    },
+                    "+"
                 }
             }
         }
@@ -1249,15 +1382,19 @@ pub fn Header(
     #[allow(unused_variables)] icon: String,
     session: Option<SessionInfo>,
     nav_tabs: Vec<(String, String)>,
+    #[props(default)] nav_icons: Vec<(String, String)>,
     #[props(default)] create_tabs: Vec<(String, String, String)>,
     #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
     active_section: String,
+    #[props(default = false)] rail_collapsed: bool,
+    #[props(default)] on_toggle_rail: Option<EventHandler<()>>,
     on_tab: EventHandler<String>,
     on_open_services: EventHandler<()>,
     on_open_palette: EventHandler<()>,
 ) -> Element {
     let mut mobile_open = use_signal(|| false);
+    let mut acct_sub = use_signal(|| false);
     use_effect(use_reactive((&active_section,), |_| {
         reveal_active_tab("#site-sections > .on");
     }));
@@ -1280,54 +1417,128 @@ pub fn Header(
         .map(|(k, _)| k.clone())
         .unwrap_or_else(|| "overview".to_owned());
 
+    let looks_summary = try_consume_context::<UiPrefsCtx>()
+        .map(|ctx| {
+            let p = ctx.prefs.read();
+            format!("{} · {}", p.style.label(), p.theme.as_str())
+        })
+        .unwrap_or_default();
+
+    let resolve_icon = |key: &str| -> String {
+        nav_icons
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, ic)| ic.clone())
+            .unwrap_or_else(|| nav_icon_for(key).to_owned())
+    };
+
     rsx! {
-        header {
-            button {
-                r#type: "button",
-                class: "site-logo site-switch-btn",
-                aria_label: "Switch website",
-                title: "Switch website",
-                onclick: move |_| on_open_services.call(()),
-                dangerous_inner_html: "{BRESILLA_LOGO_SVG}"
+        if mobile_open() {
+            div {
+                class: "rail-backdrop",
+                onclick: move |_| mobile_open.set(false),
             }
-            a {
-                href: "/",
-                onclick: move |e| {
-                    e.prevent_default();
-                    on_tab.call(first_tab.clone());
-                },
-                "{title}"
+        }
+        header { class: if rail_collapsed { "site-rail collapsed" } else { "site-rail" },
+            div { class: "rail-head",
+                button {
+                    r#type: "button",
+                    class: "site-nav-toggle",
+                    aria_label: "Main navigation",
+                    aria_controls: "site-sections",
+                    aria_expanded: if mobile_open() { "true" } else { "false" },
+                    onclick: move |_| mobile_open.set(!mobile_open()),
+                    "☰"
+                }
+                button {
+                    r#type: "button",
+                    class: "site-logo site-switch-btn",
+                    aria_label: "Switch website",
+                    title: "Switch website",
+                    onclick: move |_| on_open_services.call(()),
+                    dangerous_inner_html: "{BRESILLA_LOGO_SVG}"
+                }
+                a {
+                    class: "rail-brand",
+                    href: "/",
+                    onclick: move |e| {
+                        e.prevent_default();
+                        mobile_open.set(false);
+                        on_tab.call(first_tab.clone());
+                    },
+                    "{title}"
+                }
+                if let Some(toggle) = on_toggle_rail {
+                    button {
+                        r#type: "button",
+                        class: "rail-collapse-btn",
+                        aria_label: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+                        title: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+                        onclick: move |_| toggle.call(()),
+                        Icon { name: "sidebar".to_owned(), size: 15 }
+                    }
+                }
             }
-            button {
-                r#type: "button",
-                class: "site-nav-toggle",
-                aria_label: "Main navigation",
-                aria_controls: "site-sections",
-                aria_expanded: if mobile_open() { "true" } else { "false" },
-                onclick: move |_| mobile_open.set(!mobile_open()),
-                "☰"
-            }
+
             nav { id: "site-sections", aria_label: "Main navigation",
                 for (key, label) in nav_tabs {
                     {
                         let k = key.clone();
+                        let ic = resolve_icon(&key);
                         let cls = if active_section == key { "on" } else { "" };
                         rsx! {
                             button {
                                 r#type: "button",
                                 class: "{cls}",
+                                title: "{label}",
                                 aria_current: if active_section == key { "location" },
                                 onclick: move |_| {
                                     mobile_open.set(false);
                                     on_tab.call(k.clone());
                                 },
+                                Icon { name: ic, size: 16 }
                                 span { class: "label", "{label}" }
                             }
                         }
                     }
                 }
             }
+
+            if !user_label.is_empty() && !create_tabs.is_empty() {
+                div { class: "rail-create",
+                    details { class: "site-account nav-create",
+                        summary { aria_label: "Create new", title: "Create…",
+                            Icon { name: "plus".to_owned(), size: 16 }
+                            span { class: "label", "Create" }
+                            Icon { name: "chevron-right".to_owned(), size: 13, class: "rail-chev".to_owned() }
+                        }
+                        div {
+                            for (ckey, clabel, cicon) in create_tabs {
+                                {
+                                    let k = ckey.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "item",
+                                            aria_current: if active_tab == k { "page" },
+                                            onclick: move |_| {
+                                                close_account_menus();
+                                                mobile_open.set(false);
+                                                on_tab.call(k.clone());
+                                            },
+                                            Icon { name: cicon.clone(), size: 14 }
+                                            span { "{clabel}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             div { class: "site-signal", aria_hidden: "true" }
+
             div { class: "who",
                 button {
                     r#type: "button",
@@ -1335,82 +1546,112 @@ pub fn Header(
                     title: "Command palette (Ctrl+K or /)",
                     aria_label: "Open command palette",
                     onclick: move |_| on_open_palette.call(()),
-                    Icon { name: "search".to_owned(), size: 13 }
-                    span { "Search" }
+                    Icon { name: "search".to_owned(), size: 15 }
+                    span { class: "label", "Search" }
                     kbd { "Ctrl K" }
                 }
                 if !user_label.is_empty() {
-                    if !create_tabs.is_empty() {
-                        details { class: "site-account nav-create",
-                            summary { aria_label: "Create new", title: "Create…",
-                                Icon { name: "plus".to_owned(), size: 16 }
-                            }
-                            div {
-                                for (ckey, clabel, cicon) in create_tabs {
-                                    {
-                                        let k = ckey.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                class: "item",
-                                                aria_current: if active_tab == k { "page" },
-                                                onclick: move |_| on_tab.call(k.clone()),
-                                                Icon { name: cicon.clone(), size: 14 }
-                                                span { "{clabel}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    details { class: "site-account",
-                        summary { aria_label: "{user_label} account", title: "Account, theme & style",
-                            Icon { name: "user".to_owned(), size: 18 }
+                    details {
+                        class: "site-account rail-account",
+                        ontoggle: move |_| {
+                            acct_sub.set(false);
+                        },
+                        summary { aria_label: "{user_label} account", title: "{user_label}",
+                            Icon { name: "user".to_owned(), size: 16 }
+                            span { class: "label", "{user_label}" }
+                            Icon { name: "chevron-right".to_owned(), size: 13, class: "rail-chev".to_owned() }
                         }
                         div {
-                            span { class: "mute", "{user_label}" }
-                            hr { class: "acct-sep" }
-                            AccountAppearance {}
-                            if !account_tabs.is_empty() {
+                            if acct_sub() {
+                                div { class: "acct-sub-head",
+                                    button {
+                                        r#type: "button",
+                                        class: "acct-back-btn",
+                                        "data-keep-open": "1",
+                                        aria_label: "Back to account menu",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            acct_sub.set(false);
+                                        },
+                                        Icon { name: "chevron-left".to_owned(), size: 15 }
+                                    }
+                                    span { class: "acct-sub-title", "Looks" }
+                                }
                                 hr { class: "acct-sep" }
-                                for (akey, alabel) in account_tabs {
-                                    {
-                                        let k = akey.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                class: "item",
-                                                aria_current: if active_tab == k { "page" },
-                                                onclick: move |_| on_tab.call(k.clone()),
-                                                Icon { name: match akey.as_str() {
-                                                    "ssh" | "sshkeys" | "tokens" | "keys" => "key",
-                                                    "stars" => "star",
-                                                    "search" => "search",
-                                                    "admin" | "ops" | "inspector" => "shield",
-                                                    "mirrors" | "radicle" => "repo",
-                                                    _ => "settings",
-                                                }.to_owned(), size: 14 }
-                                                span { "{alabel}" }
+                                AccountAppearance {}
+                            } else {
+                                span { class: "mute acct-user", "{user_label}" }
+                                hr { class: "acct-sep" }
+                                button {
+                                    r#type: "button",
+                                    class: "item acct-sub-trigger",
+                                    "data-keep-open": "1",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        acct_sub.set(true);
+                                    },
+                                    Icon { name: "palette".to_owned(), size: 14 }
+                                    span { "Looks" }
+                                    if !looks_summary.is_empty() {
+                                        span { class: "acct-sub-val", "{looks_summary}" }
+                                    }
+                                    Icon { name: "chevron-right".to_owned(), size: 14, class: "acct-sub-chev".to_owned() }
+                                }
+                                if !account_tabs.is_empty() {
+                                    hr { class: "acct-sep" }
+                                    for (akey, alabel) in account_tabs {
+                                        {
+                                            let k = akey.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "item",
+                                                    aria_current: if active_tab == k { "page" },
+                                                    onclick: move |_| {
+                                                        close_account_menus();
+                                                        mobile_open.set(false);
+                                                        on_tab.call(k.clone());
+                                                    },
+                                                    Icon { name: match akey.as_str() {
+                                                        "ssh" | "sshkeys" | "tokens" | "keys" => "key",
+                                                        "stars" => "star",
+                                                        "search" => "search",
+                                                        "admin" | "ops" | "inspector" => "shield",
+                                                        "mirrors" | "radicle" => "repo",
+                                                        _ => "settings",
+                                                    }.to_owned(), size: 14 }
+                                                    span { "{alabel}" }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            hr { class: "acct-sep" }
-                            a { class: "item", href: "{sign_out_url}",
-                                Icon { name: "sign-out".to_owned(), size: 14 }
-                                "Sign out"
+                                hr { class: "acct-sep" }
+                                a { class: "item", href: "{sign_out_url}",
+                                    Icon { name: "sign-out".to_owned(), size: 14 }
+                                    "Sign out"
+                                }
                             }
                         }
                     }
                 } else {
-                    a { class: "item", href: "{login_url}", "Sign in" }
-                    details { class: "site-account",
-                        summary { aria_label: "Theme & style", title: "Theme & style",
-                            Icon { name: "palette".to_owned(), size: 18 }
+                    a { class: "item rail-signin", href: "{login_url}", title: "Sign in",
+                        Icon { name: "user".to_owned(), size: 16 }
+                        span { class: "label", "Sign in" }
+                    }
+                    details { class: "site-account rail-account",
+                        summary { aria_label: "Looks", title: "Looks",
+                            Icon { name: "palette".to_owned(), size: 16 }
+                            span { class: "label", "Looks" }
+                            Icon { name: "chevron-right".to_owned(), size: 13, class: "rail-chev".to_owned() }
                         }
-                        div { AccountAppearance {} }
+                        div {
+                            div { class: "acct-sub-head",
+                                span { class: "acct-sub-title", "Looks" }
+                            }
+                            hr { class: "acct-sep" }
+                            AccountAppearance {}
+                        }
                     }
                 }
             }

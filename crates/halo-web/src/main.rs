@@ -61,6 +61,7 @@ fn load_prefs() -> UiPrefs {
         prefs.set_hue(hue);
     }
     prefs.hue_locked = root.get_attribute("data-hue-lock").as_deref() == Some("1");
+    prefs.rail_collapsed = root.get_attribute("data-rail").as_deref() == Some("collapsed");
     if let Ok(zoom) = root.style().get_property_value("zoom")
         && let Ok(scale) = zoom.parse::<f64>()
     {
@@ -105,6 +106,11 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         let hue_str = prefs.accent_hue.to_string();
         let accent_mode = if prefs.hue_locked { "fixed" } else { "shuffle" };
         let hue_lock_str = if prefs.hue_locked { "1" } else { "0" };
+        let rail_str = if prefs.rail_collapsed {
+            "collapsed"
+        } else {
+            "expanded"
+        };
         if let Ok(Some(storage)) = win.local_storage() {
             if let Ok(json) = serde_json::to_string(prefs) {
                 let _ = storage.set_item("halo_prefs", &json);
@@ -114,6 +120,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             let _ = storage.set_item("accent-hue", &hue_str);
             let _ = storage.set_item("site-accent-mode", accent_mode);
             let _ = storage.set_item("site-zoom", &zoom_str);
+            let _ = storage.set_item("site-rail", rail_str);
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_style", style_str, 31_536_000);
@@ -125,11 +132,17 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         );
         write_shared_cookie(&win, "bresilla_accent_mode", accent_mode, 31_536_000);
         write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_rail", rail_str, 31_536_000);
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()
         {
             let _ = root.set_attribute("data-hue", &hue_str);
             let _ = root.set_attribute("data-hue-lock", hue_lock_str);
+            if prefs.rail_collapsed {
+                let _ = root.set_attribute("data-rail", "collapsed");
+            } else {
+                let _ = root.remove_attribute("data-rail");
+            }
             match prefs.theme {
                 ThemeMode::Light => {
                     let _ = root.set_attribute("data-theme", "light");
@@ -592,16 +605,39 @@ fn App() -> Element {
             plugin.nav_section(&current_tab)
         })
         .to_owned();
+    let nav_icons: Vec<(String, String)> = active_manifest
+        .as_ref()
+        .map(|m| {
+            m.commands
+                .iter()
+                .filter_map(|c| {
+                    c.target
+                        .strip_prefix("tab:")
+                        .map(|t| (t.to_owned(), c.icon.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let rail_collapsed = prefs().rail_collapsed;
+    let on_toggle_rail = move |_| {
+        let mut next = prefs.peek().clone();
+        next.rail_collapsed = !next.rail_collapsed;
+        apply_and_save_prefs(&next);
+        prefs.set(next);
+    };
     rsx! {
         Header {
             title: header_title,
             icon: header_icon,
             session: session(),
             nav_tabs: nav_tabs,
+            nav_icons: nav_icons,
             create_tabs: create_tabs,
             account_tabs: account_tabs,
             active_tab: current_tab.clone(),
             active_section,
+            rail_collapsed,
+            on_toggle_rail,
             on_tab: navigate_tab,
             on_open_services: move |_| palette.write().open_services(),
             on_open_palette: move |_| palette.write().open_palette(),
@@ -622,16 +658,18 @@ fn App() -> Element {
             toasts: toasts(),
             on_dismiss: move |id: u64| toasts.write().retain(|t| t.id != id),
         }
-        main {
-            "data-view": nav_seq() % 2,
-            if let Some(plugin) = registry.get(&app_id) {
-                {plugin.render(web_host, on_flash)}
-            } else if active_manifest.is_some() {
-                ExternalPluginView { host: web_host, on_flash: on_flash }
-            } else {
-                div { class: "card",
-                    h2 { "Plugin \"{app_id}\" is not loaded" }
-                    p { class: "mute", "Enable its Cargo plugin feature or attach it as an external plugin (--plugin / HALO_PLUGINS_DIR)." }
+        div { class: "site-stage",
+            main {
+                "data-view": nav_seq() % 2,
+                if let Some(plugin) = registry.get(&app_id) {
+                    {plugin.render(web_host, on_flash)}
+                } else if active_manifest.is_some() {
+                    ExternalPluginView { host: web_host, on_flash: on_flash }
+                } else {
+                    div { class: "card",
+                        h2 { "Plugin \"{app_id}\" is not loaded" }
+                        p { class: "mute", "Enable its Cargo plugin feature or attach it as an external plugin (--plugin / HALO_PLUGINS_DIR)." }
+                    }
                 }
             }
         }

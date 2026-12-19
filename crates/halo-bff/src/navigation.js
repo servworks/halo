@@ -16,7 +16,8 @@
     if (!target.matches("button, a")) return;
     const group = target.parentElement;
     const account = target.closest("details.site-account[open]");
-    const compact = group.matches(".site-nav-toggle[aria-expanded=true] + nav");
+    const railNav = group.matches("header.site-rail > nav");
+    const compact = railNav || group.matches(".site-nav-toggle[aria-expanded=true] + nav");
     if (vertical && group.matches(".account-styles,.account-modes")) {
       const peer = key === "ArrowDown" ? group.nextElementSibling : group.previousElementSibling;
       if (peer?.matches(".account-styles,.account-modes")) {

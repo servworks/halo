@@ -83,6 +83,8 @@ pub struct UiPrefs {
     #[serde(default)]
     pub hue_locked: bool,
     pub zoom_pct: u16,
+    #[serde(default)]
+    pub rail_collapsed: bool,
 }
 
 impl Default for UiPrefs {
@@ -93,6 +95,7 @@ impl Default for UiPrefs {
             accent_hue: 210,
             hue_locked: false,
             zoom_pct: 100,
+            rail_collapsed: false,
         }
     }
 }
