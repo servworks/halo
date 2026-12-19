@@ -29,8 +29,10 @@ main .cast-switch button[aria-pressed=true] { border-color: var(--accent); font-
 .cast-project svg, .cast-branch svg { flex: none; color: var(--mute); }
 .cast-folder span, .cast-project a, .cast-branch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cast-project a { color: var(--fg); }
-.cast-project a, .cast-result { text-decoration: none; }
-.cast-project a:hover, a.cast-result:hover { color: var(--accent-ink); text-decoration: underline; }
+.cast-project a, .cast-result, .cast-result-link { text-decoration: none; }
+.cast-project a:hover, a.cast-result:hover, a.cast-result-link:hover { color: var(--accent-ink); text-decoration: underline; }
+.cast-result-link { display: inline-flex; align-items: center; gap: var(--s3); color: inherit; }
+.cast-result button.small { min-height: 24px; padding: 0 8px; font-size: var(--site-font-tiny); }
 .cast-branch { grid-area: branch; padding-left: 25px; color: var(--mute); font-size: var(--site-font-tiny); flex-wrap: wrap; }
 .cast-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-family: var(--mono); font-size: var(--site-font-tiny); font-weight: 500; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); white-space: nowrap; }
 .cast-tag svg { color: var(--accent-ink); flex: none; }
@@ -44,6 +46,13 @@ main .cast-switch button[aria-pressed=true] { border-color: var(--accent); font-
 .cast-queue td { min-width: 0; }
 .cast-queue td.num { white-space: nowrap; }
 .cast-queue .empty { padding: var(--s4); }
+section.cast-queue > h3 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+section.cast-queue > h3 .note { margin-left: 0; }
+section.cast-queue > h3 .actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+section.cast-queue > h3 .actions button.small { min-height: 26px; padding: 0 9px; font-size: var(--site-font-tiny); }
+.cast-queue td .actions { display: inline-flex; align-items: center; flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
+.cast-pub-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: var(--site-font-tiny); }
+.cast-pub-row button.small { min-height: 24px; padding: 0 8px; font-size: var(--site-font-tiny); }
 .grid.cast-stats { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); }
 .cast-stats dd { overflow-wrap: anywhere; }
 @media (max-width: 1060px) {
@@ -226,7 +235,7 @@ pre.log { font-size: var(--site-font-small); line-height: 1.5; max-height: none;
 @media (max-width: 1060px), (any-pointer: coarse) {
   .wf-row, .log-group > summary { box-sizing: border-box; min-height: 44px; }
   .cast-chevron { margin-inline: 10px; }
-  .cast-project a, a.cast-result { padding-block: 6px; }
+  .cast-project a, a.cast-result, a.cast-result-link { padding-block: 6px; }
   .cast-branch { overflow-wrap: anywhere; }
   .cast-tools input[type=search] { flex-basis: 240px; }
   .cast-queue .prio-seg .prio-btn { min-width: 40px; min-height: 40px; }

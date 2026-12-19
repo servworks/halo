@@ -593,6 +593,18 @@ impl CastStore {
         api.post_empty(&url).await
     }
 
+    pub async fn override_publication<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        pub_id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/cast/publications/{}/override",
+            encode_segment(pub_id)
+        );
+        api.post_empty(&url).await
+    }
+
     pub async fn retry_failed_publications<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,

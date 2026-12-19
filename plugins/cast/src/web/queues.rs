@@ -764,8 +764,14 @@ pub fn QueuesPage(
                                         let n_b = repo.name.clone();
                                         let rid_open = detail.id.clone();
                                         let pid_retry = pub_item.id.clone();
+                                        let pid_override = pub_item.id.clone();
                                         let pid_cancel = pub_item.id.clone();
+                                        let is_pin_conflict = pub_item
+                                            .last_error
+                                            .as_deref()
+                                            .is_some_and(|e| e.contains("owned by"));
                                         let c_cancel = transport.clone();
+                                        let c_override = transport.clone();
                                         let c_retry = transport.clone();
                                         rsx! {
                                             tr { class: "open-row",
@@ -807,6 +813,26 @@ pub fn QueuesPage(
                                                 td { "data-label": "", class: "num",
                                                     if is_admin {
                                                         span { class: "actions",
+                                                            if pub_item.status == "failed" && is_pin_conflict {
+                                                                ConfirmButton {
+                                                                    label: "Override".to_owned(),
+                                                                    class: "small".to_owned(),
+                                                                    on_confirm: move |_| {
+                                                                        let client = c_override.clone();
+                                                                        let id = pid_override.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.override_publication(&client, &id).await {
+                                                                                Ok(res) => {
+                                                                                    queues.restart();
+                                                                                    on_flash.call(Flash::success(res.message));
+                                                                                }
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                            }
                                                             if pub_item.status == "failed" {
                                                                 button {
                                                                     r#type: "button",
@@ -875,8 +901,14 @@ pub fn QueuesPage(
                                             .as_deref()
                                             .map(|e| short_error(e, 240));
                                         let pid_retry = pub_item.id.clone();
+                                        let pid_override = pub_item.id.clone();
                                         let pid_cancel = pub_item.id.clone();
+                                        let is_pin_conflict = pub_item
+                                            .last_error
+                                            .as_deref()
+                                            .is_some_and(|e| e.contains("owned by"));
                                         let c_retry = transport.clone();
+                                        let c_override = transport.clone();
                                         let c_cancel = transport.clone();
                                         rsx! {
                                             tr {
@@ -901,6 +933,26 @@ pub fn QueuesPage(
                                                 td { "data-label": "", class: "num",
                                                     if is_admin {
                                                         span { class: "actions",
+                                                            if pub_item.status == "failed" && is_pin_conflict {
+                                                                ConfirmButton {
+                                                                    label: "Override".to_owned(),
+                                                                    class: "small".to_owned(),
+                                                                    on_confirm: move |_| {
+                                                                        let client = c_override.clone();
+                                                                        let id = pid_override.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.override_publication(&client, &id).await {
+                                                                                Ok(res) => {
+                                                                                    queues.restart();
+                                                                                    on_flash.call(Flash::success(res.message));
+                                                                                }
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                            }
                                                             if pub_item.status == "failed" {
                                                                 button {
                                                                     r#type: "button",

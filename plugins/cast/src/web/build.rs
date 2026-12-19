@@ -804,10 +804,17 @@ pub fn BuildDetailView(
                                                 if let Some(pp) = &pending_pub {
                                                     {
                                                         let pid = pp.id.clone();
+                                                        let pid_override = pp.id.clone();
                                                         let pid_cancel = pp.id.clone();
+                                                        let is_pin_conflict = pp
+                                                            .last_error
+                                                            .as_deref()
+                                                            .is_some_and(|e| e.contains("owned by"));
                                                         let c_pub = transport.clone();
+                                                        let c_pub_override = transport.clone();
                                                         let c_pub_cancel = transport.clone();
                                                         let r_pub = run_id.clone();
+                                                        let r_pub_override = run_id.clone();
                                                         let r_pub_cancel = run_id.clone();
                                                         let attempts_sfx = if pp.attempts > 0 {
                                                             format!(" (#{})", pp.attempts)
@@ -815,21 +822,64 @@ pub fn BuildDetailView(
                                                             String::new()
                                                         };
                                                         rsx! {
-                                                            " "
-                                                            span { class: "mute", "publish {pp.status}{attempts_sfx}" }
-                                                            if is_admin {
-                                                                if pp.status == "failed" {
-                                                                    " "
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "ghost small",
-                                                                        onclick: move |_| {
-                                                                            let client = c_pub.clone();
-                                                                            let id = pid.clone();
-                                                                            let run_ref = r_pub.clone();
+                                                            div { class: "cast-pub-row",
+                                                                span { class: "mute", "publish {pp.status}{attempts_sfx}" }
+                                                                if is_admin {
+                                                                    if pp.status == "failed" && is_pin_conflict {
+                                                                        ConfirmButton {
+                                                                            label: "Override".to_owned(),
+                                                                            class: "small".to_owned(),
+                                                                            on_confirm: move |_| {
+                                                                                let client = c_pub_override.clone();
+                                                                                let id = pid_override.clone();
+                                                                                let run_ref = r_pub_override.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.override_publication(&client, &id).await {
+                                                                                        Ok(res) => {
+                                                                                            st.load_run(&client, run_ref).await;
+                                                                                            store.write().active_run = st.active_run;
+                                                                                            on_flash.call(Flash::success(res.message));
+                                                                                        }
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if pp.status == "failed" {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "ghost small",
+                                                                            onclick: move |_| {
+                                                                                let client = c_pub.clone();
+                                                                                let id = pid.clone();
+                                                                                let run_ref = r_pub.clone();
+                                                                                spawn(async move {
+                                                                                    let mut st = store.read().clone();
+                                                                                    match st.retry_publication(&client, &id).await {
+                                                                                        Ok(res) => {
+                                                                                            st.load_run(&client, run_ref).await;
+                                                                                            store.write().active_run = st.active_run;
+                                                                                            on_flash.call(Flash::success(res.message));
+                                                                                        }
+                                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                    }
+                                                                                });
+                                                                            },
+                                                                            "Retry"
+                                                                        }
+                                                                    }
+                                                                    ConfirmButton {
+                                                                        label: "Cancel".to_owned(),
+                                                                        class: "danger small".to_owned(),
+                                                                        on_confirm: move |_| {
+                                                                            let client = c_pub_cancel.clone();
+                                                                            let id = pid_cancel.clone();
+                                                                            let run_ref = r_pub_cancel.clone();
                                                                             spawn(async move {
                                                                                 let mut st = store.read().clone();
-                                                                                match st.retry_publication(&client, &id).await {
+                                                                                match st.cancel_publication(&client, &id).await {
                                                                                     Ok(res) => {
                                                                                         st.load_run(&client, run_ref).await;
                                                                                         store.write().active_run = st.active_run;
@@ -838,29 +888,7 @@ pub fn BuildDetailView(
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
                                                                             });
-                                                                        },
-                                                                        "Retry"
-                                                                    }
-                                                                }
-                                                                " "
-                                                                ConfirmButton {
-                                                                    label: "Cancel".to_owned(),
-                                                                    class: "danger small".to_owned(),
-                                                                    on_confirm: move |_| {
-                                                                        let client = c_pub_cancel.clone();
-                                                                        let id = pid_cancel.clone();
-                                                                        let run_ref = r_pub_cancel.clone();
-                                                                        spawn(async move {
-                                                                            let mut st = store.read().clone();
-                                                                            match st.cancel_publication(&client, &id).await {
-                                                                                Ok(res) => {
-                                                                                    st.load_run(&client, run_ref).await;
-                                                                                    store.write().active_run = st.active_run;
-                                                                                    on_flash.call(Flash::success(res.message));
-                                                                                }
-                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                            }
-                                                                        });
+                                                                        }
                                                                     }
                                                                 }
                                                             }

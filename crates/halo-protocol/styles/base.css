@@ -1,9 +1,9 @@
 /* Base document layout and typography. */
-html { min-height: 100%; overscroll-behavior: none; background: var(--page);
+html { min-height: 100%; overflow-x: clip; overscroll-behavior: none; background: var(--page);
   scrollbar-color: color-mix(in srgb, var(--accent) 50%, transparent) transparent; accent-color: var(--accent); }
-body { margin: 0; min-height: 100vh; font: var(--site-font-size)/var(--site-line-height) var(--site-font); color: var(--fg);
+body { margin: 0; overflow-x: clip; font: var(--site-font-size)/var(--site-line-height) var(--site-font); color: var(--fg);
   background: var(--page); -webkit-font-smoothing: antialiased; }
-main { width: min(var(--site-page-width), calc(100% - 32px)); margin: 0 auto; padding: var(--s5) 0 var(--s8); box-sizing: border-box; }
+main { width: min(var(--site-page-width), calc(100% - 32px)); margin: 0 auto; padding: var(--s5) 0 var(--s6); box-sizing: border-box; }
 a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 ::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 

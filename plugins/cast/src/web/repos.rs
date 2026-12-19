@@ -614,35 +614,37 @@ fn RepoBrowser(
                                             let c_cancel = transport.clone();
                                             let took = fmt_took(b.started_at.as_deref(), b.finished_at.as_deref(), b_active);
                                             rsx! {
-                                                a { class: "cast-result", href: "#tab=build:{b.id}:{repo.full_name}", onclick: move |e| {
-                                                        e.prevent_default();
-                                                        route.set(build_target.clone());
-                                                    },
-                                                    "{run_label(b.number, &b.id)}"
-                                                    Badge { label: b.status.clone(), tone: status_tone(&b.status) }
-                                                }
-                                                span { class: "cast-duration", "{took}" }
-                                                time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(b.started_at.as_deref().unwrap_or(&b.created_at))}" }
-                                                if is_admin && b_active {
-                                                    ConfirmButton {
-                                                        label: "Cancel".to_owned(),
-                                                        class: "danger small".to_owned(),
-                                                        on_confirm: move |_| {
-                                                            let client = c_cancel.clone();
-                                                            let id = bid_cancel.clone();
-                                                            spawn(async move {
-                                                                let mut st = store.read().clone();
-                                                                match st.cancel_run(&client, &id).await {
-                                                                    Ok(res) => {
-                                                                        store.write().overview = st.overview;
-                                                                        on_flash.call(Flash::success(res.message));
+                                                div { class: "cast-result",
+                                                    a { class: "cast-result-link", href: "#tab=build:{b.id}:{repo.full_name}", onclick: move |e| {
+                                                            e.prevent_default();
+                                                            route.set(build_target.clone());
+                                                        },
+                                                        "{run_label(b.number, &b.id)}"
+                                                        Badge { label: b.status.clone(), tone: status_tone(&b.status) }
+                                                    }
+                                                    if is_admin && b_active {
+                                                        ConfirmButton {
+                                                            label: "Cancel".to_owned(),
+                                                            class: "danger small".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c_cancel.clone();
+                                                                let id = bid_cancel.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.cancel_run(&client, &id).await {
+                                                                        Ok(res) => {
+                                                                            store.write().overview = st.overview;
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
                                                                     }
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
+                                                                });
+                                                            }
                                                         }
                                                     }
                                                 }
+                                                span { class: "cast-duration", "{took}" }
+                                                time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(b.started_at.as_deref().unwrap_or(&b.created_at))}" }
                                             }
                                         }
                                     } else {

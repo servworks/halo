@@ -358,6 +358,10 @@ impl HaloBffPlugin for CastPlugin {
                 post(cast_retry_publication),
             )
             .route(
+                "/bff/v1/cast/publications/{id}/override",
+                post(cast_override_publication),
+            )
+            .route(
                 "/bff/v1/cast/publications/{id}/cancel",
                 post(cast_cancel_publication),
             )
@@ -1506,6 +1510,18 @@ async fn cast_retry_publication(
         return Err(BffError::bad_request("invalid publication identifier"));
     }
     Ok(Json(state.backend.retry_publication(&id).await?))
+}
+
+async fn cast_override_publication(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid publication identifier"));
+    }
+    Ok(Json(state.backend.override_publication(&id).await?))
 }
 
 async fn cast_cancel_failed_publications(
@@ -4286,6 +4302,54 @@ impl CastBackend {
             message: format!("publication {pub_id} requeued"),
             redirect: None,
         })
+    }
+
+    pub async fn override_publication(&self, pub_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/publications/{}/override",
+            self.base_url,
+            encode_segment(pub_id)
+        );
+        match send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await {
+            Ok(_) => Ok(ActionResult {
+                ok: true,
+                message: format!("overrode pin claim and requeued upload {pub_id}"),
+                redirect: None,
+            }),
+            Err(err) if matches!(err.0.status, 404 | 405) => {
+                // Fallback for older cast servers: release matching pin claim then retry.
+                let page = self
+                    .list_publications(&PublicationsListQuery {
+                        status: Some("failed".to_owned()),
+                        limit: Some(200),
+                        ..Default::default()
+                    })
+                    .await
+                    .ok();
+                if let Some(pin_name) = page
+                    .into_iter()
+                    .flat_map(|p| p.items)
+                    .find(|p| p.id == pub_id)
+                    .and_then(|p| p.pin_name)
+                {
+                    let claims = self.list_pins().await.unwrap_or_default();
+                    for claim in claims
+                        .into_iter()
+                        .filter(|c| c.pin_name.as_deref() == Some(pin_name.as_str()))
+                    {
+                        let _ = self.delete_pin(&claim.key).await;
+                    }
+                }
+                let _ = self.retry_publication(pub_id).await?;
+                Ok(ActionResult {
+                    ok: true,
+                    message: format!("released pin claim and requeued upload {pub_id}"),
+                    redirect: None,
+                })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn cancel_failed_publications(
