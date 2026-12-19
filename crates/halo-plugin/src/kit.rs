@@ -3,8 +3,8 @@
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{
-    HaloTransportExt, PaletteItem, PaletteKind, PaletteMode, PaletteState, StylePreset, ThemeMode,
-    UiPrefs,
+    HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteMode, PaletteState, StylePreset,
+    ThemeMode, UiPrefs,
     format::{bar_state, format_relative_time},
 };
 use halo_protocol::{
@@ -1257,6 +1257,7 @@ fn AccountAppearance() -> Element {
     let current = ctx.prefs.read();
     let cur_style = current.style;
     let cur_theme = current.theme;
+    let cur_nav = current.nav_layout;
     let cur_hue = current.accent_hue;
     let cur_locked = current.hue_locked;
     let cur_zoom = current.zoom_pct;
@@ -1301,6 +1302,21 @@ fn AccountAppearance() -> Element {
                             ctx.on_change.call(prefs);
                         },
                         "{mode.as_str()}"
+                    }
+                }
+            }
+            div { class: "account-caption", "Navigation" }
+            div { class: "account-nav-mode", role: "group", aria_label: "Navigation bar position",
+                for layout in [NavLayout::Top, NavLayout::Side] {
+                    button {
+                        r#type: "button", class: "account-choice",
+                        aria_pressed: cur_nav == layout,
+                        onclick: move |_| {
+                            let mut prefs = ctx.prefs.peek().clone();
+                            prefs.nav_layout = layout;
+                            ctx.on_change.call(prefs);
+                        },
+                        "{layout.as_str()}"
                     }
                 }
             }
@@ -1387,6 +1403,7 @@ pub fn Header(
     #[props(default)] account_tabs: Vec<(String, String)>,
     active_tab: String,
     active_section: String,
+    #[props(default)] nav_layout: NavLayout,
     #[props(default = false)] rail_collapsed: bool,
     #[props(default)] on_toggle_rail: Option<EventHandler<()>>,
     on_tab: EventHandler<String>,
@@ -1431,6 +1448,197 @@ pub fn Header(
             .map(|(_, ic)| ic.clone())
             .unwrap_or_else(|| nav_icon_for(key).to_owned())
     };
+
+    let account_menu_body = rsx! {
+        if acct_sub() {
+            div { class: "acct-sub-head",
+                button {
+                    r#type: "button",
+                    class: "acct-back-btn",
+                    "data-keep-open": "1",
+                    aria_label: "Back to account menu",
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        acct_sub.set(false);
+                    },
+                    Icon { name: "chevron-left".to_owned(), size: 15 }
+                }
+                span { class: "acct-sub-title", "Looks" }
+            }
+            hr { class: "acct-sep" }
+            AccountAppearance {}
+        } else {
+            span { class: "mute acct-user", "{user_label}" }
+            hr { class: "acct-sep" }
+            button {
+                r#type: "button",
+                class: "item acct-sub-trigger",
+                "data-keep-open": "1",
+                onclick: move |e| {
+                    e.stop_propagation();
+                    acct_sub.set(true);
+                },
+                Icon { name: "palette".to_owned(), size: 14 }
+                span { "Looks" }
+                if !looks_summary.is_empty() {
+                    span { class: "acct-sub-val", "{looks_summary}" }
+                }
+                Icon { name: "chevron-right".to_owned(), size: 14, class: "acct-sub-chev".to_owned() }
+            }
+            if !account_tabs.is_empty() {
+                hr { class: "acct-sep" }
+                for (akey, alabel) in account_tabs {
+                    {
+                        let k = akey.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "item",
+                                aria_current: if active_tab == k { "page" },
+                                onclick: move |_| {
+                                    close_account_menus();
+                                    mobile_open.set(false);
+                                    on_tab.call(k.clone());
+                                },
+                                Icon { name: match akey.as_str() {
+                                    "ssh" | "sshkeys" | "tokens" | "keys" => "key",
+                                    "stars" => "star",
+                                    "search" => "search",
+                                    "admin" | "ops" | "inspector" => "shield",
+                                    "mirrors" | "radicle" => "repo",
+                                    _ => "settings",
+                                }.to_owned(), size: 14 }
+                                span { "{alabel}" }
+                            }
+                        }
+                    }
+                }
+            }
+            hr { class: "acct-sep" }
+            a { class: "item", href: "{sign_out_url}",
+                Icon { name: "sign-out".to_owned(), size: 14 }
+                "Sign out"
+            }
+        }
+    };
+
+    if nav_layout == NavLayout::Top {
+        return rsx! {
+            header { class: "site-top",
+                button {
+                    r#type: "button",
+                    class: "site-logo site-switch-btn",
+                    aria_label: "Switch website",
+                    title: "Switch website",
+                    onclick: move |_| on_open_services.call(()),
+                    dangerous_inner_html: "{BRESILLA_LOGO_SVG}"
+                }
+                a {
+                    href: "/",
+                    onclick: move |e| {
+                        e.prevent_default();
+                        on_tab.call(first_tab.clone());
+                    },
+                    "{title}"
+                }
+                button {
+                    r#type: "button",
+                    class: "site-nav-toggle",
+                    aria_label: "Main navigation",
+                    aria_controls: "site-sections",
+                    aria_expanded: if mobile_open() { "true" } else { "false" },
+                    onclick: move |_| mobile_open.set(!mobile_open()),
+                    "☰"
+                }
+                nav { id: "site-sections", aria_label: "Main navigation",
+                    for (key, label) in nav_tabs {
+                        {
+                            let k = key.clone();
+                            let cls = if active_section == key { "on" } else { "" };
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "{cls}",
+                                    aria_current: if active_section == key { "location" },
+                                    onclick: move |_| {
+                                        mobile_open.set(false);
+                                        on_tab.call(k.clone());
+                                    },
+                                    span { class: "label", "{label}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "site-signal", aria_hidden: "true" }
+                div { class: "who",
+                    button {
+                        r#type: "button",
+                        class: "site-search-btn",
+                        title: "Command palette (Ctrl+K or /)",
+                        aria_label: "Open command palette",
+                        onclick: move |_| on_open_palette.call(()),
+                        Icon { name: "search".to_owned(), size: 13 }
+                        span { "Search" }
+                        kbd { "Ctrl K" }
+                    }
+                    if !user_label.is_empty() {
+                        if !create_tabs.is_empty() {
+                            details { class: "site-account nav-create",
+                                summary { aria_label: "Create new", title: "Create…",
+                                    Icon { name: "plus".to_owned(), size: 16 }
+                                }
+                                div {
+                                    for (ckey, clabel, cicon) in create_tabs {
+                                        {
+                                            let k = ckey.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "item",
+                                                    aria_current: if active_tab == k { "page" },
+                                                    onclick: move |_| {
+                                                        close_account_menus();
+                                                        on_tab.call(k.clone());
+                                                    },
+                                                    Icon { name: cicon.clone(), size: 14 }
+                                                    span { "{clabel}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        details {
+                            class: "site-account",
+                            ontoggle: move |_| {
+                                acct_sub.set(false);
+                            },
+                            summary { aria_label: "{user_label} account", title: "Account & Looks",
+                                Icon { name: "user".to_owned(), size: 18 }
+                            }
+                            div { {account_menu_body} }
+                        }
+                    } else {
+                        a { class: "item", href: "{login_url}", "Sign in" }
+                        details { class: "site-account",
+                            summary { aria_label: "Looks", title: "Looks",
+                                Icon { name: "palette".to_owned(), size: 18 }
+                            }
+                            div {
+                                div { class: "acct-sub-head",
+                                    span { class: "acct-sub-title", "Looks" }
+                                }
+                                hr { class: "acct-sep" }
+                                AccountAppearance {}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
 
     rsx! {
         if mobile_open() {
@@ -1561,78 +1769,7 @@ pub fn Header(
                             span { class: "label", "{user_label}" }
                             Icon { name: "chevron-right".to_owned(), size: 13, class: "rail-chev".to_owned() }
                         }
-                        div {
-                            if acct_sub() {
-                                div { class: "acct-sub-head",
-                                    button {
-                                        r#type: "button",
-                                        class: "acct-back-btn",
-                                        "data-keep-open": "1",
-                                        aria_label: "Back to account menu",
-                                        onclick: move |e| {
-                                            e.stop_propagation();
-                                            acct_sub.set(false);
-                                        },
-                                        Icon { name: "chevron-left".to_owned(), size: 15 }
-                                    }
-                                    span { class: "acct-sub-title", "Looks" }
-                                }
-                                hr { class: "acct-sep" }
-                                AccountAppearance {}
-                            } else {
-                                span { class: "mute acct-user", "{user_label}" }
-                                hr { class: "acct-sep" }
-                                button {
-                                    r#type: "button",
-                                    class: "item acct-sub-trigger",
-                                    "data-keep-open": "1",
-                                    onclick: move |e| {
-                                        e.stop_propagation();
-                                        acct_sub.set(true);
-                                    },
-                                    Icon { name: "palette".to_owned(), size: 14 }
-                                    span { "Looks" }
-                                    if !looks_summary.is_empty() {
-                                        span { class: "acct-sub-val", "{looks_summary}" }
-                                    }
-                                    Icon { name: "chevron-right".to_owned(), size: 14, class: "acct-sub-chev".to_owned() }
-                                }
-                                if !account_tabs.is_empty() {
-                                    hr { class: "acct-sep" }
-                                    for (akey, alabel) in account_tabs {
-                                        {
-                                            let k = akey.clone();
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "item",
-                                                    aria_current: if active_tab == k { "page" },
-                                                    onclick: move |_| {
-                                                        close_account_menus();
-                                                        mobile_open.set(false);
-                                                        on_tab.call(k.clone());
-                                                    },
-                                                    Icon { name: match akey.as_str() {
-                                                        "ssh" | "sshkeys" | "tokens" | "keys" => "key",
-                                                        "stars" => "star",
-                                                        "search" => "search",
-                                                        "admin" | "ops" | "inspector" => "shield",
-                                                        "mirrors" | "radicle" => "repo",
-                                                        _ => "settings",
-                                                    }.to_owned(), size: 14 }
-                                                    span { "{alabel}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                hr { class: "acct-sep" }
-                                a { class: "item", href: "{sign_out_url}",
-                                    Icon { name: "sign-out".to_owned(), size: 14 }
-                                    "Sign out"
-                                }
-                            }
-                        }
+                        div { {account_menu_body} }
                     }
                 } else {
                     a { class: "item rail-signin", href: "{login_url}", title: "Sign in",

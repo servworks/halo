@@ -245,6 +245,20 @@ impl PaletteState {
                 "action:theme:system",
             ),
             (
+                "act:nav-top",
+                "Navigation: Top bar",
+                "Place navigation across the top bar",
+                "sidebar",
+                "action:nav:top",
+            ),
+            (
+                "act:nav-side",
+                "Navigation: Left sidebar",
+                "Place navigation in the collapsible left rail",
+                "sidebar",
+                "action:nav:side",
+            ),
+            (
                 "act:zoom-in",
                 "Zoom In",
                 "Increase interface scale (+10%)",

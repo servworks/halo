@@ -1328,7 +1328,7 @@ main button.addfile-item:hover,
   display: flex;
   flex-direction: column;
   min-width: 0;
-  max-height: calc(100dvh - 2 * var(--s4));
+  max-height: calc(100dvh / var(--site-zoom, 1) - 2 * var(--s4));
   box-sizing: border-box;
   overflow: auto;
   border: 1px solid var(--line);
@@ -2728,7 +2728,7 @@ textarea { width: 100%; min-height: 120px; box-sizing: border-box; font-family: 
   top: 0.75rem;
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 1.5rem);
+  max-height: calc(100dvh / var(--site-zoom, 1) - 1.5rem);
   min-width: 0;
   border: 0;
   border-radius: 0;
@@ -3057,7 +3057,7 @@ textarea { width: 100%; min-height: 120px; box-sizing: border-box; font-family: 
   top: 0.75rem;
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 1.5rem);
+  max-height: calc(100dvh / var(--site-zoom, 1) - 1.5rem);
   min-width: 0;
   background: transparent;
   overflow: hidden;

@@ -348,7 +348,17 @@
     font-weight: 600;
     transition: color 140ms, background-color 140ms, box-shadow 140ms;
   }
-  & header nav > :is(a, button)::before {
+  & header:not(.site-rail) nav > :is(a, button)::before {
+    content: counter(slot, decimal-leading-zero) / "";
+    position: absolute;
+    left: 0;
+    writing-mode: vertical-rl;
+    rotate: 180deg;
+    font-size: 8px;
+    line-height: 1;
+    opacity: .65;
+  }
+  & header.site-rail nav > :is(a, button)::before {
     content: counter(slot, decimal-leading-zero) / "";
     position: absolute;
     right: 10px;
@@ -950,9 +960,9 @@
     background-color: var(--secondary-container); color: var(--on-secondary); border-color: transparent;
   }
   & :is(.account-appearance .account-choice, .theme-card) { border-color: transparent; }
-  & :is(.account-modes, .account-sample, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
-  & :is(.account-modes, .account-choice) { border-radius: var(--site-radius); }
-  & .account-modes [aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
+  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-sample, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
+  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-choice) { border-radius: var(--site-radius); }
+  & :is(.account-modes, .account-nav-mode) [aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
   & .account-styles .account-choice[aria-pressed=true] .account-sample { background-color: var(--raised); }
   & :is(.account-caption, .site-palette-group) { color: var(--primary); font-weight: 550; }
   & .site-account > div hr.acct-sep { border-color: transparent; }
@@ -1108,6 +1118,7 @@
   & svg:has(> .pixel-glyph) > :not(.pixel-glyph) { display: none; }
   & svg > .pixel-glyph { display: inline; }
   & header { border-bottom-color: var(--line-strong); }
+  & header.site-rail { border-right-color: var(--line-strong); }
   & header nav :is(a, button) {
     color: var(--mute);
     background-color: color-mix(in srgb, var(--px-ink) 5%, transparent);
@@ -1672,7 +1683,7 @@
     }
   }
   /* Keep the moving fill behind every label in the group. */
-  :root[data-style="material"] :is(header nav, .seg, .filter-pills, .account-modes) {
+  :root[data-style="material"] :is(header nav, .seg, .filter-pills, .account-modes, .account-nav-mode) {
     isolation: isolate;
     & > :is(button, a) {
       position: relative;
@@ -1705,6 +1716,7 @@
     }
   }
   :root[data-style="material"] header nav { --m3-track: var(--surface-highest); }
+  :root[data-style="material"] header.site-rail nav { --m3-track: transparent; }
   :root[data-style="material"] .filter-pills { --m3-track: var(--field); }
 }
 @media (prefers-reduced-motion: no-preference) {

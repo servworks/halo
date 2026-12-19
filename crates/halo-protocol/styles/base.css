@@ -1,5 +1,5 @@
 /* Base document layout and typography. */
-html { min-height: 100%; overflow-x: clip; overscroll-behavior: none; background: var(--page);
+html { overflow-x: clip; overscroll-behavior: none; background: var(--page);
   scrollbar-color: color-mix(in srgb, var(--accent) 50%, transparent) transparent; accent-color: var(--accent); }
 body { margin: 0; overflow-x: clip; font: var(--site-font-size)/var(--site-line-height) var(--site-font); color: var(--fg);
   background: var(--page); -webkit-font-smoothing: antialiased; }
@@ -393,7 +393,7 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 dialog.modal-backdrop:not([open]) { display: none; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 9000; display: flex; align-items: center; justify-content: center; padding: var(--s4);
   background: color-mix(in srgb, #000 52%, transparent); backdrop-filter: blur(3px); overflow-y: auto; }
-.modal-card { box-sizing: border-box; width: min(560px, 100%); max-height: calc(100dvh - 48px); overscroll-behavior: contain; overflow-y: auto; border: 1px solid var(--line-strong);
+.modal-card { box-sizing: border-box; width: min(560px, 100%); max-height: calc(100dvh / var(--site-zoom, 1) - 48px); overscroll-behavior: contain; overflow-y: auto; border: 1px solid var(--line-strong);
   border-radius: var(--site-radius-large); background: var(--raised); padding: var(--s5); box-shadow: var(--popup-shadow); }
 .modal-card.modal-wide { width: min(920px, 100%); }
 form.inline { display: inline; margin: 0; }

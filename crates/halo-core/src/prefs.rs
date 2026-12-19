@@ -74,6 +74,31 @@ impl StylePreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavLayout {
+    #[default]
+    Top,
+    Side,
+}
+
+impl NavLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Side => "side",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(Self::Top),
+            "side" | "left" | "rail" => Some(Self::Side),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiPrefs {
     pub theme: ThemeMode,
@@ -83,6 +108,8 @@ pub struct UiPrefs {
     #[serde(default)]
     pub hue_locked: bool,
     pub zoom_pct: u16,
+    #[serde(default)]
+    pub nav_layout: NavLayout,
     #[serde(default)]
     pub rail_collapsed: bool,
 }
@@ -95,6 +122,7 @@ impl Default for UiPrefs {
             accent_hue: 210,
             hue_locked: false,
             zoom_pct: 100,
+            nav_layout: NavLayout::Top,
             rail_collapsed: false,
         }
     }

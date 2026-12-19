@@ -6,7 +6,8 @@ mod registry;
 use dioxus::prelude::*;
 use external::ExternalPluginView;
 use halo_core::{
-    HaloTransportExt, PaletteItem, PaletteKind, PaletteState, StylePreset, ThemeMode, UiPrefs,
+    HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteState, StylePreset, ThemeMode,
+    UiPrefs,
 };
 use halo_plugin::{
     kit::{
@@ -61,6 +62,10 @@ fn load_prefs() -> UiPrefs {
         prefs.set_hue(hue);
     }
     prefs.hue_locked = root.get_attribute("data-hue-lock").as_deref() == Some("1");
+    prefs.nav_layout = root
+        .get_attribute("data-nav")
+        .and_then(|s| NavLayout::parse(&s))
+        .unwrap_or_default();
     prefs.rail_collapsed = root.get_attribute("data-rail").as_deref() == Some("collapsed");
     if let Ok(zoom) = root.style().get_property_value("zoom")
         && let Ok(scale) = zoom.parse::<f64>()
@@ -106,6 +111,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         let hue_str = prefs.accent_hue.to_string();
         let accent_mode = if prefs.hue_locked { "fixed" } else { "shuffle" };
         let hue_lock_str = if prefs.hue_locked { "1" } else { "0" };
+        let nav_str = prefs.nav_layout.as_str();
         let rail_str = if prefs.rail_collapsed {
             "collapsed"
         } else {
@@ -120,6 +126,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             let _ = storage.set_item("accent-hue", &hue_str);
             let _ = storage.set_item("site-accent-mode", accent_mode);
             let _ = storage.set_item("site-zoom", &zoom_str);
+            let _ = storage.set_item("site-nav", nav_str);
             let _ = storage.set_item("site-rail", rail_str);
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
@@ -132,12 +139,14 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         );
         write_shared_cookie(&win, "bresilla_accent_mode", accent_mode, 31_536_000);
         write_shared_cookie(&win, "bresilla_zoom", &zoom_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_nav", nav_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_rail", rail_str, 31_536_000);
         if let Some(doc) = win.document()
             && let Some(root) = doc.document_element()
         {
             let _ = root.set_attribute("data-hue", &hue_str);
             let _ = root.set_attribute("data-hue-lock", hue_lock_str);
+            let _ = root.set_attribute("data-nav", nav_str);
             if prefs.rail_collapsed {
                 let _ = root.set_attribute("data-rail", "collapsed");
             } else {
@@ -161,8 +170,10 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                     style.set_property("--accent", &format!("hsl({} 65% 50%)", prefs.accent_hue));
                 if prefs.zoom_pct == 100 {
                     let _ = style.remove_property("zoom");
+                    let _ = style.remove_property("--site-zoom");
                 } else {
                     let _ = style.set_property("zoom", &zoom_str);
+                    let _ = style.set_property("--site-zoom", &zoom_str);
                 }
             }
         }
@@ -594,6 +605,18 @@ fn App() -> Element {
             apply_and_save_prefs(&next);
             prefs.set(next);
         }
+        "nav:top" => {
+            let mut next = prefs();
+            next.nav_layout = NavLayout::Top;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "nav:side" => {
+            let mut next = prefs();
+            next.nav_layout = NavLayout::Side;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
         "shortcuts" => shortcuts_open.set(true),
         _ => {}
     };
@@ -618,6 +641,7 @@ fn App() -> Element {
                 .collect()
         })
         .unwrap_or_default();
+    let nav_layout = prefs().nav_layout;
     let rail_collapsed = prefs().rail_collapsed;
     let on_toggle_rail = move |_| {
         let mut next = prefs.peek().clone();
@@ -636,6 +660,7 @@ fn App() -> Element {
             account_tabs: account_tabs,
             active_tab: current_tab.clone(),
             active_section,
+            nav_layout,
             rail_collapsed,
             on_toggle_rail,
             on_tab: navigate_tab,

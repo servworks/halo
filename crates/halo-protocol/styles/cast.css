@@ -1,6 +1,6 @@
 /* Repository browser */
 .cast-browser { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: var(--s5); align-items: start; }
-.cast-tree { position: sticky; top: var(--s4); max-height: calc(100dvh - 2 * var(--s4)); overflow: auto; scrollbar-width: thin; }
+.cast-tree { position: sticky; top: var(--s4); max-height: calc(100dvh / var(--site-zoom, 1) - 2 * var(--s4)); overflow: auto; scrollbar-width: thin; }
 .cast-tree h3 { margin: 0; padding: 8px; color: var(--mute); font-size: var(--site-font-tiny); letter-spacing: .06em; text-transform: uppercase; }
 .cast-folder, .cast-dir > summary { display: flex; align-items: center; min-width: 0; gap: 6px; border-radius: var(--site-radius-small); cursor: pointer; }
 .cast-dir > summary { list-style: none; gap: 0; }

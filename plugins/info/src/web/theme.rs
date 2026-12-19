@@ -1,7 +1,7 @@
 //! Global appearance settings (`info.bresilla.com` → applies across all `*.bresilla.com` sites).
 
 use dioxus::prelude::*;
-use halo_core::{StylePreset, ThemeMode, UiPrefs};
+use halo_core::{NavLayout, StylePreset, ThemeMode, UiPrefs};
 use halo_plugin::kit::{Badge, Icon, PageBand, UiPrefsCtx};
 use halo_protocol::StatusTone;
 
@@ -40,6 +40,14 @@ pub fn ThemeView() -> Element {
         if let Some(c) = ctx {
             let mut next = c.prefs.peek().clone();
             next.theme = mode;
+            c.on_change.call(next);
+        }
+    };
+
+    let set_nav = move |layout: NavLayout| {
+        if let Some(c) = ctx {
+            let mut next = c.prefs.peek().clone();
+            next.nav_layout = layout;
             c.on_change.call(next);
         }
     };
@@ -139,6 +147,26 @@ pub fn ThemeView() -> Element {
                                             class: if active { "on" } else { "" },
                                             aria_pressed: "{active}",
                                             onclick: move |_| set_theme(mode),
+                                            "{lbl}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    label { "Navigation" }
+                    div { class: "row",
+                        span { class: "seg",
+                            for (layout, lbl) in [(NavLayout::Top, "Top bar"), (NavLayout::Side, "Left sidebar")] {
+                                {
+                                    let active = cur.nav_layout == layout;
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if active { "on" } else { "" },
+                                            aria_pressed: "{active}",
+                                            onclick: move |_| set_nav(layout),
                                             "{lbl}"
                                         }
                                     }
