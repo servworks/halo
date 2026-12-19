@@ -54,7 +54,11 @@ impl HaloWebPlugin for DeskWebPlugin {
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
-            "new-ticket" | "new-project" => "board",
+            "work" | "board" | "backlog" | "list" | "new-ticket" | "new-project" => "work",
+            "plan" | "cycles" | "roadmap" | "calendar" => "plan",
+            "insights" | "dashboard" | "reports" => "insights",
+            "inbox" | "triage" => "inbox",
+            "settings" => "settings",
             other => other,
         }
     }
@@ -272,7 +276,7 @@ fn DeskView(
                                     .unwrap_or_else(|| "Desk project".into()),
                                 icon: "kanban".into(),
                                 kind: PaletteKind::Entity,
-                                target: "tab:board".into(),
+                                target: "tab:work:board".into(),
                                 is_current: false,
                             })
                             .collect();
@@ -413,14 +417,37 @@ fn DeskView(
     let states = project_detail().map(|d| d.states).unwrap_or_default();
     let templates = project_detail().map(|d| d.templates).unwrap_or_default();
     let unread_count = inbox().iter().filter(|n| n.read_at.is_none()).count();
+    let triage_count = triage().len();
+    let ticket_count = tickets().len();
     let bump_reload = move |_| {
         let n = *reload_seq.peek() + 1;
         reload_seq.set(n);
     };
 
+    // Resolve top-level group + active sub-tab (supports direct aliases like `backlog` or `work:backlog`).
+    let (group, subtab) = match active_tab.as_str() {
+        "new-project" => ("new-project", ""),
+        "new-ticket" => ("new-ticket", ""),
+        "work" | "work:board" | "board" | "" => ("work", "board"),
+        "work:backlog" | "backlog" => ("work", "backlog"),
+        "work:list" | "list" => ("work", "list"),
+        "plan" | "plan:cycles" | "cycles" => ("plan", "cycles"),
+        "plan:roadmap" | "roadmap" => ("plan", "roadmap"),
+        "plan:calendar" | "calendar" => ("plan", "calendar"),
+        "insights" | "insights:dashboard" | "dashboard" => ("insights", "dashboard"),
+        "insights:reports" | "reports" => ("insights", "reports"),
+        "inbox" | "inbox:notifications" => ("inbox", "notifications"),
+        "inbox:triage" | "triage" => ("inbox", "triage"),
+        "settings" | "settings:general" => ("settings", "general"),
+        "settings:workflow" => ("settings", "workflow"),
+        "settings:automation" => ("settings", "automation"),
+        "settings:access" => ("settings", "access"),
+        _ => ("work", "board"),
+    };
+
     rsx! {
         div { class: "desk-shell",
-            // Top workspace toolbar
+            // Compact workspace bar + inline sub-group switcher
             div { class: "desk-bar",
                 select {
                     value: "{active_project}",
@@ -431,35 +458,125 @@ fn DeskView(
                     if projects().is_empty() { option { value: "", "No projects yet" } }
                     for p in projects() { option { value: "{p.key}", "{p.key} — {p.name}" } }
                 }
-                input {
-                    class: "desk-dql",
-                    placeholder: "DQL: priority>=high assignee:@me cf.env:prod component:api was-state:in-progress",
-                    value: "{dql_query}",
-                    oninput: move |e| dql_query.set(e.value()),
+                if group == "work" {
+                    div { class: "desk-subnav",
+                        button {
+                            class: if subtab == "board" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("work:board".to_owned()),
+                            "Board"
+                            span { class: "desk-subcount", "{ticket_count}" }
+                        }
+                        button {
+                            class: if subtab == "backlog" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("work:backlog".to_owned()),
+                            "Backlog"
+                        }
+                        button {
+                            class: if subtab == "list" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("work:list".to_owned()),
+                            "List"
+                        }
+                    }
+                } else if group == "plan" {
+                    div { class: "desk-subnav",
+                        button {
+                            class: if subtab == "cycles" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("plan:cycles".to_owned()),
+                            "Cycles"
+                        }
+                        button {
+                            class: if subtab == "roadmap" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("plan:roadmap".to_owned()),
+                            "Roadmap"
+                        }
+                        button {
+                            class: if subtab == "calendar" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("plan:calendar".to_owned()),
+                            "Calendar"
+                        }
+                    }
+                } else if group == "insights" {
+                    div { class: "desk-subnav",
+                        button {
+                            class: if subtab == "dashboard" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("insights:dashboard".to_owned()),
+                            "Dashboard"
+                        }
+                        button {
+                            class: if subtab == "reports" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("insights:reports".to_owned()),
+                            "Reports"
+                        }
+                    }
+                } else if group == "inbox" {
+                    div { class: "desk-subnav",
+                        button {
+                            class: if subtab == "notifications" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("inbox:notifications".to_owned()),
+                            "Notifications"
+                            if unread_count > 0 { span { class: "desk-subcount", "{unread_count}" } }
+                        }
+                        button {
+                            class: if subtab == "triage" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("inbox:triage".to_owned()),
+                            "Triage"
+                            if triage_count > 0 { span { class: "desk-subcount", "{triage_count}" } }
+                        }
+                    }
+                } else if group == "settings" {
+                    div { class: "desk-subnav",
+                        button {
+                            class: if subtab == "general" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("settings:general".to_owned()),
+                            "General"
+                        }
+                        button {
+                            class: if subtab == "workflow" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("settings:workflow".to_owned()),
+                            "Workflow"
+                        }
+                        button {
+                            class: if subtab == "automation" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("settings:automation".to_owned()),
+                            "Automation & Fields"
+                        }
+                        button {
+                            class: if subtab == "access" { "desk-subtab on" } else { "desk-subtab" },
+                            onclick: move |_| on_section.call("settings:access".to_owned()),
+                            "Access & Intake"
+                        }
+                    }
                 }
-                button { class: "fpill", onclick: move |_| dql_query.set("assignee:@me status:open".into()), "My Open" }
-                button { class: "fpill", onclick: move |_| dql_query.set("watcher:@me status:open".into()), "Watching" }
-                button { class: "fpill", onclick: move |_| dql_query.set("has:veco".into()), "Veco" }
-                button { class: "fpill", onclick: move |_| dql_query.set("has:cast".into()), "Cast CI" }
-                if !dql_query().is_empty() {
-                    button { class: "btn ghost sm", onclick: move |_| dql_query.set(String::new()), "Clear" }
+                div { style: "margin-left: auto; display: flex; align-items: center; gap: var(--s2);",
+                    span { class: if sse_live() { "pill ok" } else { "pill none" },
+                        if sse_live() { "LIVE" } else { "OFFLINE" }
+                    }
+                    button {
+                        class: "btn primary sm",
+                        onclick: move |_| on_section.call("new-ticket".to_owned()),
+                        Icon { name: "plus".to_owned(), size: 13 }
+                        " New Ticket"
+                    }
+                    button { class: "btn ghost sm", onclick: move |_| on_section.call("new-project".to_owned()), "New Project" }
                 }
-                span { class: if sse_live() { "pill ok" } else { "pill none" },
-                    if sse_live() { "LIVE" } else { "OFFLINE" }
-                }
-                button {
-                    class: "btn primary sm",
-                    onclick: move |_| on_section.call("new-ticket".to_owned()),
-                    Icon { name: "plus".to_owned(), size: 13 }
-                    " New Ticket"
-                }
-                button { class: "btn ghost sm", onclick: move |_| on_section.call("new-project".to_owned()), "New Project" }
             }
 
-            // Saved Views Bar
-            if !projects().is_empty() {
-                div { class: "tb",
-                    span { class: "mute", "Views:" }
+            // DQL Filter & Saved Views bar (shown only on Work views)
+            if group == "work" && !projects().is_empty() {
+                div { class: "desk-filter-bar",
+                    input {
+                        class: "desk-dql",
+                        placeholder: "Filter DQL: priority>=high assignee:@me cf.env:prod component:api",
+                        value: "{dql_query}",
+                        oninput: move |e| dql_query.set(e.value()),
+                    }
+                    button { class: "fpill", onclick: move |_| dql_query.set("assignee:@me status:open".into()), "My Open" }
+                    button { class: "fpill", onclick: move |_| dql_query.set("watcher:@me status:open".into()), "Watching" }
+                    button { class: "fpill", onclick: move |_| dql_query.set("has:veco".into()), "Veco" }
+                    button { class: "fpill", onclick: move |_| dql_query.set("has:cast".into()), "Cast CI" }
+                    if !dql_query().is_empty() {
+                        button { class: "btn ghost sm", onclick: move |_| dql_query.set(String::new()), "Clear" }
+                    }
                     for sv in saved_views() {
                         {
                             let qv = sv.query.clone();
@@ -489,35 +606,37 @@ fn DeskView(
                             }
                         }
                     }
-                    input {
-                        style: "width: 150px;",
-                        placeholder: "Save filter as...",
-                        value: "{save_view_name}",
-                        oninput: move |e| save_view_name.set(e.value()),
-                    }
-                    button {
-                        class: "btn ghost sm",
-                        onclick: {
-                            let tr = transport.clone();
-                            move |_| {
-                                let tr = tr.clone();
-                                let n = save_view_name();
-                                let q = dql_query();
-                                let pk = active_project();
-                                if n.trim().is_empty() { return; }
-                                spawn(async move {
-                                    let _ = tr.request_json(
-                                        "POST",
-                                        "/bff/v1/desk/views",
-                                        Some(json!({ "project_key": pk, "name": n, "query": q, "shared": true })),
-                                    ).await;
-                                    save_view_name.set(String::new());
-                                    let nxt = *reload_seq.peek() + 1;
-                                    reload_seq.set(nxt);
-                                });
-                            }
-                        },
-                        "Save View"
+                    if !dql_query().is_empty() {
+                        input {
+                            style: "width: 130px;",
+                            placeholder: "Save view as...",
+                            value: "{save_view_name}",
+                            oninput: move |e| save_view_name.set(e.value()),
+                        }
+                        button {
+                            class: "btn ghost sm",
+                            onclick: {
+                                let tr = transport.clone();
+                                move |_| {
+                                    let tr = tr.clone();
+                                    let n = save_view_name();
+                                    let q = dql_query();
+                                    let pk = active_project();
+                                    if n.trim().is_empty() { return; }
+                                    spawn(async move {
+                                        let _ = tr.request_json(
+                                            "POST",
+                                            "/bff/v1/desk/views",
+                                            Some(json!({ "project_key": pk, "name": n, "query": q, "shared": true })),
+                                        ).await;
+                                        save_view_name.set(String::new());
+                                        let nxt = *reload_seq.peek() + 1;
+                                        reload_seq.set(nxt);
+                                    });
+                                }
+                            },
+                            "Save"
+                        }
                     }
                 }
             }
@@ -559,7 +678,7 @@ fn DeskView(
                                                 let nxt = *reload_seq.peek() + 1;
                                                 reload_seq.set(nxt);
                                                 on_flash.call(Flash::success(format!("Created project {created_key}")));
-                                                on_section.call("board".to_owned());
+                                                on_section.call("work:board".to_owned());
                                             }
                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                         }
@@ -638,7 +757,7 @@ fn DeskView(
                                                     let nxt = *reload_seq.peek() + 1;
                                                     reload_seq.set(nxt);
                                                     on_flash.call(Flash::success(format!("Created {key}")));
-                                                    on_section.call("board".to_owned());
+                                                    on_section.call("work:board".to_owned());
                                                 }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
@@ -647,11 +766,11 @@ fn DeskView(
                                 },
                                 "Create Ticket"
                             }
-                            button { class: "btn ghost", onclick: move |_| on_section.call("board".to_owned()), "Cancel" }
+                            button { class: "btn ghost", onclick: move |_| on_section.call("work:board".to_owned()), "Cancel" }
                         }
                     }
                 }
-            } else if active_tab == "backlog" {
+            } else if group == "work" && subtab == "backlog" {
                 BacklogView {
                     transport: transport.clone(),
                     project: active_project(),
@@ -661,7 +780,7 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "list" {
+            } else if group == "work" && subtab == "list" {
                 ListView {
                     transport: transport.clone(),
                     tickets: tickets(),
@@ -671,7 +790,7 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "cycles" {
+            } else if group == "plan" && subtab == "cycles" {
                 CyclesView {
                     transport: transport.clone(),
                     project: active_project(),
@@ -679,7 +798,7 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "roadmap" {
+            } else if group == "plan" && subtab == "roadmap" {
                 RoadmapView {
                     transport: transport.clone(),
                     project: active_project(),
@@ -690,23 +809,23 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "reports" {
-                ReportsView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                }
-            } else if active_tab == "dashboard" {
-                DashboardView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                }
-            } else if active_tab == "calendar" {
+            } else if group == "plan" && subtab == "calendar" {
                 CalendarView {
                     tickets: tickets(),
                     milestones: milestones(),
                     on_open: move |k: String| open_ticket_key.set(Some(k)),
                 }
-            } else if active_tab == "triage" {
+            } else if group == "insights" && subtab == "reports" {
+                ReportsView {
+                    transport: transport.clone(),
+                    project: active_project(),
+                }
+            } else if group == "insights" {
+                DashboardView {
+                    transport: transport.clone(),
+                    project: active_project(),
+                }
+            } else if group == "inbox" && subtab == "triage" {
                 TriageView {
                     transport: transport.clone(),
                     items: triage(),
@@ -714,7 +833,7 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "inbox" {
+            } else if group == "inbox" {
                 InboxView {
                     transport: transport.clone(),
                     items: inbox(),
@@ -723,10 +842,11 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if active_tab == "settings" {
+            } else if group == "settings" {
                 SettingsView {
                     transport: transport.clone(),
                     detail: project_detail(),
+                    subtab: subtab.to_owned(),
                     on_refresh: bump_reload,
                     on_flash,
                 }

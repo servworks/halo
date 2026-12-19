@@ -279,6 +279,7 @@ pub fn InboxView(
 pub fn SettingsView(
     transport: BrowserTransport,
     detail: Option<ProjectDetail>,
+    subtab: String,
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
@@ -319,32 +320,82 @@ pub fn SettingsView(
     let enforce = pd.project.enforce_transitions != 0;
 
     rsx! {
-        // Overview & Export/Import
-        div { class: "card",
-            h3 { "Project Settings — {pd.project.key}" }
-            div { class: "tb",
-                span { class: "mute", "Repo Binding: " b { "{pd.project.repo_binding.clone().unwrap_or_else(|| \"(none)\".into())}" } }
-                button {
-                    class: if enforce { "fpill on" } else { "fpill" },
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            spawn(async move {
-                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(json!({ "enforce_transitions": !enforce }))).await;
-                                on_refresh.call(());
-                            });
-                        }
-                    },
-                    if enforce { "Strict Transitions: ON" } else { "Strict Transitions: OFF" }
+        if subtab == "general" || subtab.is_empty() {
+            // Overview & Export/Import
+            div { class: "card",
+                h3 { "Project Settings — {pd.project.key}" }
+                div { class: "tb",
+                    span { class: "mute", "Repo Binding: " b { "{pd.project.repo_binding.clone().unwrap_or_else(|| \"(none)\".into())}" } }
+                    button {
+                        class: if enforce { "fpill on" } else { "fpill" },
+                        onclick: {
+                            let tr = transport.clone();
+                            let pk = pkey.clone();
+                            move |_| {
+                                let tr = tr.clone();
+                                let pk = pk.clone();
+                                spawn(async move {
+                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(json!({ "enforce_transitions": !enforce }))).await;
+                                    on_refresh.call(());
+                                });
+                            }
+                        },
+                        if enforce { "Strict Transitions: ON" } else { "Strict Transitions: OFF" }
+                    }
+                    a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=csv", "Export CSV" }
+                    a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=json", "Export JSON" }
                 }
-                a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=csv", "Export CSV" }
-                a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=json", "Export JSON" }
+            }
+            div { class: "card",
+                h3 { "Import Tickets (CSV / Desk JSON / Jira JSON)" }
+                div { class: "tb",
+                    select {
+                        value: "{import_fmt}",
+                        onchange: move |e| import_fmt.set(e.value()),
+                        option { value: "csv", "CSV" }
+                        option { value: "json", "Desk JSON" }
+                        option { value: "jira", "Jira JSON" }
+                    }
+                    button {
+                        class: "btn primary sm",
+                        onclick: {
+                            let tr = transport.clone();
+                            let pk = pkey.clone();
+                            move |_| {
+                                let tr = tr.clone();
+                                let pk = pk.clone();
+                                let fmt = import_fmt();
+                                let raw = import_text();
+                                let payload = if fmt == "csv" {
+                                    Value::String(raw)
+                                } else {
+                                    serde_json::from_str(&raw).unwrap_or(Value::Null)
+                                };
+                                spawn(async move {
+                                    match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/import"), Some(json!({ "format": fmt, "payload": payload }))).await {
+                                        Ok(v) => {
+                                            import_text.set(String::new());
+                                            on_refresh.call(());
+                                            on_flash.call(Flash::success(format!("Imported {} tickets", v["imported_count"])));
+                                        }
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            }
+                        },
+                        "Run Import"
+                    }
+                }
+                textarea {
+                    rows: 5,
+                    placeholder: "Paste CSV or JSON payload here...",
+                    value: "{import_text}",
+                    oninput: move |e| import_text.set(e.value()),
+                }
             }
         }
 
+        if subtab == "workflow" {
         // Workflow States & Transitions
         div { class: "card",
             h3 { "Workflow States & Transition Rules" }
@@ -521,7 +572,9 @@ pub fn SettingsView(
                 }
             }
         }
+        }
 
+        if subtab == "automation" {
         // Custom Fields & Templates
         div { class: "card",
             h3 { "Custom Fields & Ticket Templates" }
@@ -603,9 +656,9 @@ pub fn SettingsView(
             }
         }
 
-        // Automations, SLA Policies, RBAC Members, Intake Forms, Import
+        // Automations & SLA Policies
         div { class: "card",
-            h3 { "Automations, SLAs, RBAC & Intake" }
+            h3 { "Automations & SLA Policies" }
             h4 { "Automation Rules ({pd.automations.len()})" }
             for r in &pd.automations {
                 div { class: "tb", b { "{r.name}" } span { class: "chip", "{r.trigger_event} → {r.action_type}" } }
@@ -682,7 +735,12 @@ pub fn SettingsView(
                     "Add SLA"
                 }
             }
+        }
+        }
 
+        if subtab == "access" {
+        div { class: "card",
+            h3 { "Project Members (RBAC) & Intake Forms" }
             h4 { "Project Members / RBAC ({pd.members.len()})" }
             for m in &pd.members {
                 div { class: "tb", b { "{m.principal}" } span { class: "chip", "{m.role}" } }
@@ -743,52 +801,7 @@ pub fn SettingsView(
                     "Create Intake Form"
                 }
             }
-
-            h4 { "Import Tickets (CSV / Desk JSON / Jira JSON)" }
-            div { class: "tb",
-                select {
-                    value: "{import_fmt}",
-                    onchange: move |e| import_fmt.set(e.value()),
-                    option { value: "csv", "CSV" }
-                    option { value: "json", "Desk JSON" }
-                    option { value: "jira", "Jira JSON" }
-                }
-                button {
-                    class: "btn primary sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let fmt = import_fmt();
-                            let raw = import_text();
-                            let payload = if fmt == "csv" {
-                                Value::String(raw)
-                            } else {
-                                serde_json::from_str(&raw).unwrap_or(Value::Null)
-                            };
-                            spawn(async move {
-                                match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/import"), Some(json!({ "format": fmt, "payload": payload }))).await {
-                                    Ok(v) => {
-                                        import_text.set(String::new());
-                                        on_refresh.call(());
-                                        on_flash.call(Flash::success(format!("Imported {} tickets", v["imported_count"])));
-                                    }
-                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                }
-                            });
-                        }
-                    },
-                    "Run Import"
-                }
-            }
-            textarea {
-                rows: 4,
-                placeholder: "Paste CSV or JSON payload here...",
-                value: "{import_text}",
-                oninput: move |e| import_text.set(e.value()),
-            }
+        }
         }
     }
 }
