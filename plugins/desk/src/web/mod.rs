@@ -10,7 +10,8 @@ mod reports;
 use crate::{
     protocol::{
         CycleWithMetrics, GitAccount, GitRepoListResponse, GitRepoOption, MilestoneWithMetrics,
-        NotificationItem, Project, ProjectDetail, SavedView, TicketDetail, TicketSummary,
+        NotificationItem, Project, ProjectDetail, SavedView, ServerSshKeyInfo, TicketDetail,
+        TicketSummary,
     },
     web::{
         admin::{InboxView, ListView, SettingsView, TriageView},
@@ -158,6 +159,7 @@ fn DeskView(
     let mut inbox = use_signal(Vec::<NotificationItem>::new);
     let mut saved_views = use_signal(Vec::<SavedView>::new);
     let mut git_accounts = use_signal(Vec::<GitAccount>::new);
+    let mut server_ssh_key = use_signal(ServerSshKeyInfo::default);
 
     let mut dql_query = use_signal(String::new);
     let mut save_view_name = use_signal(String::new);
@@ -291,6 +293,13 @@ fn DeskView(
                 && let Ok(list) = serde_json::from_value::<Vec<GitAccount>>(v)
             {
                 git_accounts.set(list);
+            }
+            if let Ok(v) = tr
+                .request_json("GET", "/bff/v1/desk/integrations/git/ssh-key", None)
+                .await
+                && let Ok(info) = serde_json::from_value::<ServerSshKeyInfo>(v)
+            {
+                server_ssh_key.set(info);
             }
             match tr.request_json("GET", "/bff/v1/desk/projects", None).await {
                 Ok(val) => {
@@ -786,14 +795,14 @@ fn DeskView(
                                             }
                                         }
                                     }
-                                } else if !discovery_auth() && provider_now != "git" {
+                                } else if !discovery_auth() && !server_ssh_key().configured && provider_now != "git" {
                                     div { class: "flash warn",
-                                        span { "No token configured for {provider_now}. Only public repositories are listed and pushing to .git requires an account token." }
+                                        span { "No SSH key or token configured for {provider_now}. Add an SSH deploy key or access token in Settings → Access & Accounts to push .git state." }
                                         button {
                                             r#type: "button",
                                             class: "btn ghost sm",
                                             onclick: move |_| on_section.call("settings:access".to_owned()),
-                                            "Add Git Account"
+                                            "Configure Git Auth"
                                         }
                                     }
                                 }
@@ -1335,6 +1344,7 @@ fn DeskView(
                 transport: transport.clone(),
                 detail: project_detail(),
                 git_accounts: git_accounts(),
+                server_ssh_key: server_ssh_key(),
                 subtab: subtab.to_owned(),
                 on_refresh: bump_reload,
                 on_flash,

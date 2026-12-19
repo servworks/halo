@@ -1,10 +1,12 @@
 //! List (bulk actions), Triage, Inbox, and Project Settings (Git accounts, storage, workflow, automation, RBAC).
 
-use crate::protocol::{GitAccount, NotificationItem, ProjectDetail, TicketSummary, WorkflowState};
+use crate::protocol::{
+    GitAccount, NotificationItem, ProjectDetail, ServerSshKeyInfo, TicketSummary, WorkflowState,
+};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, EmptyState, Icon},
+    kit::{Badge, ConfirmButton, CopyButton, EmptyState, Icon},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -402,6 +404,7 @@ pub fn SettingsView(
     transport: BrowserTransport,
     detail: Option<ProjectDetail>,
     git_accounts: Vec<GitAccount>,
+    server_ssh_key: ServerSshKeyInfo,
     subtab: String,
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
@@ -420,7 +423,11 @@ pub fn SettingsView(
     let mut acct_name = use_signal(String::new);
     let mut acct_provider = use_signal(|| "veco".to_owned());
     let mut acct_url = use_signal(|| "https://veco.bresilla.com".to_owned());
-    let mut acct_user = use_signal(String::new);
+    let mut acct_auth_mode = use_signal(|| "ssh".to_owned());
+    let mut acct_user = use_signal(|| "git".to_owned());
+    let mut acct_ssh_port = use_signal(String::new);
+    let mut acct_gen_ssh = use_signal(|| true);
+    let mut acct_ssh_key = use_signal(String::new);
     let mut acct_token = use_signal(String::new);
     let mut testing_acct = use_signal(|| Option::<String>::None);
 
@@ -457,19 +464,47 @@ pub fn SettingsView(
 
     // Allow configuring Git accounts even before any project exists.
     if subtab == "access" {
+        let mode_now = acct_auth_mode();
+        let wants_ssh = matches!(mode_now.as_str(), "ssh" | "both");
+        let wants_token = matches!(mode_now.as_str(), "token" | "both");
         return rsx! {
             div { class: "desk-stack",
+                if server_ssh_key.configured {
+                    section { class: "set",
+                        h3 {
+                            "Server SSH Deploy Key"
+                            span { class: "note", "Default passwordless Git push identity (like veco mirror)" }
+                        }
+                        div {
+                            div { class: "desk-form",
+                                div { class: "desk-field",
+                                    label { "Public Key (add in veco.bresilla.com → SSH Keys, or as a repo Deploy Key)" }
+                                    div { style: "display: flex; align-items: center; gap: 8px;",
+                                        code { style: "flex: 1; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--site-radius); background: var(--panel); font-size: var(--site-font-tiny); overflow-x: auto; white-space: nowrap;",
+                                            "{server_ssh_key.public_key}"
+                                        }
+                                        CopyButton { text: server_ssh_key.public_key.clone(), title: "Copy SSH public key".to_owned() }
+                                    }
+                                    if !server_ssh_key.fingerprint.is_empty() {
+                                        small { "Fingerprint: {server_ssh_key.fingerprint}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 section { class: "set",
                     h3 {
                         "Git Accounts & Credentials"
-                        span { class: "note", "Used for private repository discovery and pushing refs/desk/* commits" }
+                        span { class: "note", "Supports SSH keys, HTTP tokens, or both per remote" }
                     }
                     div {
                         if git_accounts.is_empty() {
                             EmptyState {
                                 icon: "key".to_owned(),
-                                title: "No Git accounts saved".to_owned(),
-                                hint: "Add a Veco, GitHub, GitLab, or Gitea token below so Desk can list private repos and push .git state.".to_owned(),
+                                title: "No custom Git accounts saved".to_owned(),
+                                hint: "Add an SSH key (auto-generated or pasted) and/or an access token below for Veco, GitHub, GitLab, or Gitea.".to_owned(),
                             }
                         } else {
                             table { class: "record-table", style: "margin-bottom: var(--s4);",
@@ -477,9 +512,9 @@ pub fn SettingsView(
                                     tr {
                                         th { "Name" }
                                         th { "Provider" }
+                                        th { "Auth" }
                                         th { "Base URL" }
-                                        th { "User" }
-                                        th { "Token" }
+                                        th { "Credentials" }
                                         th { style: "text-align: right;", "Actions" }
                                     }
                                 }
@@ -491,17 +526,27 @@ pub fn SettingsView(
                                             let tr_test = transport.clone();
                                             let tr_del = transport.clone();
                                             let is_testing = testing_acct().as_deref() == Some(a.id.as_str());
+                                            let mode_lbl = if a.auth_mode.is_empty() { "token".to_owned() } else { a.auth_mode.clone() };
                                             rsx! {
                                                 tr {
                                                     td { "data-label": "Name", strong { "{a.name}" } }
                                                     td { "data-label": "Provider", Badge { label: a.provider.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "Auth", Badge { label: mode_lbl, tone: StatusTone::Ok } }
                                                     td { "data-label": "Base URL", code { "{a.base_url}" } }
-                                                    td { "data-label": "User", span { class: "mute", if a.username.is_empty() { "—" } else { "{a.username}" } } }
-                                                    td { "data-label": "Token",
-                                                        if a.has_token {
-                                                            code { "{a.token_hint}" }
-                                                        } else {
-                                                            Badge { label: "none".to_owned(), tone: StatusTone::Warn }
+                                                    td { "data-label": "Credentials",
+                                                        div { style: "display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;",
+                                                            if a.has_ssh_key {
+                                                                span { class: "chip", "SSH key" }
+                                                                if !a.ssh_public_key.is_empty() {
+                                                                    CopyButton { text: a.ssh_public_key.clone(), title: "Copy SSH public key".to_owned() }
+                                                                }
+                                                            }
+                                                            if a.has_token {
+                                                                code { "{a.token_hint}" }
+                                                            }
+                                                            if !a.has_ssh_key && !a.has_token {
+                                                                Badge { label: "none".to_owned(), tone: StatusTone::Warn }
+                                                            }
                                                         }
                                                     }
                                                     td { "data-label": "Actions", style: "text-align: right;",
@@ -518,8 +563,15 @@ pub fn SettingsView(
                                                                         match tr.request_json("POST", &format!("/bff/v1/desk/integrations/git/accounts/{id}/test"), None).await {
                                                                             Ok(v) => {
                                                                                 testing_acct.set(None);
-                                                                                let cnt = v["repo_count"].as_u64().unwrap_or(0);
-                                                                                on_flash.call(Flash::success(format!("Connected — discovered {cnt} repositories")));
+                                                                                let mut parts = Vec::new();
+                                                                                if v["ssh_ok"].as_bool() == Some(true) {
+                                                                                    parts.push("SSH ok".to_owned());
+                                                                                }
+                                                                                if let Some(cnt) = v["repo_count"].as_u64() {
+                                                                                    parts.push(format!("{cnt} repos discovered"));
+                                                                                }
+                                                                                let msg = if parts.is_empty() { "Connected".to_owned() } else { parts.join(" · ") };
+                                                                                on_flash.call(Flash::success(msg));
                                                                             }
                                                                             Err(e) => {
                                                                                 testing_acct.set(None);
@@ -558,11 +610,28 @@ pub fn SettingsView(
                         }
 
                         div { class: "desk-form",
+                            div { class: "desk-field",
+                                label { "Authentication Method" }
+                                div { class: "seg",
+                                    for (mid, mlbl) in [
+                                        ("ssh", "SSH Key"),
+                                        ("token", "Access Token"),
+                                        ("both", "Both (SSH + Token)"),
+                                    ] {
+                                        button {
+                                            r#type: "button",
+                                            class: if mode_now == mid { "on" } else { "" },
+                                            onclick: move |_| acct_auth_mode.set(mid.to_owned()),
+                                            "{mlbl}"
+                                        }
+                                    }
+                                }
+                            }
                             div { class: "desk-form-row",
                                 div { class: "desk-field",
                                     label { "Account Name *" }
                                     input {
-                                        placeholder: "veco-main",
+                                        placeholder: "veco-ssh",
                                         value: "{acct_name}",
                                         oninput: move |e| acct_name.set(e.value()),
                                     }
@@ -592,7 +661,7 @@ pub fn SettingsView(
                                     }
                                 }
                             }
-                            div { class: "desk-form-row",
+                            div { class: "desk-form-row-3",
                                 div { class: "desk-field",
                                     label { "Base URL *" }
                                     input {
@@ -602,23 +671,56 @@ pub fn SettingsView(
                                     }
                                 }
                                 div { class: "desk-field",
-                                    label { "Username (optional for Veco)" }
+                                    label { if wants_ssh { "SSH User" } else { "Username" } }
                                     input {
-                                        placeholder: "desk-bot",
+                                        placeholder: if wants_ssh { "git" } else { "desk-bot" },
                                         value: "{acct_user}",
                                         oninput: move |e| acct_user.set(e.value()),
                                     }
                                 }
-                            }
-                            div { class: "desk-field",
-                                label { "Personal Access Token *" }
-                                input {
-                                    r#type: "password",
-                                    placeholder: "Paste Veco or Git remote access token",
-                                    value: "{acct_token}",
-                                    oninput: move |e| acct_token.set(e.value()),
+                                if wants_ssh {
+                                    div { class: "desk-field",
+                                        label { "SSH Port (optional)" }
+                                        input {
+                                            placeholder: "22",
+                                            value: "{acct_ssh_port}",
+                                            oninput: move |e| acct_ssh_port.set(e.value()),
+                                        }
+                                    }
                                 }
-                                small { "For Veco, mint a repo-write token in veco.bresilla.com (or place one in /var/lib/desk-secrets/veco-token on hive for the server default). Stored in Desk SQLite and masked in API responses." }
+                            }
+                            if wants_ssh {
+                                div { class: "desk-field",
+                                    label { style: "display: inline-flex; align-items: center; gap: 8px; cursor: pointer;",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: acct_gen_ssh(),
+                                            onchange: move |_| acct_gen_ssh.set(!acct_gen_ssh()),
+                                        }
+                                        "Auto-generate a new Ed25519 SSH keypair (copy its public key from the table after saving)"
+                                    }
+                                    if !acct_gen_ssh() {
+                                        textarea {
+                                            rows: 5,
+                                            placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----",
+                                            value: "{acct_ssh_key}",
+                                            oninput: move |e| acct_ssh_key.set(e.value()),
+                                        }
+                                    }
+                                    small { "Git pushes/pulls automatically use SSH (rewriting HTTPS remote URLs to ssh://). Private keys are never exposed in API responses." }
+                                }
+                            }
+                            if wants_token {
+                                div { class: "desk-field",
+                                    label { "Personal Access Token *" }
+                                    input {
+                                        r#type: "password",
+                                        placeholder: "Paste Veco or Git remote access token",
+                                        value: "{acct_token}",
+                                        oninput: move |e| acct_token.set(e.value()),
+                                    }
+                                    small { "Used for private repository discovery and HTTP Git push when SSH is not selected." }
+                                }
                             }
                             div { class: "actions",
                                 button {
@@ -629,21 +731,31 @@ pub fn SettingsView(
                                         let tr = transport.clone();
                                         move |_| {
                                             let tr = tr.clone();
+                                            let mode = acct_auth_mode();
+                                            let port_val: Option<u16> = acct_ssh_port().trim().parse().ok();
                                             let body = json!({
                                                 "name": acct_name(),
                                                 "provider": acct_provider(),
                                                 "base_url": acct_url(),
                                                 "username": acct_user(),
+                                                "auth_mode": mode,
                                                 "token": acct_token(),
+                                                "ssh_private_key": if acct_gen_ssh() { String::new() } else { acct_ssh_key() },
+                                                "generate_ssh_key": acct_gen_ssh(),
+                                                "ssh_port": port_val,
                                             });
                                             spawn(async move {
                                                 match tr.request_json("POST", "/bff/v1/desk/integrations/git/accounts", Some(body)).await {
-                                                    Ok(_) => {
+                                                    Ok(v) => {
                                                         acct_name.set(String::new());
-                                                        acct_user.set(String::new());
+                                                        acct_ssh_key.set(String::new());
                                                         acct_token.set(String::new());
                                                         on_refresh.call(());
-                                                        on_flash.call(Flash::success("Git account saved"));
+                                                        if v["has_ssh_key"].as_bool() == Some(true) {
+                                                            on_flash.call(Flash::success("Git account saved — copy its SSH public key from the table and add it to your Git host"));
+                                                        } else {
+                                                            on_flash.call(Flash::success("Git account saved"));
+                                                        }
                                                     }
                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                 }

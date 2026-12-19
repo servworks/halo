@@ -112,13 +112,35 @@ pub struct GitAccount {
     #[serde(default)]
     pub username: String,
     #[serde(default)]
+    pub auth_mode: String,
+    #[serde(default)]
     pub has_token: bool,
     #[serde(default)]
     pub token_hint: String,
     #[serde(default)]
+    pub has_ssh_key: bool,
+    #[serde(default)]
+    pub ssh_public_key: String,
+    #[serde(default)]
+    pub ssh_port: Option<i64>,
+    #[serde(default)]
     pub created_by: String,
     #[serde(default)]
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServerSshKeyInfo {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub public_key: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
