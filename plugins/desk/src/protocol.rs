@@ -19,7 +19,21 @@ pub struct Project {
     #[serde(default)]
     pub next_issue_number: i64,
     #[serde(default)]
+    pub git_provider: String,
+    #[serde(default)]
     pub repo_binding: Option<String>,
+    #[serde(default)]
+    pub repo_url: Option<String>,
+    #[serde(default)]
+    pub storage_mode: String,
+    #[serde(default)]
+    pub git_ref: String,
+    #[serde(default)]
+    pub last_git_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_git_sync_sha: Option<String>,
+    #[serde(default)]
+    pub last_git_sync_error: Option<String>,
     #[serde(default)]
     pub enforce_transitions: i64,
     #[serde(default)]
@@ -28,6 +42,59 @@ pub struct Project {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+impl Project {
+    pub fn has_bound_repo(&self) -> bool {
+        self.repo_binding
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+            || self
+                .repo_url
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+    }
+
+    pub fn effective_storage_mode(&self) -> &str {
+        if self.storage_mode == "git" {
+            "git"
+        } else {
+            "local"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitRepoOption {
+    #[serde(default)]
+    pub provider: String,
+    pub full_name: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub clone_url: String,
+    #[serde(default)]
+    pub default_branch: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitRepoListResponse {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<GitRepoOption>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

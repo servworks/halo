@@ -312,20 +312,44 @@ pub fn SettingsView(
     let mut intake_title = use_signal(String::new);
     let mut import_fmt = use_signal(|| "csv".to_owned());
     let mut import_text = use_signal(String::new);
+    let mut edit_repo_for = use_signal(String::new);
+    let mut edit_provider = use_signal(|| "veco".to_owned());
+    let mut edit_binding = use_signal(String::new);
+    let mut edit_repo_url = use_signal(String::new);
+    let mut edit_storage = use_signal(|| "local".to_owned());
+    let mut edit_git_ref = use_signal(|| "refs/desk/state".to_owned());
+    let mut syncing_git = use_signal(|| false);
 
     let Some(pd) = detail else {
         return rsx! { div { class: "card", "Select a project to configure." } };
     };
+    if edit_repo_for() != pd.project.id {
+        edit_repo_for.set(pd.project.id.clone());
+        edit_provider.set(if pd.project.git_provider.is_empty() {
+            "veco".to_owned()
+        } else {
+            pd.project.git_provider.clone()
+        });
+        edit_binding.set(pd.project.repo_binding.clone().unwrap_or_default());
+        edit_repo_url.set(pd.project.repo_url.clone().unwrap_or_default());
+        edit_storage.set(pd.project.effective_storage_mode().to_owned());
+        edit_git_ref.set(if pd.project.git_ref.is_empty() {
+            "refs/desk/state".to_owned()
+        } else {
+            pd.project.git_ref.clone()
+        });
+    }
     let pkey = pd.project.key.clone();
     let enforce = pd.project.enforce_transitions != 0;
 
     rsx! {
         if subtab == "general" || subtab.is_empty() {
-            // Overview & Export/Import
+            // Overview, Git Binding & Storage Mode, Export/Import
             div { class: "card",
                 h3 { "Project Settings — {pd.project.key}" }
                 div { class: "tb",
-                    span { class: "mute", "Repo Binding: " b { "{pd.project.repo_binding.clone().unwrap_or_else(|| \"(none)\".into())}" } }
+                    span { class: "mute", "Git Repo: " b { "{pd.project.repo_binding.clone().unwrap_or_else(|| \"(unbound)\".into())}" } }
+                    span { class: "chip", "storage: {pd.project.effective_storage_mode()}" }
                     button {
                         class: if enforce { "fpill on" } else { "fpill" },
                         onclick: {
@@ -344,6 +368,118 @@ pub fn SettingsView(
                     }
                     a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=csv", "Export CSV" }
                     a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=json", "Export JSON" }
+                }
+            }
+            div { class: "card",
+                h3 { "Git Repository & Ticket Storage" }
+                div { class: "fields",
+                    div { class: "tb",
+                        select {
+                            value: "{edit_provider}",
+                            onchange: move |e| edit_provider.set(e.value()),
+                            option { value: "veco", "veco" }
+                            option { value: "github", "github" }
+                            option { value: "gitlab", "gitlab" }
+                            option { value: "gitea", "gitea" }
+                            option { value: "git", "git" }
+                        }
+                        input {
+                            placeholder: "owner/repo",
+                            value: "{edit_binding}",
+                            oninput: move |e| edit_binding.set(e.value()),
+                        }
+                        input {
+                            style: "min-width: 260px;",
+                            placeholder: "Clone URL (auto-filled for Veco)",
+                            value: "{edit_repo_url}",
+                            oninput: move |e| edit_repo_url.set(e.value()),
+                        }
+                    }
+                    div { class: "tb",
+                        select {
+                            value: "{edit_storage}",
+                            onchange: move |e| edit_storage.set(e.value()),
+                            option { value: "local", "Local Desk DB only" }
+                            option { value: "git", "In .git (orphan ref)" }
+                        }
+                        if edit_storage() == "git" {
+                            input {
+                                placeholder: "refs/desk/state",
+                                value: "{edit_git_ref}",
+                                oninput: move |e| edit_git_ref.set(e.value()),
+                            }
+                        }
+                        button {
+                            class: "btn primary sm",
+                            onclick: {
+                                let tr = transport.clone();
+                                let pk = pkey.clone();
+                                move |_| {
+                                    let tr = tr.clone();
+                                    let pk = pk.clone();
+                                    let prov = edit_provider();
+                                    let bind = edit_binding();
+                                    let url = edit_repo_url();
+                                    let st_mode = edit_storage();
+                                    let gref = edit_git_ref();
+                                    spawn(async move {
+                                        let body = json!({
+                                            "git_provider": prov,
+                                            "repo_binding": if bind.trim().is_empty() { Value::Null } else { json!(bind) },
+                                            "repo_url": if url.trim().is_empty() { Value::Null } else { json!(url) },
+                                            "storage_mode": st_mode,
+                                            "git_ref": gref,
+                                        });
+                                        match tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(body)).await {
+                                            Ok(_) => {
+                                                on_refresh.call(());
+                                                on_flash.call(Flash::success("Saved Git repository and storage settings"));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                    });
+                                }
+                            },
+                            "Save Git Settings"
+                        }
+                        if pd.project.effective_storage_mode() == "git" && pd.project.has_bound_repo() {
+                            button {
+                                class: "btn ghost sm",
+                                disabled: syncing_git(),
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let pk = pkey.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let pk = pk.clone();
+                                        syncing_git.set(true);
+                                        spawn(async move {
+                                            match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/git-sync"), None).await {
+                                                Ok(v) => {
+                                                    syncing_git.set(false);
+                                                    on_refresh.call(());
+                                                    let exp = v["exported_tickets"].as_u64().unwrap_or(0);
+                                                    let imp = v["imported_tickets"].as_u64().unwrap_or(0);
+                                                    on_flash.call(Flash::success(format!("Synced .git ref ({exp} exported, {imp} imported)")));
+                                                }
+                                                Err(e) => {
+                                                    syncing_git.set(false);
+                                                    on_flash.call(Flash::error(e.message));
+                                                }
+                                            }
+                                        });
+                                    }
+                                },
+                                if syncing_git() { "Syncing..." } else { "Sync .git Now" }
+                            }
+                        }
+                    }
+                    if let Some(ref sha) = pd.project.last_git_sync_sha {
+                        p { class: "mute", "Last .git commit: {sha} ({pd.project.last_git_sync_at.clone().unwrap_or_default()})" }
+                    }
+                    if let Some(ref err) = pd.project.last_git_sync_error {
+                        p { style: "color: var(--err, #ef4444);", "Last sync note: {err}" }
+                    }
                 }
             }
             div { class: "card",

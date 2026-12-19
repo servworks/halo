@@ -9,8 +9,8 @@ mod reports;
 
 use crate::{
     protocol::{
-        CycleWithMetrics, MilestoneWithMetrics, NotificationItem, Project, ProjectDetail,
-        SavedView, TicketDetail, TicketSummary,
+        CycleWithMetrics, GitRepoListResponse, GitRepoOption, MilestoneWithMetrics,
+        NotificationItem, Project, ProjectDetail, SavedView, TicketDetail, TicketSummary,
     },
     web::{
         admin::{InboxView, ListView, SettingsView, TriageView},
@@ -170,7 +170,14 @@ fn DeskView(
     // New project / new ticket form state.
     let mut new_proj_key = use_signal(String::new);
     let mut new_proj_name = use_signal(String::new);
+    let mut new_proj_provider = use_signal(|| "veco".to_owned());
     let mut new_proj_repo = use_signal(String::new);
+    let mut new_proj_url = use_signal(String::new);
+    let mut new_proj_storage = use_signal(|| "local".to_owned());
+    let mut new_proj_git_ref = use_signal(|| "refs/desk/state".to_owned());
+    let mut veco_repos = use_signal(Vec::<GitRepoOption>::new);
+    let mut veco_repo_filter = use_signal(String::new);
+    let mut veco_repos_loading = use_signal(|| false);
 
     let mut new_t_tpl = use_signal(String::new);
     let mut new_t_title = use_signal(String::new);
@@ -301,6 +308,27 @@ fn DeskView(
                     )));
                 }
             }
+        });
+    });
+
+    let tr_repos = transport.clone();
+    use_effect(move || {
+        let _tick = reload_seq();
+        let tr = tr_repos.clone();
+        spawn(async move {
+            veco_repos_loading.set(true);
+            if let Ok(v) = tr
+                .request_json(
+                    "GET",
+                    "/bff/v1/desk/integrations/git/repos?provider=veco",
+                    None,
+                )
+                .await
+                && let Ok(resp) = serde_json::from_value::<GitRepoListResponse>(v)
+            {
+                veco_repos.set(resp.repos);
+            }
+            veco_repos_loading.set(false);
         });
     });
 
@@ -551,6 +579,14 @@ fn DeskView(
                     }
                 }
                 div { style: "margin-left: auto; display: flex; align-items: center; gap: var(--s2);",
+                    if let Some(pd) = project_detail() {
+                        if let Some(ref rb) = pd.project.repo_binding {
+                            span { class: "chip",
+                                "{rb} · "
+                                if pd.project.effective_storage_mode() == "git" { ".git" } else { "local" }
+                            }
+                        }
+                    }
                     span { class: if sse_live() { "pill ok" } else { "pill none" },
                         if sse_live() { "LIVE" } else { "OFFLINE" }
                     }
@@ -561,6 +597,22 @@ fn DeskView(
                         " New Ticket"
                     }
                     button { class: "btn ghost sm", onclick: move |_| on_section.call("new-project".to_owned()), "New Project" }
+                }
+            }
+
+            if let Some(pd) = project_detail() {
+                if !pd.project.has_bound_repo() && active_tab != "new-project" && group != "settings" {
+                    div { class: "card", style: "border-color: var(--err, #ef4444);",
+                        div { class: "tb",
+                            b { "Git repository required for {pd.project.key}" }
+                            span { class: "mute", "Creating and editing tickets is blocked until a Git repository is bound." }
+                            button {
+                                class: "btn primary sm",
+                                onclick: move |_| on_section.call("settings:general".to_owned()),
+                                "Bind Git Repository"
+                            }
+                        }
+                    }
                 }
             }
 
@@ -647,48 +699,194 @@ fn DeskView(
             if loading() {
                 div { class: "card", "Loading Desk workspace..." }
             } else if active_tab == "new-project" || projects().is_empty() {
-                div { class: "card",
-                    h3 { "Create Desk Project" }
-                    div { class: "fields",
-                        label { "Project Key (2-10 letters, e.g. HIVE)" }
-                        input { value: "{new_proj_key}", placeholder: "HIVE", oninput: move |e| new_proj_key.set(e.value()) }
-                        label { "Project Name" }
-                        input { value: "{new_proj_name}", placeholder: "Hive Infrastructure", oninput: move |e| new_proj_name.set(e.value()) }
-                        label { "Optional Veco/Cast/Bank Repo Binding (owner/repo)" }
-                        input { value: "{new_proj_repo}", placeholder: "servworks/desk", oninput: move |e| new_proj_repo.set(e.value()) }
-                        button {
-                            class: "btn primary",
-                            onclick: {
-                                let tr = transport.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let k = new_proj_key();
-                                    let n = new_proj_name();
-                                    let r = new_proj_repo();
-                                    spawn(async move {
-                                        let body = json!({
-                                            "key": k,
-                                            "name": n,
-                                            "repo_binding": if r.trim().is_empty() { Value::Null } else { json!(r) }
-                                        });
-                                        match tr.request_json("POST", "/bff/v1/desk/projects", Some(body)).await {
-                                            Ok(v) => {
-                                                let created_key = v["key"].as_str().unwrap_or("").to_owned();
-                                                new_proj_key.set(String::new());
-                                                new_proj_name.set(String::new());
-                                                new_proj_repo.set(String::new());
-                                                active_project.set(created_key.clone());
-                                                let nxt = *reload_seq.peek() + 1;
-                                                reload_seq.set(nxt);
-                                                on_flash.call(Flash::success(format!("Created project {created_key}")));
-                                                on_section.call("work:board".to_owned());
+                {
+                    let filter_lc = veco_repo_filter().trim().to_ascii_lowercase();
+                    let filtered_repos: Vec<GitRepoOption> = veco_repos()
+                        .into_iter()
+                        .filter(|r| {
+                            filter_lc.is_empty()
+                                || r.full_name.to_ascii_lowercase().contains(&filter_lc)
+                                || r.description.to_ascii_lowercase().contains(&filter_lc)
+                        })
+                        .collect();
+                    let provider_now = new_proj_provider();
+                    let has_repo = !new_proj_repo().trim().is_empty() || !new_proj_url().trim().is_empty();
+                    let can_create = !new_proj_key().trim().is_empty()
+                        && !new_proj_name().trim().is_empty()
+                        && has_repo;
+                    rsx! {
+                        div { class: "card",
+                            h3 { "Create Git-Backed Desk Project" }
+                            p { class: "mute", "Every Desk project must be bound to a Git repository. Choose whether tickets stay local to Desk SQLite or are persisted inside the repository under an orphan Git ref (refs/desk/state)." }
+                            div { class: "fields",
+                                label { "Git Provider (required)" }
+                                div { class: "tb",
+                                    button {
+                                        class: if provider_now == "veco" { "fpill on" } else { "fpill" },
+                                        onclick: move |_| new_proj_provider.set("veco".into()),
+                                        "Veco (veco.bresilla.com)"
+                                    }
+                                    button {
+                                        class: if provider_now != "veco" { "fpill on" } else { "fpill" },
+                                        onclick: move |_| {
+                                            if new_proj_provider() == "veco" {
+                                                new_proj_provider.set("git".into());
                                             }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
+                                        },
+                                        "Custom Git Remote (GitHub / GitLab / Gitea / Git)"
+                                    }
                                 }
-                            },
-                            "Create Project"
+
+                                if provider_now == "veco" {
+                                    label { "Select Veco Repository *" }
+                                    if !veco_repos().is_empty() {
+                                        input {
+                                            value: "{veco_repo_filter}",
+                                            placeholder: "Filter Veco repositories...",
+                                            oninput: move |e| veco_repo_filter.set(e.value()),
+                                        }
+                                        select {
+                                            value: "{new_proj_repo}",
+                                            onchange: move |e| {
+                                                let chosen = e.value();
+                                                new_proj_repo.set(chosen.clone());
+                                                if let Some(opt) = veco_repos().into_iter().find(|r| r.full_name == chosen) {
+                                                    new_proj_url.set(opt.clone_url);
+                                                    let repo_short = opt.name.trim();
+                                                    if new_proj_name().trim().is_empty() && !repo_short.is_empty() {
+                                                        new_proj_name.set(repo_short.to_owned());
+                                                    }
+                                                    if new_proj_key().trim().is_empty() {
+                                                        let suggested: String = repo_short
+                                                            .chars()
+                                                            .filter(|c| c.is_ascii_alphanumeric())
+                                                            .take(6)
+                                                            .collect::<String>()
+                                                            .to_ascii_uppercase();
+                                                        if suggested.len() >= 2 {
+                                                            new_proj_key.set(suggested);
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            option { value: "", "-- Choose a repository from Veco --" }
+                                            for r in filtered_repos {
+                                                option { value: "{r.full_name}", "{r.full_name}" }
+                                            }
+                                        }
+                                    } else if veco_repos_loading() {
+                                        p { class: "mute", "Loading repositories from Veco..." }
+                                    }
+                                    label { "Repository Slug (owner/repo) *" }
+                                    input {
+                                        value: "{new_proj_repo}",
+                                        placeholder: "servworks/desk",
+                                        oninput: move |e| new_proj_repo.set(e.value()),
+                                    }
+                                } else {
+                                    label { "Remote Provider" }
+                                    select {
+                                        value: "{new_proj_provider}",
+                                        onchange: move |e| new_proj_provider.set(e.value()),
+                                        option { value: "git", "Generic Git" }
+                                        option { value: "github", "GitHub" }
+                                        option { value: "gitlab", "GitLab" }
+                                        option { value: "gitea", "Gitea" }
+                                    }
+                                    label { "Git Clone URL *" }
+                                    input {
+                                        value: "{new_proj_url}",
+                                        placeholder: "https://github.com/org/repo.git or ssh://git@host/org/repo.git",
+                                        oninput: move |e| new_proj_url.set(e.value()),
+                                    }
+                                    label { "Repository Slug (optional, inferred from URL)" }
+                                    input {
+                                        value: "{new_proj_repo}",
+                                        placeholder: "org/repo",
+                                        oninput: move |e| new_proj_repo.set(e.value()),
+                                    }
+                                }
+
+                                label { "Project Key (2-10 letters, e.g. DESK) *" }
+                                input { value: "{new_proj_key}", placeholder: "DESK", oninput: move |e| new_proj_key.set(e.value()) }
+                                label { "Project Name *" }
+                                input { value: "{new_proj_name}", placeholder: "Desk Issue Tracker", oninput: move |e| new_proj_name.set(e.value()) }
+
+                                label { "Ticket Storage Mode" }
+                                div { class: "tb",
+                                    button {
+                                        class: if new_proj_storage() == "local" { "fpill on" } else { "fpill" },
+                                        onclick: move |_| new_proj_storage.set("local".into()),
+                                        "Local Desk DB only"
+                                    }
+                                    button {
+                                        class: if new_proj_storage() == "git" { "fpill on" } else { "fpill" },
+                                        onclick: move |_| new_proj_storage.set("git".into()),
+                                        "Store in .git (refs/desk/state)"
+                                    }
+                                }
+                                if new_proj_storage() == "git" {
+                                    label { "Orphan Git Ref" }
+                                    input {
+                                        value: "{new_proj_git_ref}",
+                                        placeholder: "refs/desk/state",
+                                        oninput: move |e| new_proj_git_ref.set(e.value()),
+                                    }
+                                    p { class: "mute", "Tickets and comments are committed as JSON trees under this orphan Git ref — never touching main or working branches." }
+                                } else {
+                                    p { class: "mute", "Tickets stay in Desk SQLite and link to commits, PRs, CI runs, and releases without writing to .git." }
+                                }
+
+                                if !has_repo {
+                                    p { class: "mute", "Select or enter a Git repository to enable project creation." }
+                                }
+                                button {
+                                    class: "btn primary",
+                                    disabled: !can_create,
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let k = new_proj_key();
+                                            let n = new_proj_name();
+                                            let prov = new_proj_provider();
+                                            let r = new_proj_repo();
+                                            let u = new_proj_url();
+                                            let st_mode = new_proj_storage();
+                                            let gref = new_proj_git_ref();
+                                            spawn(async move {
+                                                let body = json!({
+                                                    "key": k,
+                                                    "name": n,
+                                                    "git_provider": prov,
+                                                    "repo_binding": if r.trim().is_empty() { Value::Null } else { json!(r) },
+                                                    "repo_url": if u.trim().is_empty() { Value::Null } else { json!(u) },
+                                                    "storage_mode": st_mode,
+                                                    "git_ref": gref,
+                                                });
+                                                match tr.request_json("POST", "/bff/v1/desk/projects", Some(body)).await {
+                                                    Ok(v) => {
+                                                        let created_key = v["key"].as_str().unwrap_or("").to_owned();
+                                                        new_proj_key.set(String::new());
+                                                        new_proj_name.set(String::new());
+                                                        new_proj_repo.set(String::new());
+                                                        new_proj_url.set(String::new());
+                                                        new_proj_storage.set("local".into());
+                                                        new_proj_git_ref.set("refs/desk/state".into());
+                                                        active_project.set(created_key.clone());
+                                                        let nxt = *reload_seq.peek() + 1;
+                                                        reload_seq.set(nxt);
+                                                        on_flash.call(Flash::success(format!("Created project {created_key}")));
+                                                        on_section.call("work:board".to_owned());
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Create Project"
+                                }
+                            }
                         }
                     }
                 }
