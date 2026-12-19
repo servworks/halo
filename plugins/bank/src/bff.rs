@@ -1643,8 +1643,12 @@ impl BankBackend {
                 .collect()
                 .await;
         let mut existing: HashSet<(String, String)> = HashSet::new();
+        let mut valid_by_name: HashSet<String> = HashSet::new();
         for (cname, pins) in existing_batches {
             for p in pins {
+                if !p.broken {
+                    valid_by_name.insert(p.name.clone());
+                }
                 existing.insert((cname.clone(), p.name));
             }
         }
@@ -1656,13 +1660,17 @@ impl BankBackend {
             if !validate_pin_name(&pin.name) || !validate_store_path(&pin.store_path) {
                 continue;
             }
-            let target_cache = if cache_names.contains(pin.cache.as_str()) {
-                pin.cache.clone()
-            } else if let Ok(Some(found)) = self.find_cache_holding_path(&pin.store_path).await {
-                found
-            } else {
-                fallback_cache.clone()
-            };
+            if valid_by_name.contains(&pin.name) {
+                continue;
+            }
+            let target_cache =
+                if let Ok(Some(found)) = self.find_cache_holding_path(&pin.store_path).await {
+                    found
+                } else if cache_names.contains(pin.cache.as_str()) {
+                    pin.cache.clone()
+                } else {
+                    fallback_cache.clone()
+                };
             if existing.contains(&(target_cache.clone(), pin.name.clone())) {
                 continue;
             }
