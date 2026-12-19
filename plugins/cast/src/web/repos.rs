@@ -609,7 +609,10 @@ fn RepoBrowser(
                                     if let Some(b) = run {
                                         {
                                             let build_target = RepoRoute::Build { forge: repo.forge.clone(), owner: repo.owner.clone(), name: repo.name.clone(), run_id: b.id.clone() };
-                                            let took = fmt_took(b.started_at.as_deref(), b.finished_at.as_deref(), is_active_status(&b.status));
+                                            let b_active = is_active_status(&b.status);
+                                            let bid_cancel = b.id.clone();
+                                            let c_cancel = transport.clone();
+                                            let took = fmt_took(b.started_at.as_deref(), b.finished_at.as_deref(), b_active);
                                             rsx! {
                                                 a { class: "cast-result", href: "#tab=build:{b.id}:{repo.full_name}", onclick: move |e| {
                                                         e.prevent_default();
@@ -620,6 +623,26 @@ fn RepoBrowser(
                                                 }
                                                 span { class: "cast-duration", "{took}" }
                                                 time { datetime: "{b.created_at}", title: "{b.created_at}", "{fmt_when(b.started_at.as_deref().unwrap_or(&b.created_at))}" }
+                                                if is_admin && b_active {
+                                                    ConfirmButton {
+                                                        label: "Cancel".to_owned(),
+                                                        class: "danger small".to_owned(),
+                                                        on_confirm: move |_| {
+                                                            let client = c_cancel.clone();
+                                                            let id = bid_cancel.clone();
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.cancel_run(&client, &id).await {
+                                                                    Ok(res) => {
+                                                                        store.write().overview = st.overview;
+                                                                        on_flash.call(Flash::success(res.message));
+                                                                    }
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                            });
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     } else {
@@ -1480,12 +1503,17 @@ fn RepoDetailView(
                                 th { "commit" }
                                 th { "started" }
                                 th { class: "num", "Duration" }
+                                if is_admin { th { class: "num", "" } }
                             }
                         }
                         tbody {
                             for b in filtered_runs {
                                 {
                                     let bid = b.id.clone();
+                                    let bid_cancel = b.id.clone();
+                                    let c_cancel = transport.clone();
+                                    let full_cancel = repo.full_name.clone();
+                                    let b_active = is_active_status(&b.status);
                                     let f_b = forge.clone();
                                     let o_b = repo.owner.clone();
                                     let n_b = repo.name.clone();
@@ -1494,7 +1522,7 @@ fn RepoDetailView(
                                     let took = fmt_took(
                                         b.started_at.as_deref(),
                                         b.finished_at.as_deref(),
-                                        is_active_status(&b.status),
+                                        b_active,
                                     );
                                     rsx! {
                                         tr { class: "open-row",
@@ -1533,6 +1561,36 @@ fn RepoDetailView(
                                             }
                                             td { "data-label": "Started", span { class: "mute", "{fmt_when(&b.created_at)}" } }
                                             td { "data-label": "Duration", class: "num", "{took}" }
+                                            if is_admin {
+                                                td { "data-label": "", class: "num",
+                                                    if b_active {
+                                                        ConfirmButton {
+                                                            label: "Cancel".to_owned(),
+                                                            class: "danger small".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = c_cancel.clone();
+                                                                let id = bid_cancel.clone();
+                                                                let full = full_cancel.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.cancel_run(&client, &id).await {
+                                                                        Ok(res) => {
+                                                                            st.load_repo_runs(&client, &full, None).await;
+                                                                            let mut live = store.write();
+                                                                            live.overview = st.overview;
+                                                                            if let Some(runs) = st.repo_runs.remove(&full) {
+                                                                                live.repo_runs.insert(full, runs);
+                                                                            }
+                                                                            on_flash.call(Flash::success(res.message));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

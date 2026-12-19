@@ -110,7 +110,10 @@ pub fn QueuesPage(
                 .publications
                 .iter()
                 .filter(|p| {
-                    !p.status.is_empty() && p.status != "succeeded" && p.status != "published"
+                    !matches!(
+                        p.status.as_str(),
+                        "" | "succeeded" | "published" | "cancelled"
+                    )
                 })
                 .cloned()
                 .collect();
@@ -136,10 +139,10 @@ pub fn QueuesPage(
     let extra_pubs: Vec<_> = queue_publications
         .into_iter()
         .filter(|p| {
-            !p.status.is_empty()
-                && p.status != "succeeded"
-                && p.status != "published"
-                && (p.id.is_empty() || !seen_pub_ids.contains(&p.id))
+            !matches!(
+                p.status.as_str(),
+                "" | "succeeded" | "published" | "cancelled"
+            ) && (p.id.is_empty() || !seen_pub_ids.contains(&p.id))
         })
         .collect();
     for p in &extra_pubs {
@@ -150,6 +153,7 @@ pub fn QueuesPage(
 
     let c_stop_all = transport.clone();
     let c_retry_all_pubs = transport.clone();
+    let c_cancel_all_pubs = transport.clone();
     let runs_count = active_entries.len();
     let jobs_count = active_jobs.len();
     let pubs_count = pending_pubs.len() + extra_pubs.len();
@@ -193,7 +197,7 @@ pub fn QueuesPage(
                 if is_admin && runs_count > 1 && (page == "all" || page == "builds") {
                     div { class: "actions",
                         ConfirmButton {
-                            label: format!("Stop all builds ({runs_count})"),
+                            label: format!("Cancel all ({runs_count})"),
                             class: "danger small".to_owned(),
                             on_confirm: move |_| {
                                 let client = c_stop_all.clone();
@@ -332,10 +336,10 @@ pub fn QueuesPage(
                                                 StatusTone::None => {}
                                             }
                                             for p in &j.publications {
-                                                if !p.status.is_empty()
-                                                && p.status != "succeeded"
-                                                && p.status != "published"
-                                                {
+                                                if !matches!(
+                                                    p.status.as_str(),
+                                                    "" | "succeeded" | "published" | "cancelled"
+                                                ) {
                                                     pend_p += 1;
                                                 }
                                             }
@@ -475,7 +479,7 @@ pub fn QueuesPage(
                                                 td { "data-label": "", class: "num",
                                                     if is_admin {
                                                         ConfirmButton {
-                                                            label: "Stop".to_owned(),
+                                                            label: "Cancel".to_owned(),
                                                             class: "danger small".to_owned(),
                                                             on_confirm: move |_| {
                                                                 let client = c_cancel.clone();
@@ -620,7 +624,7 @@ pub fn QueuesPage(
                                                         }
                                                         if is_admin {
                                                             ConfirmButton {
-                                                                label: "Cancel job".to_owned(),
+                                                                label: "Cancel".to_owned(),
                                                                 class: "danger small".to_owned(),
                                                                 on_confirm: move |_| {
                                                                     let client = c_stop.clone();
@@ -661,30 +665,54 @@ pub fn QueuesPage(
                     "Uploads"
                     span { class: "note", "Pending and retrying uploads" }
                     if is_admin && pub_errors > 0 {
-                        button {
-                            r#type: "button",
-                            class: "ghost small",
-                            style: "margin-left: auto;",
-                            onclick: move |_| {
-                                let client = c_retry_all_pubs.clone();
-                                spawn(async move {
-                                    let mut st = store.read().clone();
-                                    match st
-                                        .retry_failed_publications(
-                                            &client,
-                                            RetryFailedPublicationsReq::default(),
-                                        )
-                                        .await
-                                    {
-                                        Ok(res) => {
-                                            queues.restart();
-                                            on_flash.call(Flash::success(res.message));
+                        span { class: "actions", style: "margin-left: auto;",
+                            button {
+                                r#type: "button",
+                                class: "ghost small",
+                                onclick: move |_| {
+                                    let client = c_retry_all_pubs.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st
+                                            .retry_failed_publications(
+                                                &client,
+                                                RetryFailedPublicationsReq::default(),
+                                            )
+                                            .await
+                                        {
+                                            Ok(res) => {
+                                                queues.restart();
+                                                on_flash.call(Flash::success(res.message));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                         }
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                    }
-                                });
-                            },
-                            "Retry failed ({pub_errors})"
+                                    });
+                                },
+                                "Retry failed ({pub_errors})"
+                            }
+                            ConfirmButton {
+                                label: format!("Cancel failed ({pub_errors})"),
+                                class: "danger small".to_owned(),
+                                on_confirm: move |_| {
+                                    let client = c_cancel_all_pubs.clone();
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st
+                                            .cancel_failed_publications(
+                                                &client,
+                                                RetryFailedPublicationsReq::default(),
+                                            )
+                                            .await
+                                        {
+                                            Ok(res) => {
+                                                queues.restart();
+                                                on_flash.call(Flash::success(res.message));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -735,9 +763,9 @@ pub fn QueuesPage(
                                         let o_b = repo.owner.clone();
                                         let n_b = repo.name.clone();
                                         let rid_open = detail.id.clone();
-                                        let rid_stop = detail.id.clone();
                                         let pid_retry = pub_item.id.clone();
-                                        let c_stop = transport.clone();
+                                        let pid_cancel = pub_item.id.clone();
+                                        let c_cancel = transport.clone();
                                         let c_retry = transport.clone();
                                         rsx! {
                                             tr { class: "open-row",
@@ -801,17 +829,16 @@ pub fn QueuesPage(
                                                                 }
                                                             }
                                                             ConfirmButton {
-                                                                label: "Stop build".to_owned(),
+                                                                label: "Cancel".to_owned(),
                                                                 class: "danger small".to_owned(),
                                                                 on_confirm: move |_| {
-                                                                    let client = c_stop.clone();
-                                                                    let id = rid_stop.clone();
+                                                                    let client = c_cancel.clone();
+                                                                    let id = pid_cancel.clone();
                                                                     spawn(async move {
                                                                         let mut st = store.read().clone();
-                                                                        match st.cancel_run(&client, &id).await {
+                                                                        match st.cancel_publication(&client, &id).await {
                                                                             Ok(res) => {
                                                                                 queues.restart();
-                                                                                store.write().overview = st.overview;
                                                                                 on_flash.call(Flash::success(res.message));
                                                                             }
                                                                             Err(e) => on_flash.call(Flash::error(e.message)),
@@ -848,7 +875,9 @@ pub fn QueuesPage(
                                             .as_deref()
                                             .map(|e| short_error(e, 240));
                                         let pid_retry = pub_item.id.clone();
+                                        let pid_cancel = pub_item.id.clone();
                                         let c_retry = transport.clone();
+                                        let c_cancel = transport.clone();
                                         rsx! {
                                             tr {
                                                 td { "data-label": "Repository",
@@ -870,25 +899,47 @@ pub fn QueuesPage(
                                                 td { "data-label": "Status", Badge { label: format!("{}{attempts_sfx}", pub_item.status), tone: p_tone } }
                                                 td { "data-label": "Retry", span { class: "mute", "{when_next(pub_item.next_attempt_at.as_deref())}" } }
                                                 td { "data-label": "", class: "num",
-                                                    if is_admin && pub_item.status == "failed" {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "ghost small",
-                                                            onclick: move |_| {
-                                                                let client = c_retry.clone();
-                                                                let id = pid_retry.clone();
-                                                                spawn(async move {
-                                                                    let mut st = store.read().clone();
-                                                                    match st.retry_publication(&client, &id).await {
-                                                                        Ok(res) => {
-                                                                            queues.restart();
-                                                                            on_flash.call(Flash::success(res.message));
+                                                    if is_admin {
+                                                        span { class: "actions",
+                                                            if pub_item.status == "failed" {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "ghost small",
+                                                                    onclick: move |_| {
+                                                                        let client = c_retry.clone();
+                                                                        let id = pid_retry.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.retry_publication(&client, &id).await {
+                                                                                Ok(res) => {
+                                                                                    queues.restart();
+                                                                                    on_flash.call(Flash::success(res.message));
+                                                                                }
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    "Retry"
+                                                                }
+                                                            }
+                                                            ConfirmButton {
+                                                                label: "Cancel".to_owned(),
+                                                                class: "danger small".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let client = c_cancel.clone();
+                                                                    let id = pid_cancel.clone();
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.cancel_publication(&client, &id).await {
+                                                                            Ok(res) => {
+                                                                                queues.restart();
+                                                                                on_flash.call(Flash::success(res.message));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                                                         }
-                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                    }
-                                                                });
-                                                            },
-                                                            "Retry"
+                                                                    });
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

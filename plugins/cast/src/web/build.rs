@@ -657,9 +657,10 @@ pub fn BuildDetailView(
                                         .publications
                                         .iter()
                                         .find(|p| {
-                                            !p.status.is_empty()
-                                                && p.status != "succeeded"
-                                                && p.status != "published"
+                                            !matches!(
+                                                p.status.as_str(),
+                                                "" | "succeeded" | "published" | "cancelled"
+                                            )
                                         })
                                         .cloned();
                                     let f_l = forge.clone();
@@ -803,8 +804,11 @@ pub fn BuildDetailView(
                                                 if let Some(pp) = &pending_pub {
                                                     {
                                                         let pid = pp.id.clone();
+                                                        let pid_cancel = pp.id.clone();
                                                         let c_pub = transport.clone();
+                                                        let c_pub_cancel = transport.clone();
                                                         let r_pub = run_id.clone();
+                                                        let r_pub_cancel = run_id.clone();
                                                         let attempts_sfx = if pp.attempts > 0 {
                                                             format!(" (#{})", pp.attempts)
                                                         } else {
@@ -813,18 +817,42 @@ pub fn BuildDetailView(
                                                         rsx! {
                                                             " "
                                                             span { class: "mute", "publish {pp.status}{attempts_sfx}" }
-                                                            if is_admin && pp.status == "failed" {
+                                                            if is_admin {
+                                                                if pp.status == "failed" {
+                                                                    " "
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "ghost small",
+                                                                        onclick: move |_| {
+                                                                            let client = c_pub.clone();
+                                                                            let id = pid.clone();
+                                                                            let run_ref = r_pub.clone();
+                                                                            spawn(async move {
+                                                                                let mut st = store.read().clone();
+                                                                                match st.retry_publication(&client, &id).await {
+                                                                                    Ok(res) => {
+                                                                                        st.load_run(&client, run_ref).await;
+                                                                                        store.write().active_run = st.active_run;
+                                                                                        on_flash.call(Flash::success(res.message));
+                                                                                    }
+                                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                }
+                                                                            });
+                                                                        },
+                                                                        "Retry"
+                                                                    }
+                                                                }
                                                                 " "
-                                                                button {
-                                                                    r#type: "button",
-                                                                    class: "ghost small",
-                                                                    onclick: move |_| {
-                                                                        let client = c_pub.clone();
-                                                                        let id = pid.clone();
-                                                                        let run_ref = r_pub.clone();
+                                                                ConfirmButton {
+                                                                    label: "Cancel".to_owned(),
+                                                                    class: "danger small".to_owned(),
+                                                                    on_confirm: move |_| {
+                                                                        let client = c_pub_cancel.clone();
+                                                                        let id = pid_cancel.clone();
+                                                                        let run_ref = r_pub_cancel.clone();
                                                                         spawn(async move {
                                                                             let mut st = store.read().clone();
-                                                                            match st.retry_publication(&client, &id).await {
+                                                                            match st.cancel_publication(&client, &id).await {
                                                                                 Ok(res) => {
                                                                                     st.load_run(&client, run_ref).await;
                                                                                     store.write().active_run = st.active_run;
@@ -833,8 +861,7 @@ pub fn BuildDetailView(
                                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                                             }
                                                                         });
-                                                                    },
-                                                                    "Retry"
+                                                                    }
                                                                 }
                                                             }
                                                         }

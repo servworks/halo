@@ -602,6 +602,27 @@ impl CastStore {
             .await
     }
 
+    pub async fn cancel_publication<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        pub_id: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/cast/publications/{}/cancel",
+            encode_segment(pub_id)
+        );
+        api.post_empty(&url).await
+    }
+
+    pub async fn cancel_failed_publications<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RetryFailedPublicationsReq,
+    ) -> Result<ActionResult, UiError> {
+        api.post_json("/bff/v1/cast/publications/cancel-failed", &req)
+            .await
+    }
+
     pub async fn job_log<T: HaloTransport + ?Sized>(
         &self,
         api: &T,

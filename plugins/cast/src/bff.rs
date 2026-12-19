@@ -350,8 +350,16 @@ impl HaloBffPlugin for CastPlugin {
                 post(cast_retry_failed_publications),
             )
             .route(
+                "/bff/v1/cast/publications/cancel-failed",
+                post(cast_cancel_failed_publications),
+            )
+            .route(
                 "/bff/v1/cast/publications/{id}/retry",
                 post(cast_retry_publication),
+            )
+            .route(
+                "/bff/v1/cast/publications/{id}/cancel",
+                post(cast_cancel_publication),
             )
             .route(
                 "/bff/v1/cast/builders",
@@ -1498,6 +1506,28 @@ async fn cast_retry_publication(
         return Err(BffError::bad_request("invalid publication identifier"));
     }
     Ok(Json(state.backend.retry_publication(&id).await?))
+}
+
+async fn cast_cancel_failed_publications(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    let req: RetryFailedPublicationsReq = parse_optional_json_body(&body)?;
+    Ok(Json(state.backend.cancel_failed_publications(&req).await?))
+}
+
+async fn cast_cancel_publication(
+    State(state): State<Arc<CastRouteState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let _ = state.host.require_admin_mutation(&headers, "cast")?;
+    if !is_valid_identifier(&id) {
+        return Err(BffError::bad_request("invalid publication identifier"));
+    }
+    Ok(Json(state.backend.cancel_publication(&id).await?))
 }
 
 async fn cast_run_log(
@@ -4254,6 +4284,54 @@ impl CastBackend {
         Ok(ActionResult {
             ok: true,
             message: format!("publication {pub_id} requeued"),
+            redirect: None,
+        })
+    }
+
+    pub async fn cancel_failed_publications(
+        &self,
+        req: &RetryFailedPublicationsReq,
+    ) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!("{}/api/v1/publications/cancel-failed", self.base_url);
+        let body = if req.repo.is_some() || req.run_id.is_some() {
+            Some(serde_json::to_value(req).map_err(|e| BffError::internal(e.to_string()))?)
+        } else {
+            None
+        };
+        let text = send_text_with_token(
+            &self.http,
+            &self.token,
+            Method::POST,
+            &url,
+            body.as_ref(),
+            &hdrs,
+        )
+        .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let cancelled = parsed
+            .get("cancelled")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0);
+        Ok(ActionResult {
+            ok: true,
+            message: format!("cancelled {cancelled} failed upload(s)"),
+            redirect: None,
+        })
+    }
+
+    pub async fn cancel_publication(&self, pub_id: &str) -> BffResult<ActionResult> {
+        let hdrs = self.extra_headers();
+        let url = format!(
+            "{}/api/v1/publications/{}/cancel",
+            self.base_url,
+            encode_segment(pub_id)
+        );
+        let _ =
+            send_text_with_token(&self.http, &self.token, Method::POST, &url, None, &hdrs).await?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("cancelled upload {pub_id}"),
             redirect: None,
         })
     }
