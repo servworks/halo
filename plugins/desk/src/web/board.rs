@@ -1,9 +1,9 @@
-//! Interactive Kanban board with working swimlanes and intra-column LexoRank drag-and-drop.
+//! Linear-style Kanban board with swimlanes, header quick-add, and LexoRank drag-and-drop.
 
 use crate::protocol::{TicketSummary, WorkflowState};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
-use halo_plugin::web::BrowserTransport;
+use halo_plugin::{kit::Icon, web::BrowserTransport};
 use halo_protocol::Flash;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -37,7 +37,7 @@ fn swimlane_groups(tickets: &[TicketSummary], mode: &str) -> Vec<(String, Vec<Ti
                         .map(|e| format!("{} — {}", e.key_text, e.title))
                         .unwrap_or(p)
                 })
-                .unwrap_or_else(|| "No Epic / Standalone".to_owned()),
+                .unwrap_or_else(|| "No Epic".to_owned()),
             _ => "All".to_owned(),
         };
         map.entry(key).or_default().push(t.clone());
@@ -53,6 +53,28 @@ fn swimlane_groups(tickets: &[TicketSummary], mode: &str) -> Vec<(String, Vec<Ti
         .collect()
 }
 
+fn initials(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return "?".into();
+    }
+    let parts: Vec<&str> = trimmed
+        .split([' ', '-', '_', '.'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        let a = parts[0].chars().next().unwrap_or('?');
+        let b = parts[1].chars().next().unwrap_or('?');
+        format!("{a}{b}").to_ascii_uppercase()
+    } else {
+        trimmed
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    }
+}
+
 #[component]
 pub fn BoardView(
     transport: BrowserTransport,
@@ -65,7 +87,8 @@ pub fn BoardView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut dragging_key = use_signal(|| Option::<String>::None);
-    let mut quick_add_state = use_signal(String::new);
+    let mut drag_over_col = use_signal(|| Option::<String>::None);
+    let mut quick_add_col = use_signal(|| Option::<String>::None);
     let mut quick_add_title = use_signal(String::new);
 
     let tr_move = transport.clone();
@@ -97,22 +120,31 @@ pub fn BoardView(
 
     rsx! {
         div { class: "tb",
-            span { class: "mute", "Swimlanes:" }
-            for (id, lbl) in [("none", "None"), ("priority", "Priority"), ("assignee", "Assignee"), ("epic", "Epic")] {
-                button {
-                    class: if swimlane() == id { "fpill on" } else { "fpill" },
-                    onclick: move |_| swimlane.set(id.to_owned()),
-                    "{lbl}"
+            span { class: "mute", style: "font-size: var(--site-font-small);", "Group by" }
+            div { class: "seg",
+                for (id, lbl) in [
+                    ("none", "None"),
+                    ("priority", "Priority"),
+                    ("assignee", "Assignee"),
+                    ("epic", "Epic"),
+                ] {
+                    button {
+                        r#type: "button",
+                        class: if swimlane() == id { "on" } else { "" },
+                        onclick: move |_| swimlane.set(id.to_owned()),
+                        "{lbl}"
+                    }
                 }
             }
-            span { class: "mute", "{tickets.len()} tickets" }
+            span { class: "mute", style: "margin-left: auto; font-size: var(--site-font-small);", "{tickets.len()} issues" }
         }
+
         for (lane_label, lane_tickets) in lanes {
             div { class: "desk-lane",
                 if swimlane() != "none" {
                     div { class: "desk-lane-head",
-                        b { "{lane_label}" }
-                        span { class: "pill none", "{lane_tickets.len()}" }
+                        span { "{lane_label}" }
+                        span { class: "desk-col-count", "{lane_tickets.len()}" }
                     }
                 }
                 div { class: "desk-board",
@@ -120,8 +152,10 @@ pub fn BoardView(
                         {
                             let ws_id = ws.id.clone();
                             let ws_slug = ws.slug.clone();
+                            let ws_slug_over = ws.slug.clone();
                             let ws_slug_drop = ws.slug.clone();
-                            let ws_slug_quick = ws.slug.clone();
+                            let ws_slug_add = ws.slug.clone();
+                            let ws_slug_submit = ws.slug.clone();
                             let prev_slug = col_idx
                                 .checked_sub(1)
                                 .and_then(|i| states.get(i))
@@ -133,15 +167,22 @@ pub fn BoardView(
                                 .cloned()
                                 .collect();
                             let wip_over = ws.wip_limit.is_some_and(|w| col_tickets.len() as i64 > w);
+                            let is_over = drag_over_col().as_deref() == Some(ws.slug.as_str());
+                            let is_adding = quick_add_col().as_deref() == Some(ws.slug.as_str());
                             let mv_col = do_move.clone();
                             let mv_card = do_move.clone();
                             let tr_q = transport.clone();
                             let proj_q = active_project.clone();
                             rsx! {
                                 div {
-                                    class: "desk-col",
-                                    ondragover: move |e| e.prevent_default(),
+                                    class: if is_over { "desk-col drag-over" } else { "desk-col" },
+                                    ondragover: move |e| {
+                                        e.prevent_default();
+                                        drag_over_col.set(Some(ws_slug_over.clone()));
+                                    },
+                                    ondragleave: move |_| drag_over_col.set(None),
                                     ondrop: move |_| {
+                                        drag_over_col.set(None);
                                         let dk = dragging_key.peek().clone();
                                         if let Some(dk) = dk {
                                             dragging_key.set(None);
@@ -149,19 +190,76 @@ pub fn BoardView(
                                         }
                                     },
                                     div { class: "desk-col-head",
-                                        span {
-                                            span { class: "desk-col-dot", style: "background: {ws.color}; margin-right: 6px;" }
-                                            "{ws.name}"
-                                        }
-                                        span { class: if wip_over { "pill fail" } else { "pill none" },
+                                        span { class: "desk-col-dot", style: "background: {ws.color};" }
+                                        span { "{ws.name}" }
+                                        span { class: if wip_over { "desk-col-count over" } else { "desk-col-count" },
                                             if let Some(wip) = ws.wip_limit {
                                                 "{col_tickets.len()}/{wip}"
                                             } else {
                                                 "{col_tickets.len()}"
                                             }
                                         }
+                                        button {
+                                            r#type: "button",
+                                            class: "iconbtn desk-col-add",
+                                            title: "Add issue to {ws.name}",
+                                            onclick: move |_| {
+                                                if quick_add_col().as_deref() == Some(ws_slug_add.as_str()) {
+                                                    quick_add_col.set(None);
+                                                } else {
+                                                    quick_add_col.set(Some(ws_slug_add.clone()));
+                                                    quick_add_title.set(String::new());
+                                                }
+                                            },
+                                            Icon { name: "plus".to_owned(), size: 14 }
+                                        }
                                     }
+
+                                    if is_adding {
+                                        div { class: "desk-quick-form",
+                                            input {
+                                                placeholder: "Issue title…",
+                                                value: "{quick_add_title}",
+                                                oninput: move |e| quick_add_title.set(e.value()),
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "btn primary sm",
+                                                onclick: move |_| {
+                                                    let title = quick_add_title().trim().to_owned();
+                                                    if title.is_empty() {
+                                                        return;
+                                                    }
+                                                    let tr = tr_q.clone();
+                                                    let proj = proj_q.clone();
+                                                    let slug = ws_slug_submit.clone();
+                                                    spawn(async move {
+                                                        match tr
+                                                            .request_json(
+                                                                "POST",
+                                                                "/bff/v1/desk/tickets",
+                                                                Some(json!({ "project": proj, "title": title, "state": slug })),
+                                                            )
+                                                            .await
+                                                        {
+                                                            Ok(_) => {
+                                                                quick_add_title.set(String::new());
+                                                                quick_add_col.set(None);
+                                                                on_refresh.call(());
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                    });
+                                                },
+                                                "Add"
+                                            }
+                                        }
+                                    }
+
                                     div { class: "desk-col-cards",
+                                        if col_tickets.is_empty() && !is_adding {
+                                            div { class: "desk-col-empty", "No issues" }
+                                        }
                                         for t in col_tickets {
                                             {
                                                 let key_click = t.key_text.clone();
@@ -183,6 +281,7 @@ pub fn BoardView(
                                                         ondragover: move |e| e.prevent_default(),
                                                         ondrop: move |ev| {
                                                             ev.stop_propagation();
+                                                            drag_over_col.set(None);
                                                             let dk = dragging_key.peek().clone();
                                                             if let Some(dk) = dk {
                                                                 dragging_key.set(None);
@@ -192,122 +291,72 @@ pub fn BoardView(
                                                         onclick: move |_| on_open.call(key_click.clone()),
                                                         div { class: "desk-card-top",
                                                             span { class: "desk-card-key", "{t.key_text}" }
-                                                            span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                                            span { style: "display: inline-flex; align-items: center; gap: 6px;",
+                                                                span { class: "desk-card-move",
+                                                                    if let Some(ps) = p_slug {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "ghost",
+                                                                            title: "Move left",
+                                                                            onclick: move |ev| {
+                                                                                ev.stop_propagation();
+                                                                                mv_l(key_left.clone(), ps.clone(), None);
+                                                                            },
+                                                                            "←"
+                                                                        }
+                                                                    }
+                                                                    if let Some(ns) = n_slug {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "ghost",
+                                                                            title: "Move right",
+                                                                            onclick: move |ev| {
+                                                                                ev.stop_propagation();
+                                                                                mv_r(key_right.clone(), ns.clone(), None);
+                                                                            },
+                                                                            "→"
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if t.priority != "none" {
+                                                                    span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                                                }
+                                                            }
                                                         }
                                                         div { class: "desk-card-title", "{t.title}" }
-                                                        div { class: "desk-card-meta",
-                                                            span { class: "chip", "{t.kind}" }
-                                                            if let Some(ref a) = t.assignee {
-                                                                span { class: "chip", "@{a}" }
-                                                            }
-                                                            if let Some(pts) = t.estimate_points {
-                                                                span { class: "chip", "{pts}pt" }
-                                                            }
-                                                            if t.subtask_total > 0 {
-                                                                span { class: "chip", "{t.subtask_done}/{t.subtask_total} sub" }
-                                                            }
-                                                            if t.security_level == "restricted" {
-                                                                span { class: "pill warn", "LOCKED" }
-                                                            }
-                                                            if let Some(ref sla) = t.sla_status {
-                                                                span {
-                                                                    class: if sla.breached { "pill fail" } else if sla.paused { "pill none" } else { "pill ok" },
-                                                                    if sla.breached {
-                                                                        "SLA BREACHED"
-                                                                    } else if sla.paused {
-                                                                        "SLA PAUSED"
-                                                                    } else if let Some(m) = sla.remaining_resolution_mins {
-                                                                        "SLA {m}m"
-                                                                    } else {
-                                                                        "SLA OK"
+                                                        div { class: "desk-card-foot",
+                                                            div { class: "desk-card-tags",
+                                                                span { class: "chip", "{t.kind}" }
+                                                                for lbl in t.labels.iter().take(2) {
+                                                                    span { class: "chip", style: "border-color: {lbl.color};", "{lbl.name}" }
+                                                                }
+                                                                if let Some(pts) = t.estimate_points {
+                                                                    span { class: "chip", "{pts}pt" }
+                                                                }
+                                                                for dl in t.dev_links.iter().take(1) {
+                                                                    {
+                                                                        let tone_cls = match dl.status.as_str() {
+                                                                            "succeeded" | "merged" => "desk-dev-pill desk-dev-ok",
+                                                                            "failed" => "desk-dev-pill desk-dev-bad",
+                                                                            _ => "desk-dev-pill desk-dev-warn",
+                                                                        };
+                                                                        rsx! { span { class: "{tone_cls}", "{dl.provider}:{dl.status}" } }
                                                                     }
                                                                 }
                                                             }
-                                                            for c in &t.components {
-                                                                span { class: "chip", "{c.name}" }
-                                                            }
-                                                            for lbl in &t.labels {
-                                                                span { class: "chip", style: "border-color: {lbl.color};", "{lbl.name}" }
-                                                            }
-                                                            for dl in t.dev_links.iter().take(2) {
-                                                                span {
-                                                                    class: match dl.status.as_str() {
-                                                                        "succeeded" | "merged" => "desk-dev-pill desk-dev-ok",
-                                                                        "failed" => "desk-dev-pill desk-dev-bad",
-                                                                        _ => "desk-dev-pill desk-dev-warn",
-                                                                    },
-                                                                    "{dl.provider}:{dl.kind}"
+                                                            div { class: "desk-card-right",
+                                                                if t.subtask_total > 0 {
+                                                                    span { "{t.subtask_done}/{t.subtask_total}" }
                                                                 }
-                                                            }
-                                                        }
-                                                        div { class: "tb",
-                                                            if let Some(ps) = p_slug {
-                                                                button {
-                                                                    class: "btn ghost sm",
-                                                                    onclick: move |ev| {
-                                                                        ev.stop_propagation();
-                                                                        mv_l(key_left.clone(), ps.clone(), None);
-                                                                    },
-                                                                    "←"
+                                                                if t.comment_count > 0 {
+                                                                    span { "💬 {t.comment_count}" }
                                                                 }
-                                                            }
-                                                            if let Some(ns) = n_slug {
-                                                                button {
-                                                                    class: "btn ghost sm",
-                                                                    onclick: move |ev| {
-                                                                        ev.stop_propagation();
-                                                                        mv_r(key_right.clone(), ns.clone(), None);
-                                                                    },
-                                                                    "→"
+                                                                if let Some(ref a) = t.assignee {
+                                                                    span { class: "desk-avatar", title: "@{a}", "{initials(a)}" }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if swimlane() == "none" {
-                                        div { class: "desk-quick-add",
-                                            if quick_add_state() == ws_slug {
-                                                input {
-                                                    placeholder: "Quick ticket title...",
-                                                    value: "{quick_add_title}",
-                                                    oninput: move |e| quick_add_title.set(e.value()),
-                                                }
-                                                button {
-                                                    class: "btn primary sm",
-                                                    onclick: move |_| {
-                                                        let tr = tr_q.clone();
-                                                        let proj = proj_q.clone();
-                                                        let title = quick_add_title();
-                                                        let st_slug = ws_slug_quick.clone();
-                                                        if title.trim().is_empty() { return; }
-                                                        spawn(async move {
-                                                            match tr.request_json(
-                                                                "POST",
-                                                                "/bff/v1/desk/tickets",
-                                                                Some(json!({ "project": proj, "title": title, "state": st_slug })),
-                                                            ).await {
-                                                                Ok(_) => {
-                                                                    quick_add_title.set(String::new());
-                                                                    quick_add_state.set(String::new());
-                                                                    on_refresh.call(());
-                                                                }
-                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                            }
-                                                        });
-                                                    },
-                                                    "Add"
-                                                }
-                                            } else {
-                                                button {
-                                                    class: "btn ghost sm",
-                                                    onclick: move |_| {
-                                                        quick_add_state.set(ws_slug.clone());
-                                                        quick_add_title.set(String::new());
-                                                    },
-                                                    "+ Quick add"
                                                 }
                                             }
                                         }

@@ -2087,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "halo-bff"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "halo-core"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "halo-protocol",
  "serde",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-bank"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-cast"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-desk"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-gate"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-info"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-silo"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-veco"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "halo-plugin-warp"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "halo-protocol"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "halo-web"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "dioxus",
  "futures-util",

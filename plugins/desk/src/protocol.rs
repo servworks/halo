@@ -21,6 +21,8 @@ pub struct Project {
     #[serde(default)]
     pub git_provider: String,
     #[serde(default)]
+    pub git_account_id: Option<String>,
+    #[serde(default)]
     pub repo_binding: Option<String>,
     #[serde(default)]
     pub repo_url: Option<String>,
@@ -92,9 +94,31 @@ pub struct GitRepoListResponse {
     #[serde(default)]
     pub configured: bool,
     #[serde(default)]
+    pub auth_configured: bool,
+    #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
     pub repos: Vec<GitRepoOption>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitAccount {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub has_token: bool,
+    #[serde(default)]
+    pub token_hint: String,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-//! Dioxus 0.7 WASM web plugin entry point and workspace shell for `desk`.
+//! Dioxus 0.7 WASM web plugin entry point and native Halo PageBand workspace shell for `desk`.
 
 mod admin;
 mod board;
@@ -9,7 +9,7 @@ mod reports;
 
 use crate::{
     protocol::{
-        CycleWithMetrics, GitRepoListResponse, GitRepoOption, MilestoneWithMetrics,
+        CycleWithMetrics, GitAccount, GitRepoListResponse, GitRepoOption, MilestoneWithMetrics,
         NotificationItem, Project, ProjectDetail, SavedView, TicketDetail, TicketSummary,
     },
     web::{
@@ -24,12 +24,13 @@ use dioxus::prelude::*;
 use halo_core::{HaloTransport, PaletteItem, PaletteKind};
 use halo_plugin::{
     kit::{
-        Icon, PageBand, ShortcutHint, SseHandle, SshKeysPanel, bind_window_keydown, open_sse,
-        set_palette_items, set_plugin_shortcuts,
+        Badge, BandTab, EmptyState, FilterField, Icon, LiveStatusPill, PageBand, ShortcutHint,
+        SkeletonRows, SseHandle, SshKeysPanel, bind_window_keydown, open_sse, set_palette_items,
+        set_plugin_shortcuts,
     },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
-use halo_protocol::{Flash, PluginManifest, SessionInfo};
+use halo_protocol::{Flash, PluginManifest, SessionInfo, StatusTone};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -54,7 +55,9 @@ impl HaloWebPlugin for DeskWebPlugin {
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
-            "work" | "board" | "backlog" | "list" | "new-ticket" | "new-project" => "work",
+            "work" | "board" | "backlog" | "list" | "projects" | "new-ticket" | "new-project" => {
+                "work"
+            }
             "plan" | "cycles" | "roadmap" | "calendar" => "plan",
             "insights" | "dashboard" | "reports" => "insights",
             "inbox" | "triage" => "inbox",
@@ -154,6 +157,7 @@ fn DeskView(
     let mut triage = use_signal(Vec::<TicketSummary>::new);
     let mut inbox = use_signal(Vec::<NotificationItem>::new);
     let mut saved_views = use_signal(Vec::<SavedView>::new);
+    let mut git_accounts = use_signal(Vec::<GitAccount>::new);
 
     let mut dql_query = use_signal(String::new);
     let mut save_view_name = use_signal(String::new);
@@ -164,21 +168,25 @@ fn DeskView(
     let mut changelog_md = use_signal(|| Option::<String>::None);
     let mut reload_seq = use_signal(|| 0u64);
     let mut sse_live = use_signal(|| false);
+    let mut live_enabled = use_signal(|| true);
     let mut _sse_handle = use_signal(|| Option::<SseHandle>::None);
     let mut loading = use_signal(|| true);
 
-    // New project / new ticket form state.
+    // New project form state.
     let mut new_proj_key = use_signal(String::new);
     let mut new_proj_name = use_signal(String::new);
     let mut new_proj_provider = use_signal(|| "veco".to_owned());
+    let mut new_proj_account = use_signal(String::new);
     let mut new_proj_repo = use_signal(String::new);
     let mut new_proj_url = use_signal(String::new);
     let mut new_proj_storage = use_signal(|| "local".to_owned());
     let mut new_proj_git_ref = use_signal(|| "refs/desk/state".to_owned());
-    let mut veco_repos = use_signal(Vec::<GitRepoOption>::new);
-    let mut veco_repo_filter = use_signal(String::new);
-    let mut veco_repos_loading = use_signal(|| false);
+    let mut discovered_repos = use_signal(Vec::<GitRepoOption>::new);
+    let mut discovery_auth = use_signal(|| false);
+    let mut repo_filter = use_signal(String::new);
+    let mut repos_loading = use_signal(|| false);
 
+    // New ticket form state.
     let mut new_t_tpl = use_signal(String::new);
     let mut new_t_title = use_signal(String::new);
     let mut new_t_kind = use_signal(|| "task".to_owned());
@@ -242,6 +250,11 @@ fn DeskView(
     });
 
     use_effect(move || {
+        if !live_enabled() {
+            _sse_handle.set(None);
+            sse_live.set(false);
+            return;
+        }
         let proj = active_project();
         let url = if proj.is_empty() {
             "/bff/v1/desk/events".to_owned()
@@ -272,6 +285,13 @@ fn DeskView(
             {
                 saved_views.set(list);
             }
+            if let Ok(v) = tr
+                .request_json("GET", "/bff/v1/desk/integrations/git/accounts", None)
+                .await
+                && let Ok(list) = serde_json::from_value::<Vec<GitAccount>>(v)
+            {
+                git_accounts.set(list);
+            }
             match tr.request_json("GET", "/bff/v1/desk/projects", None).await {
                 Ok(val) => {
                     if let Ok(list) = serde_json::from_value::<Vec<Project>>(val) {
@@ -283,7 +303,7 @@ fn DeskView(
                                 description: p
                                     .repo_binding
                                     .clone()
-                                    .unwrap_or_else(|| "Desk project".into()),
+                                    .unwrap_or_else(|| "Unbound project".into()),
                                 icon: "kanban".into(),
                                 kind: PaletteKind::Entity,
                                 target: "tab:work:board".into(),
@@ -314,21 +334,36 @@ fn DeskView(
     let tr_repos = transport.clone();
     use_effect(move || {
         let _tick = reload_seq();
+        let prov = new_proj_provider();
+        let acct = new_proj_account();
         let tr = tr_repos.clone();
         spawn(async move {
-            veco_repos_loading.set(true);
-            if let Ok(v) = tr
-                .request_json(
-                    "GET",
-                    "/bff/v1/desk/integrations/git/repos?provider=veco",
-                    None,
-                )
-                .await
-                && let Ok(resp) = serde_json::from_value::<GitRepoListResponse>(v)
-            {
-                veco_repos.set(resp.repos);
+            if prov == "git" {
+                discovered_repos.set(Vec::new());
+                discovery_auth.set(false);
+                repos_loading.set(false);
+                return;
             }
-            veco_repos_loading.set(false);
+            repos_loading.set(true);
+            let url = if acct.trim().is_empty() {
+                format!("/bff/v1/desk/integrations/git/repos?provider={prov}")
+            } else {
+                format!("/bff/v1/desk/integrations/git/repos?provider={prov}&account_id={acct}")
+            };
+            match tr.request_json("GET", &url, None).await {
+                Ok(v) => {
+                    if let Ok(resp) = serde_json::from_value::<GitRepoListResponse>(v) {
+                        discovery_auth.set(resp.auth_configured);
+                        discovered_repos.set(resp.repos);
+                    } else {
+                        discovered_repos.set(Vec::new());
+                    }
+                }
+                Err(_) => {
+                    discovered_repos.set(Vec::new());
+                }
+            }
+            repos_loading.set(false);
         });
     });
 
@@ -438,10 +473,8 @@ fn DeskView(
 
     if active_tab == "ssh" {
         return rsx! {
-            div { class: "desk-shell",
-                PageBand { title: "SSH Keys".to_owned(), icon: "key".to_owned() }
-                SshKeysPanel { transport: transport.clone(), on_flash }
-            }
+            PageBand { title: "SSH Keys".to_owned(), icon: "key".to_owned() }
+            SshKeysPanel { transport: transport.clone(), on_flash }
         };
     }
 
@@ -455,8 +488,8 @@ fn DeskView(
         reload_seq.set(n);
     };
 
-    // Resolve top-level group + active sub-tab (supports direct aliases like `backlog` or `work:backlog`).
     let (group, subtab) = match active_tab.as_str() {
+        "projects" => ("projects", ""),
         "new-project" => ("new-project", ""),
         "new-ticket" => ("new-ticket", ""),
         "work" | "work:board" | "board" | "" => ("work", "board"),
@@ -476,453 +509,586 @@ fn DeskView(
         _ => ("work", "board"),
     };
 
+    let active_proj_obj = projects().into_iter().find(|p| p.key == active_project());
+    let (band_title, band_icon, band_crumbs) = match group {
+        "projects" => ("Projects".to_owned(), "folder".to_owned(), Vec::new()),
+        "new-project" => (
+            "New Project".to_owned(),
+            "folder".to_owned(),
+            vec![("projects".to_owned(), "Projects".to_owned())],
+        ),
+        "new-ticket" => (
+            format!("New Ticket — {}", active_project()),
+            "plus".to_owned(),
+            vec![
+                ("projects".to_owned(), "Projects".to_owned()),
+                ("work:board".to_owned(), active_project()),
+            ],
+        ),
+        "settings" => (
+            active_proj_obj
+                .as_ref()
+                .map(|p| format!("{} Settings", p.key))
+                .unwrap_or_else(|| "Settings".to_owned()),
+            "settings".to_owned(),
+            vec![("projects".to_owned(), "Projects".to_owned())],
+        ),
+        _ => (
+            active_proj_obj
+                .as_ref()
+                .map(|p| format!("{} — {}", p.key, p.name))
+                .unwrap_or_else(|| "Desk".to_owned()),
+            match group {
+                "plan" => "milestone",
+                "insights" => "overview",
+                "inbox" => "comment",
+                _ => "kanban",
+            }
+            .to_owned(),
+            if active_proj_obj.is_some() {
+                vec![("projects".to_owned(), "Projects".to_owned())]
+            } else {
+                Vec::new()
+            },
+        ),
+    };
+
+    let band_tabs: Vec<BandTab> = match group {
+        "work" if !projects().is_empty() => {
+            let mut t = BandTab::sections(
+                subtab,
+                &[
+                    ("board", "Board", "kanban"),
+                    ("backlog", "Backlog", "attrs"),
+                    ("list", "List", "filter"),
+                ],
+            );
+            t[0].count = Some(ticket_count.to_string());
+            t
+        }
+        "plan" if !projects().is_empty() => BandTab::sections(
+            subtab,
+            &[
+                ("cycles", "Cycles", "clock"),
+                ("roadmap", "Roadmap", "milestone"),
+                ("calendar", "Calendar", "clock"),
+            ],
+        ),
+        "insights" if !projects().is_empty() => BandTab::sections(
+            subtab,
+            &[
+                ("dashboard", "Dashboard", "overview"),
+                ("reports", "Reports", "builds"),
+            ],
+        ),
+        "inbox" => {
+            let mut t = BandTab::sections(
+                subtab,
+                &[
+                    ("notifications", "Notifications", "comment"),
+                    ("triage", "Triage", "filter"),
+                ],
+            );
+            if unread_count > 0 {
+                t[0].count = Some(unread_count.to_string());
+                t[0].tone = StatusTone::Warn;
+            }
+            if triage_count > 0 {
+                t[1].count = Some(triage_count.to_string());
+                t[1].tone = StatusTone::Warn;
+            }
+            t
+        }
+        "settings" => BandTab::sections(
+            subtab,
+            &[
+                ("general", "General & Git", "branch"),
+                ("workflow", "Workflow", "kanban"),
+                ("automation", "Automation & Fields", "settings"),
+                ("access", "Access & Accounts", "key"),
+            ],
+        ),
+        _ => Vec::new(),
+    };
+
+    let tab_group = group.to_owned();
     rsx! {
-        div { class: "desk-shell",
-            // Compact workspace bar + inline sub-group switcher
-            div { class: "desk-bar",
-                select {
-                    value: "{active_project}",
-                    onchange: move |e| {
-                        active_project.set(e.value());
-                        selected_keys.set(BTreeSet::new());
-                    },
-                    if projects().is_empty() { option { value: "", "No projects yet" } }
-                    for p in projects() { option { value: "{p.key}", "{p.key} — {p.name}" } }
-                }
-                if group == "work" {
-                    div { class: "desk-subnav",
-                        button {
-                            class: if subtab == "board" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("work:board".to_owned()),
-                            "Board"
-                            span { class: "desk-subcount", "{ticket_count}" }
-                        }
-                        button {
-                            class: if subtab == "backlog" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("work:backlog".to_owned()),
-                            "Backlog"
-                        }
-                        button {
-                            class: if subtab == "list" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("work:list".to_owned()),
-                            "List"
+        PageBand {
+            title: band_title,
+            icon: band_icon,
+            crumbs: band_crumbs,
+            tabs: band_tabs,
+            on_crumb: move |id: String| on_section.call(id),
+            on_tab: move |id: String| on_section.call(format!("{tab_group}:{id}")),
+            summary: rsx! {
+                if !projects().is_empty() && !matches!(group, "projects" | "new-project") {
+                    select {
+                        class: "desk-proj-select",
+                        aria_label: "Switch project",
+                        value: "{active_project}",
+                        onchange: move |e| {
+                            active_project.set(e.value());
+                            selected_keys.set(BTreeSet::new());
+                        },
+                        for p in projects() {
+                            option { value: "{p.key}", "{p.key} — {p.name}" }
                         }
                     }
-                } else if group == "plan" {
-                    div { class: "desk-subnav",
-                        button {
-                            class: if subtab == "cycles" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("plan:cycles".to_owned()),
-                            "Cycles"
-                        }
-                        button {
-                            class: if subtab == "roadmap" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("plan:roadmap".to_owned()),
-                            "Roadmap"
-                        }
-                        button {
-                            class: if subtab == "calendar" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("plan:calendar".to_owned()),
-                            "Calendar"
-                        }
-                    }
-                } else if group == "insights" {
-                    div { class: "desk-subnav",
-                        button {
-                            class: if subtab == "dashboard" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("insights:dashboard".to_owned()),
-                            "Dashboard"
-                        }
-                        button {
-                            class: if subtab == "reports" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("insights:reports".to_owned()),
-                            "Reports"
-                        }
-                    }
-                } else if group == "inbox" {
-                    div { class: "desk-subnav",
-                        button {
-                            class: if subtab == "notifications" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("inbox:notifications".to_owned()),
-                            "Notifications"
-                            if unread_count > 0 { span { class: "desk-subcount", "{unread_count}" } }
-                        }
-                        button {
-                            class: if subtab == "triage" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("inbox:triage".to_owned()),
-                            "Triage"
-                            if triage_count > 0 { span { class: "desk-subcount", "{triage_count}" } }
-                        }
-                    }
-                } else if group == "settings" {
-                    div { class: "desk-subnav",
-                        button {
-                            class: if subtab == "general" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("settings:general".to_owned()),
-                            "General"
-                        }
-                        button {
-                            class: if subtab == "workflow" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("settings:workflow".to_owned()),
-                            "Workflow"
-                        }
-                        button {
-                            class: if subtab == "automation" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("settings:automation".to_owned()),
-                            "Automation & Fields"
-                        }
-                        button {
-                            class: if subtab == "access" { "desk-subtab on" } else { "desk-subtab" },
-                            onclick: move |_| on_section.call("settings:access".to_owned()),
-                            "Access & Intake"
-                        }
-                    }
-                }
-                div { style: "margin-left: auto; display: flex; align-items: center; gap: var(--s2);",
-                    if let Some(pd) = project_detail() {
-                        if let Some(ref rb) = pd.project.repo_binding {
-                            span { class: "chip",
-                                "{rb} · "
-                                if pd.project.effective_storage_mode() == "git" { ".git" } else { "local" }
+                    if let Some(ref p) = active_proj_obj {
+                        if let Some(ref rb) = p.repo_binding {
+                            span { class: "desk-repo-badge",
+                                Icon { name: "branch".to_owned(), size: 12 }
+                                strong { "{rb}" }
+                                span { "·" }
+                                span { if p.effective_storage_mode() == "git" { ".git" } else { "local" } }
                             }
                         }
                     }
-                    span { class: if sse_live() { "pill ok" } else { "pill none" },
-                        if sse_live() { "LIVE" } else { "OFFLINE" }
-                    }
+                }
+                LiveStatusPill {
+                    label: if sse_live() { "Live".to_owned() } else if live_enabled() { "Connecting".to_owned() } else { "Paused".to_owned() },
+                    active: sse_live(),
+                    tone: if sse_live() { StatusTone::Ok } else { StatusTone::None },
+                    on_toggle: move |_| live_enabled.set(!live_enabled()),
+                    on_refresh: move |_| {
+                        let n = *reload_seq.peek() + 1;
+                        reload_seq.set(n);
+                    },
+                }
+                if group == "projects" || projects().is_empty() {
                     button {
+                        r#type: "button",
+                        class: "btn primary sm",
+                        onclick: move |_| on_section.call("new-project".to_owned()),
+                        Icon { name: "plus".to_owned(), size: 13 }
+                        "New Project"
+                    }
+                } else if group != "new-ticket" && group != "new-project" {
+                    button {
+                        r#type: "button",
                         class: "btn primary sm",
                         onclick: move |_| on_section.call("new-ticket".to_owned()),
                         Icon { name: "plus".to_owned(), size: 13 }
-                        " New Ticket"
-                    }
-                    button { class: "btn ghost sm", onclick: move |_| on_section.call("new-project".to_owned()), "New Project" }
-                }
-            }
-
-            if let Some(pd) = project_detail() {
-                if !pd.project.has_bound_repo() && active_tab != "new-project" && group != "settings" {
-                    div { class: "card", style: "border-color: var(--err, #ef4444);",
-                        div { class: "tb",
-                            b { "Git repository required for {pd.project.key}" }
-                            span { class: "mute", "Creating and editing tickets is blocked until a Git repository is bound." }
-                            button {
-                                class: "btn primary sm",
-                                onclick: move |_| on_section.call("settings:general".to_owned()),
-                                "Bind Git Repository"
-                            }
-                        }
+                        "New Ticket"
                     }
                 }
-            }
+            },
+        }
 
-            // DQL Filter & Saved Views bar (shown only on Work views)
-            if group == "work" && !projects().is_empty() {
-                div { class: "desk-filter-bar",
-                    input {
-                        class: "desk-dql",
-                        placeholder: "Filter DQL: priority>=high assignee:@me cf.env:prod component:api",
-                        value: "{dql_query}",
-                        oninput: move |e| dql_query.set(e.value()),
+        if let Some(ref p) = active_proj_obj {
+            if !p.has_bound_repo() && !matches!(group, "projects" | "new-project" | "settings") {
+                div { class: "flash warn", role: "alert",
+                    span {
+                        strong { "Git repository required for {p.key}. " }
+                        "Creating and editing tickets is disabled until a repository is bound."
                     }
-                    button { class: "fpill", onclick: move |_| dql_query.set("assignee:@me status:open".into()), "My Open" }
-                    button { class: "fpill", onclick: move |_| dql_query.set("watcher:@me status:open".into()), "Watching" }
-                    button { class: "fpill", onclick: move |_| dql_query.set("has:veco".into()), "Veco" }
-                    button { class: "fpill", onclick: move |_| dql_query.set("has:cast".into()), "Cast CI" }
-                    if !dql_query().is_empty() {
-                        button { class: "btn ghost sm", onclick: move |_| dql_query.set(String::new()), "Clear" }
-                    }
-                    for sv in saved_views() {
-                        {
-                            let qv = sv.query.clone();
-                            let vid = sv.id.clone();
-                            let tr = transport.clone();
-                            rsx! {
-                                span { class: "desk-view-chip",
-                                    button {
-                                        class: if dql_query() == sv.query && !sv.query.is_empty() { "fpill on" } else { "fpill" },
-                                        onclick: move |_| dql_query.set(qv.clone()),
-                                        "{sv.name}"
-                                    }
-                                    button {
-                                        class: "btn ghost sm",
-                                        onclick: move |_| {
-                                            let tr = tr.clone();
-                                            let vid = vid.clone();
-                                            spawn(async move {
-                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/views/{vid}"), None).await;
-                                                let n = *reload_seq.peek() + 1;
-                                                reload_seq.set(n);
-                                            });
-                                        },
-                                        "×"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !dql_query().is_empty() {
-                        input {
-                            style: "width: 130px;",
-                            placeholder: "Save view as...",
-                            value: "{save_view_name}",
-                            oninput: move |e| save_view_name.set(e.value()),
-                        }
-                        button {
-                            class: "btn ghost sm",
-                            onclick: {
-                                let tr = transport.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let n = save_view_name();
-                                    let q = dql_query();
-                                    let pk = active_project();
-                                    if n.trim().is_empty() { return; }
-                                    spawn(async move {
-                                        let _ = tr.request_json(
-                                            "POST",
-                                            "/bff/v1/desk/views",
-                                            Some(json!({ "project_key": pk, "name": n, "query": q, "shared": true })),
-                                        ).await;
-                                        save_view_name.set(String::new());
-                                        let nxt = *reload_seq.peek() + 1;
-                                        reload_seq.set(nxt);
-                                    });
-                                }
-                            },
-                            "Save"
-                        }
+                    button {
+                        r#type: "button",
+                        class: "btn primary sm",
+                        onclick: move |_| on_section.call("settings:general".to_owned()),
+                        "Bind Repository"
                     }
                 }
             }
+            if p.effective_storage_mode() == "git"
+                && let Some(ref sync_err) = p.last_git_sync_error
+                && !matches!(group, "projects" | "new-project" | "settings")
+            {
+                div { class: "flash fail", role: "alert",
+                    span {
+                        strong { ".git push needs credentials: " }
+                        "{sync_err}"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: move |_| on_section.call("settings:access".to_owned()),
+                        "Configure Git Account"
+                    }
+                }
+            }
+        }
 
-            if loading() {
-                div { class: "card", "Loading Desk workspace..." }
-            } else if active_tab == "new-project" || projects().is_empty() {
-                {
-                    let filter_lc = veco_repo_filter().trim().to_ascii_lowercase();
-                    let filtered_repos: Vec<GitRepoOption> = veco_repos()
-                        .into_iter()
-                        .filter(|r| {
-                            filter_lc.is_empty()
-                                || r.full_name.to_ascii_lowercase().contains(&filter_lc)
-                                || r.description.to_ascii_lowercase().contains(&filter_lc)
-                        })
-                        .collect();
-                    let provider_now = new_proj_provider();
-                    let has_repo = !new_proj_repo().trim().is_empty() || !new_proj_url().trim().is_empty();
-                    let can_create = !new_proj_key().trim().is_empty()
-                        && !new_proj_name().trim().is_empty()
-                        && has_repo;
-                    rsx! {
-                        div { class: "card",
-                            h3 { "Create Git-Backed Desk Project" }
-                            p { class: "mute", "Every Desk project must be bound to a Git repository. Choose whether tickets stay local to Desk SQLite or are persisted inside the repository under an orphan Git ref (refs/desk/state)." }
-                            div { class: "fields",
-                                label { "Git Provider (required)" }
-                                div { class: "tb",
-                                    button {
-                                        class: if provider_now == "veco" { "fpill on" } else { "fpill" },
-                                        onclick: move |_| new_proj_provider.set("veco".into()),
-                                        "Veco (veco.bresilla.com)"
-                                    }
-                                    button {
-                                        class: if provider_now != "veco" { "fpill on" } else { "fpill" },
-                                        onclick: move |_| {
-                                            if new_proj_provider() == "veco" {
-                                                new_proj_provider.set("git".into());
+        if loading() {
+            section { class: "set",
+                h3 { "Loading Desk" }
+                div { SkeletonRows { count: 5 } }
+            }
+        } else if group == "projects" {
+            ProjectsDirectoryView {
+                projects: projects(),
+                on_select: move |k: String| {
+                    active_project.set(k);
+                    on_section.call("work:board".to_owned());
+                },
+                on_new: move |_| on_section.call("new-project".to_owned()),
+            }
+        } else if group == "new-project" || projects().is_empty() {
+            {
+                let filter_lc = repo_filter().trim().to_ascii_lowercase();
+                let filtered_repos: Vec<GitRepoOption> = discovered_repos()
+                    .into_iter()
+                    .filter(|r| {
+                        filter_lc.is_empty()
+                            || r.full_name.to_ascii_lowercase().contains(&filter_lc)
+                            || r.description.to_ascii_lowercase().contains(&filter_lc)
+                    })
+                    .collect();
+                let provider_now = new_proj_provider();
+                let matching_accounts: Vec<GitAccount> = git_accounts()
+                    .into_iter()
+                    .filter(|a| a.provider == provider_now || provider_now == "git")
+                    .collect();
+                let has_repo = !new_proj_repo().trim().is_empty() || !new_proj_url().trim().is_empty();
+                let can_create = !new_proj_key().trim().is_empty()
+                    && !new_proj_name().trim().is_empty()
+                    && has_repo;
+                rsx! {
+                    section { class: "set",
+                        h3 {
+                            "Create Git-Backed Project"
+                            span { class: "note", "Every Desk project is anchored to a code repository" }
+                        }
+                        div {
+                            div { class: "desk-form",
+                                div { class: "desk-field",
+                                    label { "1. Git Provider" }
+                                    div { class: "seg",
+                                        for (pid, plbl) in [
+                                            ("veco", "Veco"),
+                                            ("github", "GitHub"),
+                                            ("gitlab", "GitLab"),
+                                            ("gitea", "Gitea"),
+                                            ("git", "Custom Git URL"),
+                                        ] {
+                                            button {
+                                                r#type: "button",
+                                                class: if provider_now == pid { "on" } else { "" },
+                                                onclick: move |_| {
+                                                    new_proj_provider.set(pid.to_owned());
+                                                    new_proj_account.set(String::new());
+                                                },
+                                                "{plbl}"
                                             }
-                                        },
-                                        "Custom Git Remote (GitHub / GitLab / Gitea / Git)"
+                                        }
                                     }
                                 }
 
-                                if provider_now == "veco" {
-                                    label { "Select Veco Repository *" }
-                                    if !veco_repos().is_empty() {
-                                        input {
-                                            value: "{veco_repo_filter}",
-                                            placeholder: "Filter Veco repositories...",
-                                            oninput: move |e| veco_repo_filter.set(e.value()),
-                                        }
+                                if !matching_accounts.is_empty() {
+                                    div { class: "desk-field",
+                                        label { "Git Account (for private repos & .git push)" }
                                         select {
-                                            value: "{new_proj_repo}",
-                                            onchange: move |e| {
-                                                let chosen = e.value();
-                                                new_proj_repo.set(chosen.clone());
-                                                if let Some(opt) = veco_repos().into_iter().find(|r| r.full_name == chosen) {
-                                                    new_proj_url.set(opt.clone_url);
-                                                    let repo_short = opt.name.trim();
-                                                    if new_proj_name().trim().is_empty() && !repo_short.is_empty() {
-                                                        new_proj_name.set(repo_short.to_owned());
-                                                    }
-                                                    if new_proj_key().trim().is_empty() {
-                                                        let suggested: String = repo_short
-                                                            .chars()
-                                                            .filter(|c| c.is_ascii_alphanumeric())
-                                                            .take(6)
-                                                            .collect::<String>()
-                                                            .to_ascii_uppercase();
-                                                        if suggested.len() >= 2 {
-                                                            new_proj_key.set(suggested);
+                                            value: "{new_proj_account}",
+                                            onchange: move |e| new_proj_account.set(e.value()),
+                                            option { value: "", "Default server credential" }
+                                            for a in &matching_accounts {
+                                                option { value: "{a.id}", "{a.name} ({a.base_url})" }
+                                            }
+                                        }
+                                    }
+                                } else if !discovery_auth() && provider_now != "git" {
+                                    div { class: "flash warn",
+                                        span { "No token configured for {provider_now}. Only public repositories are listed and pushing to .git requires an account token." }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            onclick: move |_| on_section.call("settings:access".to_owned()),
+                                            "Add Git Account"
+                                        }
+                                    }
+                                }
+
+                                if provider_now != "git" {
+                                    div { class: "desk-field",
+                                        label { "2. Select Repository" }
+                                        if repos_loading() {
+                                            p { class: "mute", "Discovering repositories from {provider_now}…" }
+                                        } else if !discovered_repos().is_empty() {
+                                            FilterField {
+                                                placeholder: format!("Filter {} repositories…", discovered_repos().len()),
+                                                value: repo_filter(),
+                                                on_filter: move |v| repo_filter.set(v),
+                                            }
+                                            div { class: "desk-repo-picker",
+                                                for r in filtered_repos {
+                                                    {
+                                                        let full = r.full_name.clone();
+                                                        let clone_u = r.clone_url.clone();
+                                                        let rname = r.name.clone();
+                                                        let selected = new_proj_repo() == full;
+                                                        rsx! {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if selected { "desk-repo-opt on" } else { "desk-repo-opt" },
+                                                                onclick: move |_| {
+                                                                    new_proj_repo.set(full.clone());
+                                                                    new_proj_url.set(clone_u.clone());
+                                                                    if new_proj_name().trim().is_empty() && !rname.trim().is_empty() {
+                                                                        new_proj_name.set(rname.clone());
+                                                                    }
+                                                                    if new_proj_key().trim().is_empty() {
+                                                                        let sug: String = rname
+                                                                            .chars()
+                                                                            .filter(|c| c.is_ascii_alphanumeric())
+                                                                            .take(6)
+                                                                            .collect::<String>()
+                                                                            .to_ascii_uppercase();
+                                                                        if sug.len() >= 2 {
+                                                                            new_proj_key.set(sug);
+                                                                        }
+                                                                    }
+                                                                },
+                                                                span { class: "desk-repo-opt-name",
+                                                                    Icon { name: "branch".to_owned(), size: 13 }
+                                                                    "{r.full_name}"
+                                                                }
+                                                                span { class: "mute",
+                                                                    if r.private { "private" } else { "public" }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
-                                            },
-                                            option { value: "", "-- Choose a repository from Veco --" }
-                                            for r in filtered_repos {
-                                                option { value: "{r.full_name}", "{r.full_name}" }
                                             }
                                         }
-                                    } else if veco_repos_loading() {
-                                        p { class: "mute", "Loading repositories from Veco..." }
-                                    }
-                                    label { "Repository Slug (owner/repo) *" }
-                                    input {
-                                        value: "{new_proj_repo}",
-                                        placeholder: "servworks/desk",
-                                        oninput: move |e| new_proj_repo.set(e.value()),
-                                    }
-                                } else {
-                                    label { "Remote Provider" }
-                                    select {
-                                        value: "{new_proj_provider}",
-                                        onchange: move |e| new_proj_provider.set(e.value()),
-                                        option { value: "git", "Generic Git" }
-                                        option { value: "github", "GitHub" }
-                                        option { value: "gitlab", "GitLab" }
-                                        option { value: "gitea", "Gitea" }
-                                    }
-                                    label { "Git Clone URL *" }
-                                    input {
-                                        value: "{new_proj_url}",
-                                        placeholder: "https://github.com/org/repo.git or ssh://git@host/org/repo.git",
-                                        oninput: move |e| new_proj_url.set(e.value()),
-                                    }
-                                    label { "Repository Slug (optional, inferred from URL)" }
-                                    input {
-                                        value: "{new_proj_repo}",
-                                        placeholder: "org/repo",
-                                        oninput: move |e| new_proj_repo.set(e.value()),
-                                    }
-                                }
-
-                                label { "Project Key (2-10 letters, e.g. DESK) *" }
-                                input { value: "{new_proj_key}", placeholder: "DESK", oninput: move |e| new_proj_key.set(e.value()) }
-                                label { "Project Name *" }
-                                input { value: "{new_proj_name}", placeholder: "Desk Issue Tracker", oninput: move |e| new_proj_name.set(e.value()) }
-
-                                label { "Ticket Storage Mode" }
-                                div { class: "tb",
-                                    button {
-                                        class: if new_proj_storage() == "local" { "fpill on" } else { "fpill" },
-                                        onclick: move |_| new_proj_storage.set("local".into()),
-                                        "Local Desk DB only"
-                                    }
-                                    button {
-                                        class: if new_proj_storage() == "git" { "fpill on" } else { "fpill" },
-                                        onclick: move |_| new_proj_storage.set("git".into()),
-                                        "Store in .git (refs/desk/state)"
-                                    }
-                                }
-                                if new_proj_storage() == "git" {
-                                    label { "Orphan Git Ref" }
-                                    input {
-                                        value: "{new_proj_git_ref}",
-                                        placeholder: "refs/desk/state",
-                                        oninput: move |e| new_proj_git_ref.set(e.value()),
-                                    }
-                                    p { class: "mute", "Tickets and comments are committed as JSON trees under this orphan Git ref — never touching main or working branches." }
-                                } else {
-                                    p { class: "mute", "Tickets stay in Desk SQLite and link to commits, PRs, CI runs, and releases without writing to .git." }
-                                }
-
-                                if !has_repo {
-                                    p { class: "mute", "Select or enter a Git repository to enable project creation." }
-                                }
-                                button {
-                                    class: "btn primary",
-                                    disabled: !can_create,
-                                    onclick: {
-                                        let tr = transport.clone();
-                                        move |_| {
-                                            let tr = tr.clone();
-                                            let k = new_proj_key();
-                                            let n = new_proj_name();
-                                            let prov = new_proj_provider();
-                                            let r = new_proj_repo();
-                                            let u = new_proj_url();
-                                            let st_mode = new_proj_storage();
-                                            let gref = new_proj_git_ref();
-                                            spawn(async move {
-                                                let body = json!({
-                                                    "key": k,
-                                                    "name": n,
-                                                    "git_provider": prov,
-                                                    "repo_binding": if r.trim().is_empty() { Value::Null } else { json!(r) },
-                                                    "repo_url": if u.trim().is_empty() { Value::Null } else { json!(u) },
-                                                    "storage_mode": st_mode,
-                                                    "git_ref": gref,
-                                                });
-                                                match tr.request_json("POST", "/bff/v1/desk/projects", Some(body)).await {
-                                                    Ok(v) => {
-                                                        let created_key = v["key"].as_str().unwrap_or("").to_owned();
-                                                        new_proj_key.set(String::new());
-                                                        new_proj_name.set(String::new());
-                                                        new_proj_repo.set(String::new());
-                                                        new_proj_url.set(String::new());
-                                                        new_proj_storage.set("local".into());
-                                                        new_proj_git_ref.set("refs/desk/state".into());
-                                                        active_project.set(created_key.clone());
-                                                        let nxt = *reload_seq.peek() + 1;
-                                                        reload_seq.set(nxt);
-                                                        on_flash.call(Flash::success(format!("Created project {created_key}")));
-                                                        on_section.call("work:board".to_owned());
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                        div { class: "desk-form-row",
+                                            div { class: "desk-field",
+                                                label { "Repository Slug (owner/repo) *" }
+                                                input {
+                                                    value: "{new_proj_repo}",
+                                                    placeholder: "servworks/desk",
+                                                    oninput: move |e| new_proj_repo.set(e.value()),
                                                 }
-                                            });
+                                            }
+                                            div { class: "desk-field",
+                                                label { "Clone URL (auto-filled for Veco)" }
+                                                input {
+                                                    value: "{new_proj_url}",
+                                                    placeholder: "https://veco.bresilla.com/servworks/desk.git",
+                                                    oninput: move |e| new_proj_url.set(e.value()),
+                                                }
+                                            }
                                         }
-                                    },
-                                    "Create Project"
+                                    }
+                                } else {
+                                    div { class: "desk-form-row",
+                                        div { class: "desk-field",
+                                            label { "Git Clone URL *" }
+                                            input {
+                                                value: "{new_proj_url}",
+                                                placeholder: "https://host/org/repo.git",
+                                                oninput: move |e| new_proj_url.set(e.value()),
+                                            }
+                                        }
+                                        div { class: "desk-field",
+                                            label { "Repository Slug (optional)" }
+                                            input {
+                                                value: "{new_proj_repo}",
+                                                placeholder: "org/repo",
+                                                oninput: move |e| new_proj_repo.set(e.value()),
+                                            }
+                                        }
+                                    }
+                                }
+
+                                div { class: "desk-form-row",
+                                    div { class: "desk-field",
+                                        label { "Project Key (2–10 uppercase letters) *" }
+                                        input {
+                                            value: "{new_proj_key}",
+                                            placeholder: "DESK",
+                                            oninput: move |e| new_proj_key.set(e.value()),
+                                        }
+                                    }
+                                    div { class: "desk-field",
+                                        label { "Project Name *" }
+                                        input {
+                                            value: "{new_proj_name}",
+                                            placeholder: "Servworks Desk",
+                                            oninput: move |e| new_proj_name.set(e.value()),
+                                        }
+                                    }
+                                }
+
+                                div { class: "desk-field",
+                                    label { "3. Ticket Storage Mode" }
+                                    div { class: "desk-choices",
+                                        button {
+                                            r#type: "button",
+                                            class: if new_proj_storage() == "local" { "desk-choice on" } else { "desk-choice" },
+                                            onclick: move |_| new_proj_storage.set("local".into()),
+                                            span { class: "desk-choice-head",
+                                                Icon { name: "database".to_owned(), size: 15 }
+                                                "Local Desk Database"
+                                            }
+                                            span { class: "desk-choice-desc",
+                                                "Tickets live in Desk SQLite and link to commits, PRs, CI runs, and Bank releases without writing to .git."
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: if new_proj_storage() == "git" { "desk-choice on" } else { "desk-choice" },
+                                            onclick: move |_| new_proj_storage.set("git".into()),
+                                            span { class: "desk-choice-head",
+                                                Icon { name: "branch".to_owned(), size: 15 }
+                                                "Store inside .git (refs/desk/state)"
+                                            }
+                                            span { class: "desk-choice-desc",
+                                                "Commits tickets and comments as JSON onto an orphan Git ref inside the repo. Never touches main."
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if new_proj_storage() == "git" {
+                                    div { class: "desk-field",
+                                        label { "Orphan Git Ref" }
+                                        input {
+                                            value: "{new_proj_git_ref}",
+                                            placeholder: "refs/desk/state",
+                                            oninput: move |e| new_proj_git_ref.set(e.value()),
+                                        }
+                                        small { "Must start with refs/desk/. Auto-pushed on ticket changes using the selected Git account or server Veco token." }
+                                    }
+                                }
+
+                                div { class: "actions",
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary",
+                                        disabled: !can_create,
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let k = new_proj_key();
+                                                let n = new_proj_name();
+                                                let prov = new_proj_provider();
+                                                let acct = new_proj_account();
+                                                let r = new_proj_repo();
+                                                let u = new_proj_url();
+                                                let st_mode = new_proj_storage();
+                                                let gref = new_proj_git_ref();
+                                                spawn(async move {
+                                                    let body = json!({
+                                                        "key": k,
+                                                        "name": n,
+                                                        "git_provider": prov,
+                                                        "git_account_id": if acct.trim().is_empty() { Value::Null } else { json!(acct) },
+                                                        "repo_binding": if r.trim().is_empty() { Value::Null } else { json!(r) },
+                                                        "repo_url": if u.trim().is_empty() { Value::Null } else { json!(u) },
+                                                        "storage_mode": st_mode,
+                                                        "git_ref": gref,
+                                                    });
+                                                    match tr.request_json("POST", "/bff/v1/desk/projects", Some(body)).await {
+                                                        Ok(v) => {
+                                                            let created_key = v["key"].as_str().unwrap_or("").to_owned();
+                                                            new_proj_key.set(String::new());
+                                                            new_proj_name.set(String::new());
+                                                            new_proj_repo.set(String::new());
+                                                            new_proj_url.set(String::new());
+                                                            new_proj_storage.set("local".into());
+                                                            new_proj_git_ref.set("refs/desk/state".into());
+                                                            active_project.set(created_key.clone());
+                                                            let nxt = *reload_seq.peek() + 1;
+                                                            reload_seq.set(nxt);
+                                                            on_flash.call(Flash::success(format!("Created project {created_key}")));
+                                                            on_section.call("work:board".to_owned());
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Create Project"
+                                    }
+                                    if !projects().is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost",
+                                            onclick: move |_| on_section.call("work:board".to_owned()),
+                                            "Cancel"
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            } else if active_tab == "new-ticket" {
-                div { class: "card",
-                    h3 { "Create Ticket in {active_project}" }
-                    div { class: "fields",
+            }
+        } else if group == "new-ticket" {
+            section { class: "set",
+                h3 {
+                    "New Ticket"
+                    span { class: "note", "Project {active_project}" }
+                }
+                div {
+                    div { class: "desk-form",
                         if !templates.is_empty() {
-                            label { "Apply Template" }
-                            select {
-                                value: "{new_t_tpl}",
-                                onchange: move |e| new_t_tpl.set(e.value()),
-                                option { value: "", "(No template)" }
-                                for tpl in &templates { option { value: "{tpl.id}", "{tpl.name} ({tpl.kind})" } }
+                            div { class: "desk-field",
+                                label { "Template" }
+                                select {
+                                    value: "{new_t_tpl}",
+                                    onchange: move |e| new_t_tpl.set(e.value()),
+                                    option { value: "", "No template" }
+                                    for tpl in &templates {
+                                        option { value: "{tpl.id}", "{tpl.name} ({tpl.kind})" }
+                                    }
+                                }
                             }
                         }
-                        label { "Title" }
-                        input { value: "{new_t_title}", placeholder: "Short summary of the work", oninput: move |e| new_t_title.set(e.value()) }
-                        div { class: "tb",
-                            select {
-                                value: "{new_t_kind}",
-                                onchange: move |e| new_t_kind.set(e.value()),
-                                for k in ["task", "bug", "story", "epic", "chore", "incident"] { option { value: "{k}", "{k}" } }
+                        div { class: "desk-field",
+                            label { "Title *" }
+                            input {
+                                value: "{new_t_title}",
+                                placeholder: "Concise summary of the issue or task",
+                                oninput: move |e| new_t_title.set(e.value()),
                             }
-                            select {
-                                value: "{new_t_prio}",
-                                onchange: move |e| new_t_prio.set(e.value()),
-                                for p in ["urgent", "high", "medium", "low", "none"] { option { value: "{p}", "{p}" } }
-                            }
-                            input { value: "{new_t_labels}", placeholder: "Labels (comma separated)", oninput: move |e| new_t_labels.set(e.value()) }
                         }
-                        label { "Description (Markdown)" }
-                        textarea { rows: 6, value: "{new_t_desc}", placeholder: "Details, acceptance criteria, @mentions...", oninput: move |e| new_t_desc.set(e.value()) }
-                        div { class: "tb",
+                        div { class: "desk-form-row-3",
+                            div { class: "desk-field",
+                                label { "Type" }
+                                select {
+                                    value: "{new_t_kind}",
+                                    onchange: move |e| new_t_kind.set(e.value()),
+                                    for k in ["task", "bug", "story", "epic", "chore", "incident"] {
+                                        option { value: "{k}", "{k}" }
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Priority" }
+                                select {
+                                    value: "{new_t_prio}",
+                                    onchange: move |e| new_t_prio.set(e.value()),
+                                    for p in ["urgent", "high", "medium", "low", "none"] {
+                                        option { value: "{p}", "{p}" }
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Labels" }
+                                input {
+                                    value: "{new_t_labels}",
+                                    placeholder: "backend, security",
+                                    oninput: move |e| new_t_labels.set(e.value()),
+                                }
+                            }
+                        }
+                        div { class: "desk-field",
+                            label { "Description (Markdown)" }
+                            textarea {
+                                rows: 7,
+                                value: "{new_t_desc}",
+                                placeholder: "Context, reproduction steps, acceptance criteria, @mentions…",
+                                oninput: move |e| new_t_desc.set(e.value()),
+                            }
+                        }
+                        div { class: "actions",
                             button {
+                                r#type: "button",
                                 class: "btn primary",
+                                disabled: new_t_title().trim().is_empty(),
                                 onclick: {
                                     let tr = transport.clone();
                                     move |_| {
@@ -967,11 +1133,120 @@ fn DeskView(
                                 },
                                 "Create Ticket"
                             }
-                            button { class: "btn ghost", onclick: move |_| on_section.call("work:board".to_owned()), "Cancel" }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost",
+                                onclick: move |_| on_section.call("work:board".to_owned()),
+                                "Cancel"
+                            }
                         }
                     }
                 }
-            } else if group == "work" && subtab == "backlog" {
+            }
+        } else if group == "work" {
+            // Single sleek DQL filter toolbar shared by Board / Backlog / List
+            div { class: "desk-toolbar",
+                FilterField {
+                    placeholder: "Filter DQL: priority>=high assignee:@me label:bug…".to_owned(),
+                    value: dql_query(),
+                    on_filter: move |v| dql_query.set(v),
+                }
+                button {
+                    r#type: "button",
+                    class: if dql_query() == "assignee:@me status:open" { "fpill on" } else { "fpill" },
+                    onclick: move |_| dql_query.set("assignee:@me status:open".into()),
+                    "My Open"
+                }
+                button {
+                    r#type: "button",
+                    class: if dql_query() == "watcher:@me status:open" { "fpill on" } else { "fpill" },
+                    onclick: move |_| dql_query.set("watcher:@me status:open".into()),
+                    "Watching"
+                }
+                button {
+                    r#type: "button",
+                    class: if dql_query() == "has:veco" { "fpill on" } else { "fpill" },
+                    onclick: move |_| dql_query.set("has:veco".into()),
+                    "Veco"
+                }
+                button {
+                    r#type: "button",
+                    class: if dql_query() == "has:cast" { "fpill on" } else { "fpill" },
+                    onclick: move |_| dql_query.set("has:cast".into()),
+                    "Cast CI"
+                }
+                for sv in saved_views() {
+                    {
+                        let qv = sv.query.clone();
+                        let vid = sv.id.clone();
+                        let tr = transport.clone();
+                        rsx! {
+                            span { class: "tag-chip",
+                                button {
+                                    r#type: "button",
+                                    onclick: move |_| dql_query.set(qv.clone()),
+                                    "{sv.name}"
+                                }
+                                button {
+                                    r#type: "button",
+                                    title: "Delete view",
+                                    onclick: move |_| {
+                                        let tr = tr.clone();
+                                        let vid = vid.clone();
+                                        spawn(async move {
+                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/views/{vid}"), None).await;
+                                            let n = *reload_seq.peek() + 1;
+                                            reload_seq.set(n);
+                                        });
+                                    },
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                }
+                if !dql_query().is_empty() {
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: move |_| dql_query.set(String::new()),
+                        "Clear"
+                    }
+                    input {
+                        style: "width: 130px; height: var(--control-compact); padding: 0 8px; font-size: var(--site-font-small);",
+                        placeholder: "Save view…",
+                        value: "{save_view_name}",
+                        oninput: move |e| save_view_name.set(e.value()),
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: {
+                            let tr = transport.clone();
+                            move |_| {
+                                let tr = tr.clone();
+                                let n = save_view_name();
+                                let q = dql_query();
+                                let pk = active_project();
+                                if n.trim().is_empty() { return; }
+                                spawn(async move {
+                                    let _ = tr.request_json(
+                                        "POST",
+                                        "/bff/v1/desk/views",
+                                        Some(json!({ "project_key": pk, "name": n, "query": q, "shared": true })),
+                                    ).await;
+                                    save_view_name.set(String::new());
+                                    let nxt = *reload_seq.peek() + 1;
+                                    reload_seq.set(nxt);
+                                });
+                            }
+                        },
+                        "Save"
+                    }
+                }
+            }
+
+            if subtab == "backlog" {
                 BacklogView {
                     transport: transport.clone(),
                     project: active_project(),
@@ -981,73 +1256,13 @@ fn DeskView(
                     on_refresh: bump_reload,
                     on_flash,
                 }
-            } else if group == "work" && subtab == "list" {
+            } else if subtab == "list" {
                 ListView {
                     transport: transport.clone(),
                     tickets: tickets(),
                     states: states.clone(),
                     selected_keys,
                     on_open: move |k: String| open_ticket_key.set(Some(k)),
-                    on_refresh: bump_reload,
-                    on_flash,
-                }
-            } else if group == "plan" && subtab == "cycles" {
-                CyclesView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                    cycles: cycles(),
-                    on_refresh: bump_reload,
-                    on_flash,
-                }
-            } else if group == "plan" && subtab == "roadmap" {
-                RoadmapView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                    milestones: milestones(),
-                    tickets: tickets(),
-                    on_open: move |k: String| open_ticket_key.set(Some(k)),
-                    on_changelog: move |md: String| changelog_md.set(Some(md)),
-                    on_refresh: bump_reload,
-                    on_flash,
-                }
-            } else if group == "plan" && subtab == "calendar" {
-                CalendarView {
-                    tickets: tickets(),
-                    milestones: milestones(),
-                    on_open: move |k: String| open_ticket_key.set(Some(k)),
-                }
-            } else if group == "insights" && subtab == "reports" {
-                ReportsView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                }
-            } else if group == "insights" {
-                DashboardView {
-                    transport: transport.clone(),
-                    project: active_project(),
-                }
-            } else if group == "inbox" && subtab == "triage" {
-                TriageView {
-                    transport: transport.clone(),
-                    items: triage(),
-                    on_open: move |k: String| open_ticket_key.set(Some(k)),
-                    on_refresh: bump_reload,
-                    on_flash,
-                }
-            } else if group == "inbox" {
-                InboxView {
-                    transport: transport.clone(),
-                    items: inbox(),
-                    unread_count,
-                    on_open: move |k: String| open_ticket_key.set(Some(k)),
-                    on_refresh: bump_reload,
-                    on_flash,
-                }
-            } else if group == "settings" {
-                SettingsView {
-                    transport: transport.clone(),
-                    detail: project_detail(),
-                    subtab: subtab.to_owned(),
                     on_refresh: bump_reload,
                     on_flash,
                 }
@@ -1063,36 +1278,182 @@ fn DeskView(
                     on_flash,
                 }
             }
+        } else if group == "plan" && subtab == "cycles" {
+            CyclesView {
+                transport: transport.clone(),
+                project: active_project(),
+                cycles: cycles(),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        } else if group == "plan" && subtab == "roadmap" {
+            RoadmapView {
+                transport: transport.clone(),
+                project: active_project(),
+                milestones: milestones(),
+                tickets: tickets(),
+                on_open: move |k: String| open_ticket_key.set(Some(k)),
+                on_changelog: move |md: String| changelog_md.set(Some(md)),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        } else if group == "plan" && subtab == "calendar" {
+            CalendarView {
+                tickets: tickets(),
+                milestones: milestones(),
+                on_open: move |k: String| open_ticket_key.set(Some(k)),
+            }
+        } else if group == "insights" && subtab == "reports" {
+            ReportsView {
+                transport: transport.clone(),
+                project: active_project(),
+            }
+        } else if group == "insights" {
+            DashboardView {
+                transport: transport.clone(),
+                project: active_project(),
+            }
+        } else if group == "inbox" && subtab == "triage" {
+            TriageView {
+                transport: transport.clone(),
+                items: triage(),
+                on_open: move |k: String| open_ticket_key.set(Some(k)),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        } else if group == "inbox" {
+            InboxView {
+                transport: transport.clone(),
+                items: inbox(),
+                unread_count,
+                on_open: move |k: String| open_ticket_key.set(Some(k)),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        } else if group == "settings" {
+            SettingsView {
+                transport: transport.clone(),
+                detail: project_detail(),
+                git_accounts: git_accounts(),
+                subtab: subtab.to_owned(),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        }
 
-            if let Some(detail) = ticket_detail() {
-                TicketDrawer {
-                    transport: transport.clone(),
-                    detail,
-                    project_detail: project_detail(),
-                    all_projects: projects(),
-                    cycles: cycles(),
-                    milestones: milestones(),
-                    user: user.clone(),
-                    on_close: move |_| {
-                        open_ticket_key.set(None);
-                        ticket_detail.set(None);
-                    },
-                    on_open_key: move |k: String| open_ticket_key.set(Some(k)),
-                    on_refresh: bump_reload,
-                    on_flash,
+        if let Some(detail) = ticket_detail() {
+            TicketDrawer {
+                transport: transport.clone(),
+                detail,
+                project_detail: project_detail(),
+                all_projects: projects(),
+                cycles: cycles(),
+                milestones: milestones(),
+                user: user.clone(),
+                on_close: move |_| {
+                    open_ticket_key.set(None);
+                    ticket_detail.set(None);
+                },
+                on_open_key: move |k: String| open_ticket_key.set(Some(k)),
+                on_refresh: bump_reload,
+                on_flash,
+            }
+        }
+
+        if let Some(md) = changelog_md() {
+            div {
+                class: "modal-backdrop",
+                onclick: move |_| changelog_md.set(None),
+                div {
+                    class: "modal-card modal-wide",
+                    onclick: move |e| e.stop_propagation(),
+                    div { class: "tb",
+                        h3 { style: "margin: 0;", "Release Changelog" }
+                        button {
+                            r#type: "button",
+                            class: "btn ghost sm",
+                            style: "margin-left: auto;",
+                            onclick: move |_| changelog_md.set(None),
+                            "Close"
+                        }
+                    }
+                    pre { "{md}" }
                 }
             }
+        }
+    }
+}
 
-            if let Some(md) = changelog_md() {
+#[component]
+fn ProjectsDirectoryView(
+    projects: Vec<Project>,
+    on_select: EventHandler<String>,
+    on_new: EventHandler<()>,
+) -> Element {
+    if projects.is_empty() {
+        return rsx! {
+            section { class: "set",
                 div {
-                    class: "modal-backdrop",
-                    onclick: move |_| changelog_md.set(None),
-                    div {
-                        class: "modal-card",
-                        onclick: move |e| e.stop_propagation(),
-                        h3 { "Generated Release Changelog" }
-                        pre { "{md}" }
-                        button { class: "btn primary sm", onclick: move |_| changelog_md.set(None), "Close" }
+                    EmptyState {
+                        icon: "folder".to_owned(),
+                        title: "No Git-backed projects yet".to_owned(),
+                        hint: "Bind a repository from Veco or another Git remote to start tracking issues.".to_owned(),
+                    }
+                    div { style: "display: flex; justify-content: center; padding-bottom: var(--s4);",
+                        button {
+                            r#type: "button",
+                            class: "btn primary",
+                            onclick: move |_| on_new.call(()),
+                            "Create First Project"
+                        }
+                    }
+                }
+            }
+        };
+    }
+
+    rsx! {
+        div { class: "desk-project-grid",
+            for p in projects {
+                {
+                    let key = p.key.clone();
+                    let storage = p.effective_storage_mode().to_owned();
+                    let has_repo = p.has_bound_repo();
+                    let sync_tone = if !has_repo || p.last_git_sync_error.is_some() {
+                        StatusTone::Fail
+                    } else if storage == "git" {
+                        StatusTone::Ok
+                    } else {
+                        StatusTone::None
+                    };
+                    let storage_label = if storage == "git" {
+                        p.git_ref.clone()
+                    } else {
+                        "local db".to_owned()
+                    };
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            class: "desk-project-card",
+                            onclick: move |_| on_select.call(key.clone()),
+                            div { class: "desk-project-top",
+                                span { class: "desk-key-badge", "{p.key}" }
+                                strong { style: "font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{p.name}" }
+                                span { style: "margin-left: auto;",
+                                    Badge { label: storage_label, tone: sync_tone }
+                                }
+                            }
+                            if !p.description.trim().is_empty() {
+                                span { class: "mute", style: "font-size: var(--site-font-small);", "{p.description}" }
+                            }
+                            div { class: "desk-project-meta",
+                                span { style: "display: inline-flex; align-items: center; gap: 6px; font-family: var(--site-code-font);",
+                                    Icon { name: "branch".to_owned(), size: 12 }
+                                    "{p.repo_binding.clone().unwrap_or_else(|| \"(unbound)\".into())}"
+                                }
+                                span { "{p.next_issue_number.saturating_sub(1)} issues" }
+                            }
+                        }
                     }
                 }
             }
@@ -1141,15 +1502,16 @@ fn IntakePublicView(
         .to_owned();
 
     rsx! {
-        div { class: "desk-shell",
-            PageBand { title: heading, icon: "inbox".to_owned() }
-            if let Some(err) = err_msg() {
-                div { class: "card", p { class: "muted", "{err}" } }
-            } else if let Some(key) = submitted_key() {
-                div { class: "card",
-                    h3 { "Request Submitted" }
+        PageBand { title: heading, icon: "comment".to_owned() }
+        if let Some(err) = err_msg() {
+            div { class: "flash fail", "{err}" }
+        } else if let Some(key) = submitted_key() {
+            section { class: "set",
+                h3 { "Request Submitted" }
+                div {
                     p { "Tracked as " strong { "{key}" } " in project triage." }
                     button {
+                        r#type: "button",
                         class: "btn ghost sm",
                         onclick: move |_| {
                             submitted_key.set(None);
@@ -1159,64 +1521,78 @@ fn IntakePublicView(
                         "Submit Another"
                     }
                 }
-            } else {
-                div { class: "card fields",
-                    if !desc.is_empty() { p { class: "muted", "{desc}" } }
-                    label { "Summary" }
-                    input {
-                        value: "{title}",
-                        placeholder: "Short summary of your request",
-                        oninput: move |e| title.set(e.value()),
-                    }
-                    label { "Your Name / Contact" }
-                    input {
-                        value: "{reporter_name}",
-                        placeholder: "Optional name or handle",
-                        oninput: move |e| reporter_name.set(e.value()),
-                    }
-                    label { "Details (Markdown)" }
-                    textarea {
-                        rows: 6,
-                        value: "{description_md}",
-                        placeholder: "Describe steps, context, or desired outcome...",
-                        oninput: move |e| description_md.set(e.value()),
-                    }
-                    button {
-                        class: "btn primary",
-                        onclick: {
-                            let tr = transport.clone();
-                            let sl = slug.clone();
-                            move |_| {
-                                let tr = tr.clone();
-                                let sl = sl.clone();
-                                let t = title();
-                                let d = description_md();
-                                let r = reporter_name();
-                                if t.trim().is_empty() {
-                                    on_flash.call(Flash::error("Summary is required"));
-                                    return;
-                                }
-                                spawn(async move {
-                                    let body = json!({
-                                        "title": t,
-                                        "description_md": d,
-                                        "reporter_name": if r.trim().is_empty() { Value::Null } else { json!(r) },
-                                    });
-                                    match tr
-                                        .request_json("POST", &format!("/bff/v1/desk/intake/{sl}"), Some(body))
-                                        .await
-                                    {
-                                        Ok(v) => {
-                                            let key = v["key_text"].as_str().unwrap_or("submitted").to_owned();
-                                            submitted_key.set(Some(key));
-                                            on_flash.call(Flash::success("Request submitted"));
-                                        }
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                    }
-                                });
+            }
+        } else {
+            section { class: "set",
+                h3 { "Submit Request" }
+                div {
+                    div { class: "desk-form",
+                        if !desc.is_empty() { p { class: "mute", "{desc}" } }
+                        div { class: "desk-field",
+                            label { "Summary *" }
+                            input {
+                                value: "{title}",
+                                placeholder: "Short summary of your request",
+                                oninput: move |e| title.set(e.value()),
                             }
-                        },
-                        "Submit Request"
+                        }
+                        div { class: "desk-field",
+                            label { "Your Name / Contact" }
+                            input {
+                                value: "{reporter_name}",
+                                placeholder: "Optional name or handle",
+                                oninput: move |e| reporter_name.set(e.value()),
+                            }
+                        }
+                        div { class: "desk-field",
+                            label { "Details (Markdown)" }
+                            textarea {
+                                rows: 6,
+                                value: "{description_md}",
+                                placeholder: "Describe steps, context, or desired outcome…",
+                                oninput: move |e| description_md.set(e.value()),
+                            }
+                        }
+                        div { class: "actions",
+                            button {
+                                r#type: "button",
+                                class: "btn primary",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let sl = slug.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let sl = sl.clone();
+                                        let t = title();
+                                        let d = description_md();
+                                        let r = reporter_name();
+                                        if t.trim().is_empty() {
+                                            on_flash.call(Flash::error("Summary is required"));
+                                            return;
+                                        }
+                                        spawn(async move {
+                                            let body = json!({
+                                                "title": t,
+                                                "description_md": d,
+                                                "reporter_name": if r.trim().is_empty() { Value::Null } else { json!(r) },
+                                            });
+                                            match tr
+                                                .request_json("POST", &format!("/bff/v1/desk/intake/{sl}"), Some(body))
+                                                .await
+                                            {
+                                                Ok(v) => {
+                                                    let key = v["ticket_key"].as_str().unwrap_or("submitted").to_owned();
+                                                    submitted_key.set(Some(key));
+                                                    on_flash.call(Flash::success("Request submitted"));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "Submit Request"
+                            }
+                        }
                     }
                 }
             }

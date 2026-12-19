@@ -1,10 +1,13 @@
-//! Scrum Backlog split view, Cycles, Gantt Timeline Roadmap, and Calendar due-date schedule.
+//! Scrum Backlog split view, Cycles, Gantt Timeline Roadmap, and Calendar schedule.
 
 use crate::protocol::{CycleWithMetrics, MilestoneWithMetrics, TicketSummary};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
-use halo_plugin::web::BrowserTransport;
-use halo_protocol::Flash;
+use halo_plugin::{
+    kit::{Badge, ConfirmButton, EmptyState},
+    web::BrowserTransport,
+};
+use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -50,7 +53,7 @@ pub fn BacklogView(
         .collect();
 
     rsx! {
-        div { class: "desk-backlog",
+        div { class: "desk-stack",
             for c in active_and_upcoming {
                 {
                     let cid = c.cycle.id.clone();
@@ -62,9 +65,10 @@ pub fn BacklogView(
                         .collect();
                     let assign_drop = assign_cycle.clone();
                     let assign_rm = assign_cycle.clone();
+                    let tone = if c.cycle.status == "active" { StatusTone::Ok } else { StatusTone::None };
                     rsx! {
-                        div {
-                            class: "card desk-drop-zone",
+                        section {
+                            class: "set",
                             ondragover: move |e| e.prevent_default(),
                             ondrop: move |_| {
                                 let dk = dragging_key.peek().clone();
@@ -73,34 +77,40 @@ pub fn BacklogView(
                                     assign_drop(dk, Some(cid_drop.clone()));
                                 }
                             },
-                            div { class: "tb",
-                                b { "#{c.cycle.number} {c.cycle.name}" }
-                                span { class: if c.cycle.status == "active" { "pill ok" } else { "pill none" }, "{c.cycle.status}" }
-                                span { class: "mute", "{c.cycle.starts_at} → {c.cycle.ends_at} · {c_tickets.len()} issues · {c.total_points:.1} pts" }
+                            h3 {
+                                "#{c.cycle.number} {c.cycle.name}"
+                                span { class: "note", "{c.cycle.starts_at} → {c.cycle.ends_at} · {c_tickets.len()} issues · {c.total_points:.1} pts" }
+                                span { style: "margin-left: 8px;", Badge { label: c.cycle.status.clone(), tone } }
                             }
                             if c_tickets.is_empty() {
-                                p { class: "mute", "Drag tickets here to plan this cycle." }
-                            }
-                            for t in c_tickets {
-                                {
-                                    let kd = t.key_text.clone();
-                                    let ko = t.key_text.clone();
-                                    let kr = t.key_text.clone();
-                                    let rm = assign_rm.clone();
-                                    rsx! {
-                                        div {
-                                            class: "desk-backlog-row",
-                                            draggable: true,
-                                            ondragstart: move |_| dragging_key.set(Some(kd.clone())),
-                                            button { class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
-                                            span { style: "flex: 1;", "{t.title}" }
-                                            span { class: "chip", "{t.state_name}" }
-                                            span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                                            if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
-                                            button {
-                                                class: "btn ghost sm",
-                                                onclick: move |_| rm(kr.clone(), None),
-                                                "→ Backlog"
+                                div { class: "empty", "Drag issues here to plan this cycle." }
+                            } else {
+                                div { style: "padding: 0;",
+                                    for t in c_tickets {
+                                        {
+                                            let kd = t.key_text.clone();
+                                            let ko = t.key_text.clone();
+                                            let kr = t.key_text.clone();
+                                            let rm = assign_rm.clone();
+                                            rsx! {
+                                                div {
+                                                    class: "desk-backlog-row",
+                                                    draggable: true,
+                                                    ondragstart: move |_| dragging_key.set(Some(kd.clone())),
+                                                    button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
+                                                    span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{t.title}" }
+                                                    span { class: "chip", "{t.state_name}" }
+                                                    if t.priority != "none" {
+                                                        span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                                    }
+                                                    if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "btn ghost sm",
+                                                        onclick: move |_| rm(kr.clone(), None),
+                                                        "→ Backlog"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -111,9 +121,8 @@ pub fn BacklogView(
                 }
             }
 
-            // Unscheduled Backlog
-            div {
-                class: "card desk-drop-zone",
+            section {
+                class: "set",
                 ondragover: move |e| e.prevent_default(),
                 ondrop: move |_| {
                     let dk = dragging_key.peek().clone();
@@ -122,55 +131,68 @@ pub fn BacklogView(
                         assign_cycle(dk, None);
                     }
                 },
-                div { class: "tb",
-                    b { "Unscheduled Backlog ({backlog_tickets.len()})" }
+                h3 {
+                    "Unscheduled Backlog"
+                    span { class: "note", "{backlog_tickets.len()} issues" }
                 }
-                for t in backlog_tickets {
-                    {
-                        let kd = t.key_text.clone();
-                        let ko = t.key_text.clone();
-                        rsx! {
-                            div {
-                                class: "desk-backlog-row",
-                                draggable: true,
-                                ondragstart: move |_| dragging_key.set(Some(kd.clone())),
-                                button { class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
-                                span { style: "flex: 1;", "{t.title}" }
-                                span { class: "chip", "{t.state_name}" }
-                                span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                                if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
+                if backlog_tickets.is_empty() {
+                    div { class: "empty", "Backlog is empty." }
+                } else {
+                    div { style: "padding: 0;",
+                        for t in backlog_tickets {
+                            {
+                                let kd = t.key_text.clone();
+                                let ko = t.key_text.clone();
+                                rsx! {
+                                    div {
+                                        class: "desk-backlog-row",
+                                        draggable: true,
+                                        ondragstart: move |_| dragging_key.set(Some(kd.clone())),
+                                        button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
+                                        span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{t.title}" }
+                                        span { class: "chip", "{t.state_name}" }
+                                        if t.priority != "none" {
+                                            span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                        }
+                                        if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                div { class: "tb", style: "margin-top: 8px;",
-                    input {
-                        placeholder: "Quick-add to backlog...",
-                        value: "{quick_title}",
-                        oninput: move |e| quick_title.set(e.value()),
-                    }
-                    button {
-                        class: "btn primary sm",
-                        onclick: {
-                            let tr = transport.clone();
-                            let proj = project.clone();
-                            move |_| {
-                                let tr = tr.clone();
-                                let proj = proj.clone();
-                                let title = quick_title();
-                                if title.trim().is_empty() { return; }
-                                spawn(async move {
-                                    match tr.request_json("POST", "/bff/v1/desk/tickets", Some(json!({ "project": proj, "title": title, "state": "backlog" }))).await {
-                                        Ok(_) => {
-                                            quick_title.set(String::new());
-                                            on_refresh.call(());
+                div {
+                    div { class: "tb", style: "margin: 0;",
+                        input {
+                            style: "flex: 1 1 240px;",
+                            placeholder: "Quick-add issue to backlog…",
+                            value: "{quick_title}",
+                            oninput: move |e| quick_title.set(e.value()),
+                        }
+                        button {
+                            r#type: "button",
+                            class: "btn primary sm",
+                            onclick: {
+                                let tr = transport.clone();
+                                let proj = project.clone();
+                                move |_| {
+                                    let tr = tr.clone();
+                                    let proj = proj.clone();
+                                    let title = quick_title();
+                                    if title.trim().is_empty() { return; }
+                                    spawn(async move {
+                                        match tr.request_json("POST", "/bff/v1/desk/tickets", Some(json!({ "project": proj, "title": title, "state": "backlog" }))).await {
+                                            Ok(_) => {
+                                                quick_title.set(String::new());
+                                                on_refresh.call(());
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                         }
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
-                                    }
-                                });
-                            }
-                        },
-                        "+ Add"
+                                    });
+                                }
+                            },
+                            "Add Issue"
+                        }
                     }
                 }
             }
@@ -192,87 +214,115 @@ pub fn CyclesView(
     let mut goal = use_signal(String::new);
 
     rsx! {
-        div { class: "card",
-            h3 { "New Cycle ({project})" }
-            div { class: "tb",
-                input { placeholder: "Cycle name", value: "{name}", oninput: move |e| name.set(e.value()) }
-                input { placeholder: "Starts YYYY-MM-DD", value: "{starts}", oninput: move |e| starts.set(e.value()) }
-                input { placeholder: "Ends YYYY-MM-DD", value: "{ends}", oninput: move |e| ends.set(e.value()) }
-                input { placeholder: "Goal", value: "{goal}", oninput: move |e| goal.set(e.value()) }
-                button {
-                    class: "btn primary sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let proj = project.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let proj = proj.clone();
-                            let n = name();
-                            let s = starts();
-                            let en = ends();
-                            let g = goal();
-                            spawn(async move {
-                                match tr.request_json(
-                                    "POST",
-                                    &format!("/bff/v1/desk/projects/{proj}/cycles"),
-                                    Some(json!({ "name": n, "starts_at": s, "ends_at": en, "goal": g, "status": "active" })),
-                                ).await {
-                                    Ok(_) => {
-                                        name.set(String::new());
-                                        goal.set(String::new());
-                                        on_refresh.call(());
-                                        on_flash.call(Flash::success("Cycle created"));
-                                    }
-                                    Err(e) => on_flash.call(Flash::error(e.message)),
+        div { class: "desk-stack",
+            section { class: "set",
+                h3 { "Create Cycle" span { class: "note", "Project {project}" } }
+                div {
+                    div { class: "tb", style: "margin: 0;",
+                        input { placeholder: "Cycle name (e.g. Sprint 12)", value: "{name}", oninput: move |e| name.set(e.value()) }
+                        input { style: "width: 140px;", placeholder: "Start YYYY-MM-DD", value: "{starts}", oninput: move |e| starts.set(e.value()) }
+                        input { style: "width: 140px;", placeholder: "End YYYY-MM-DD", value: "{ends}", oninput: move |e| ends.set(e.value()) }
+                        input { style: "flex: 1 1 200px;", placeholder: "Cycle goal", value: "{goal}", oninput: move |e| goal.set(e.value()) }
+                        button {
+                            r#type: "button",
+                            class: "btn primary sm",
+                            disabled: name().trim().is_empty(),
+                            onclick: {
+                                let tr = transport.clone();
+                                let proj = project.clone();
+                                move |_| {
+                                    let tr = tr.clone();
+                                    let proj = proj.clone();
+                                    let n = name();
+                                    let s = starts();
+                                    let en = ends();
+                                    let g = goal();
+                                    spawn(async move {
+                                        match tr.request_json(
+                                            "POST",
+                                            &format!("/bff/v1/desk/projects/{proj}/cycles"),
+                                            Some(json!({ "name": n, "starts_at": s, "ends_at": en, "goal": g, "status": "active" })),
+                                        ).await {
+                                            Ok(_) => {
+                                                name.set(String::new());
+                                                goal.set(String::new());
+                                                on_refresh.call(());
+                                                on_flash.call(Flash::success("Cycle created"));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                    });
                                 }
-                            });
+                            },
+                            "Create Cycle"
                         }
-                    },
-                    "Create Cycle"
+                    }
                 }
             }
-        }
-        for c in cycles {
-            {
-                let pct = if c.total_count > 0 { (c.done_count * 100) / c.total_count } else { 0 };
-                let cid = c.cycle.id.clone();
-                let proj = project.clone();
-                let tr = transport.clone();
-                rsx! {
-                    div { class: "card",
-                        div { class: "tb",
-                            b { "#{c.cycle.number} {c.cycle.name}" }
-                            span { class: if c.cycle.status == "active" { "pill ok" } else { "pill none" }, "{c.cycle.status}" }
-                            span { class: "mute", "{c.cycle.starts_at} → {c.cycle.ends_at}" }
-                            if c.cycle.status != "completed" {
-                                button {
-                                    class: "btn ghost sm",
-                                    onclick: move |_| {
-                                        let tr = tr.clone();
-                                        let proj = proj.clone();
-                                        let cid = cid.clone();
-                                        spawn(async move {
-                                            match tr.request_json(
-                                                "POST",
-                                                &format!("/bff/v1/desk/projects/{proj}/cycles/{cid}/rollover"),
-                                                Some(json!({})),
-                                            ).await {
-                                                Ok(_) => {
-                                                    on_refresh.call(());
-                                                    on_flash.call(Flash::success("Cycle rolled over"));
-                                                }
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
+
+            if cycles.is_empty() {
+                section { class: "set",
+                    div {
+                        EmptyState {
+                            icon: "clock".to_owned(),
+                            title: "No cycles yet".to_owned(),
+                            hint: "Create a time-boxed cycle above to track velocity and sprint progress.".to_owned(),
+                        }
+                    }
+                }
+            } else {
+                for c in cycles {
+                    {
+                        let pct = if c.total_count > 0 { (c.done_count * 100) / c.total_count } else { 0 };
+                        let cid = c.cycle.id.clone();
+                        let proj = project.clone();
+                        let tr = transport.clone();
+                        let tone = match c.cycle.status.as_str() {
+                            "active" => StatusTone::Ok,
+                            "completed" => StatusTone::None,
+                            _ => StatusTone::Warn,
+                        };
+                        rsx! {
+                            section { class: "set",
+                                h3 {
+                                    "#{c.cycle.number} {c.cycle.name}"
+                                    span { class: "note", "{c.cycle.starts_at} → {c.cycle.ends_at}" }
+                                    span { style: "margin-left: 8px;", Badge { label: c.cycle.status.clone(), tone } }
+                                }
+                                div {
+                                    if !c.cycle.goal.is_empty() {
+                                        p { class: "mute", "{c.cycle.goal}" }
+                                    }
+                                    div { class: "desk-progress-row",
+                                        div { class: "bar", style: "flex: 1;", i { style: "width: {pct}%;" } }
+                                        span { "{c.done_count}/{c.total_count} issues ({pct}%) · {c.done_points:.1}/{c.total_points:.1} pts" }
+                                        if c.cycle.status != "completed" {
+                                            ConfirmButton {
+                                                label: "Close & Rollover".to_owned(),
+                                                class: "ghost small".to_owned(),
+                                                on_confirm: move |_| {
+                                                    let tr = tr.clone();
+                                                    let proj = proj.clone();
+                                                    let cid = cid.clone();
+                                                    spawn(async move {
+                                                        match tr.request_json(
+                                                            "POST",
+                                                            &format!("/bff/v1/desk/projects/{proj}/cycles/{cid}/rollover"),
+                                                            Some(json!({})),
+                                                        ).await {
+                                                            Ok(_) => {
+                                                                on_refresh.call(());
+                                                                on_flash.call(Flash::success("Cycle closed and unfinished issues rolled over"));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                    });
+                                                },
                                             }
-                                        });
-                                    },
-                                    "Close & Rollover"
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if !c.cycle.goal.is_empty() { p { class: "mute", "{c.cycle.goal}" } }
-                        div { class: "desk-progress-row",
-                            div { class: "bar", style: "flex: 1;", i { style: "width: {pct}%;" } }
-                            span { "{c.done_count}/{c.total_count} tickets ({pct}%) · {c.done_points:.1}/{c.total_points:.1} pts" }
                         }
                     }
                 }
@@ -346,92 +396,112 @@ pub fn RoadmapView(
     let total_span = (max_ord - min_ord).max(1) as f64;
 
     rsx! {
-        div { class: "card",
-            div { class: "tb",
-                h3 { style: "margin: 0;", "Gantt Timeline Roadmap ({project})" }
-                for (z, lbl) in [("week", "Week"), ("month", "Month"), ("quarter", "Quarter")] {
-                    button {
-                        class: if zoom() == z { "fpill on" } else { "fpill" },
-                        onclick: move |_| zoom.set(z.to_owned()),
-                        "{lbl}"
-                    }
+        div { class: "desk-stack",
+            section { class: "set",
+                h3 {
+                    "Roadmap Timeline"
+                    span { class: "note", "{milestones.len()} milestones · {epics.len()} scheduled epics/issues" }
                 }
-            }
-            div { class: "desk-gantt",
-                for m in &milestones {
-                    {
-                        let s = day_ordinal(m.milestone.start_date.as_deref())
-                            .or_else(|| day_ordinal(m.milestone.target_date.as_deref()).map(|d| d - 14))
-                            .unwrap_or(min_ord);
-                        let e = day_ordinal(m.milestone.target_date.as_deref())
-                            .unwrap_or(s + 14)
-                            .max(s + 3);
-                        let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
-                        let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(8.0, 100.0 - left_pct);
-                        let pct = if m.total_tickets > 0 { (m.done_tickets * 100) / m.total_tickets } else { 0 };
-                        let mid = m.milestone.id.clone();
-                        let proj = project.clone();
-                        let tr = transport.clone();
-                        rsx! {
-                            div { class: "desk-gantt-row",
-                                div { class: "desk-gantt-label",
-                                    b { "{m.milestone.name}" }
-                                    if let Some(ref bv) = m.milestone.bank_version {
-                                        span { class: "desk-dev-pill desk-dev-ok", "bank:{bv}" }
-                                    }
-                                    button {
-                                        class: "btn ghost sm",
-                                        onclick: move |_| {
-                                            let tr = tr.clone();
-                                            let proj = proj.clone();
-                                            let mid = mid.clone();
-                                            spawn(async move {
-                                                match tr.request_json(
-                                                    "GET",
-                                                    &format!("/bff/v1/desk/projects/{proj}/milestones/{mid}/changelog"),
-                                                    None,
-                                                ).await {
-                                                    Ok(v) => on_changelog.call(v["markdown"].as_str().unwrap_or("").to_owned()),
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                div {
+                    div { class: "tb",
+                        div { class: "seg",
+                            for (z, lbl) in [("week", "Week"), ("month", "Month"), ("quarter", "Quarter")] {
+                                button {
+                                    r#type: "button",
+                                    class: if zoom() == z { "on" } else { "" },
+                                    onclick: move |_| zoom.set(z.to_owned()),
+                                    "{lbl}"
+                                }
+                            }
+                        }
+                    }
+                    if milestones.is_empty() && epics.is_empty() {
+                        EmptyState {
+                            icon: "milestone".to_owned(),
+                            title: "Nothing scheduled yet".to_owned(),
+                            hint: "Create a milestone below or set start/due dates on epics to populate the timeline.".to_owned(),
+                        }
+                    } else {
+                        div { class: "desk-gantt",
+                            for m in &milestones {
+                                {
+                                    let s = day_ordinal(m.milestone.start_date.as_deref())
+                                        .or_else(|| day_ordinal(m.milestone.target_date.as_deref()).map(|d| d - 14))
+                                        .unwrap_or(min_ord);
+                                    let e = day_ordinal(m.milestone.target_date.as_deref())
+                                        .unwrap_or(s + 14)
+                                        .max(s + 3);
+                                    let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
+                                    let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(8.0, 100.0 - left_pct);
+                                    let pct = if m.total_tickets > 0 { (m.done_tickets * 100) / m.total_tickets } else { 0 };
+                                    let mid = m.milestone.id.clone();
+                                    let proj = project.clone();
+                                    let tr = transport.clone();
+                                    rsx! {
+                                        div { class: "desk-gantt-row",
+                                            div { class: "desk-gantt-label",
+                                                strong { "{m.milestone.name}" }
+                                                if let Some(ref bv) = m.milestone.bank_version {
+                                                    span { class: "desk-dev-pill desk-dev-ok", "bank:{bv}" }
                                                 }
-                                            });
-                                        },
-                                        "Notes"
-                                    }
-                                }
-                                div { class: "desk-gantt-track",
-                                    div {
-                                        class: "desk-gantt-bar",
-                                        style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
-                                        span { "{m.milestone.start_date.clone().unwrap_or_default()} → {m.milestone.target_date.clone().unwrap_or_default()} ({pct}%)" }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn ghost sm",
+                                                    style: "margin-left: auto;",
+                                                    onclick: move |_| {
+                                                        let tr = tr.clone();
+                                                        let proj = proj.clone();
+                                                        let mid = mid.clone();
+                                                        spawn(async move {
+                                                            match tr.request_json(
+                                                                "GET",
+                                                                &format!("/bff/v1/desk/projects/{proj}/milestones/{mid}/changelog"),
+                                                                None,
+                                                            ).await {
+                                                                Ok(v) => on_changelog.call(v["markdown"].as_str().unwrap_or("").to_owned()),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Notes"
+                                                }
+                                            }
+                                            div { class: "desk-gantt-track",
+                                                div {
+                                                    class: "desk-gantt-bar",
+                                                    style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
+                                                    span { "{m.milestone.start_date.clone().unwrap_or_default()} → {m.milestone.target_date.clone().unwrap_or_default()} ({pct}%)" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-                for ep in epics {
-                    {
-                        let s = day_ordinal(ep.start_date.as_deref())
-                            .or_else(|| day_ordinal(ep.due_at.as_deref()).map(|d| d - 7))
-                            .unwrap_or(min_ord);
-                        let e = day_ordinal(ep.due_at.as_deref())
-                            .unwrap_or(s + 7)
-                            .max(s + 2);
-                        let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
-                        let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(6.0, 100.0 - left_pct);
-                        let ek = ep.key_text.clone();
-                        rsx! {
-                            div { class: "desk-gantt-row",
-                                div { class: "desk-gantt-label",
-                                    button { class: "btn ghost sm", onclick: move |_| on_open.call(ek.clone()), "{ep.key_text}" }
-                                    span { "{ep.title}" }
-                                }
-                                div { class: "desk-gantt-track",
-                                    div {
-                                        class: "desk-gantt-bar desk-gantt-epic",
-                                        style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
-                                        span { "{ep.state_name}" }
+                            for ep in epics {
+                                {
+                                    let s = day_ordinal(ep.start_date.as_deref())
+                                        .or_else(|| day_ordinal(ep.due_at.as_deref()).map(|d| d - 7))
+                                        .unwrap_or(min_ord);
+                                    let e = day_ordinal(ep.due_at.as_deref())
+                                        .unwrap_or(s + 7)
+                                        .max(s + 2);
+                                    let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
+                                    let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(6.0, 100.0 - left_pct);
+                                    let ek = ep.key_text.clone();
+                                    rsx! {
+                                        div { class: "desk-gantt-row",
+                                            div { class: "desk-gantt-label",
+                                                button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ek.clone()), "{ep.key_text}" }
+                                                span { "{ep.title}" }
+                                            }
+                                            div { class: "desk-gantt-track",
+                                                div {
+                                                    class: "desk-gantt-bar desk-gantt-epic",
+                                                    style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
+                                                    span { "{ep.state_name}" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -439,53 +509,57 @@ pub fn RoadmapView(
                     }
                 }
             }
-        }
 
-        div { class: "card",
-            h3 { "New Milestone / Release" }
-            div { class: "tb",
-                input { placeholder: "Milestone (e.g. v0.2.0)", value: "{name}", oninput: move |e| name.set(e.value()) }
-                input { placeholder: "Start YYYY-MM-DD", value: "{start_date}", oninput: move |e| start_date.set(e.value()) }
-                input { placeholder: "Target YYYY-MM-DD", value: "{target_date}", oninput: move |e| target_date.set(e.value()) }
-                input { placeholder: "Bank cache", value: "{bank_cache}", oninput: move |e| bank_cache.set(e.value()) }
-                input { placeholder: "Bank version", value: "{bank_version}", oninput: move |e| bank_version.set(e.value()) }
-                button {
-                    class: "btn primary sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let proj = project.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let proj = proj.clone();
-                            let n = name();
-                            let sd = start_date();
-                            let td = target_date();
-                            let bc = bank_cache();
-                            let bv = bank_version();
-                            spawn(async move {
-                                match tr.request_json(
-                                    "POST",
-                                    &format!("/bff/v1/desk/projects/{proj}/milestones"),
-                                    Some(json!({
-                                        "name": n,
-                                        "start_date": if sd.is_empty() { Value::Null } else { json!(sd) },
-                                        "target_date": if td.is_empty() { Value::Null } else { json!(td) },
-                                        "bank_cache": if bc.is_empty() { Value::Null } else { json!(bc) },
-                                        "bank_version": if bv.is_empty() { Value::Null } else { json!(bv) },
-                                    })),
-                                ).await {
-                                    Ok(_) => {
-                                        name.set(String::new());
-                                        bank_version.set(String::new());
-                                        on_refresh.call(());
-                                        on_flash.call(Flash::success("Milestone created"));
-                                    }
-                                    Err(e) => on_flash.call(Flash::error(e.message)),
+            section { class: "set",
+                h3 { "New Milestone / Bank Release" }
+                div {
+                    div { class: "tb", style: "margin: 0;",
+                        input { placeholder: "Milestone (e.g. v0.3.0)", value: "{name}", oninput: move |e| name.set(e.value()) }
+                        input { style: "width: 140px;", placeholder: "Start YYYY-MM-DD", value: "{start_date}", oninput: move |e| start_date.set(e.value()) }
+                        input { style: "width: 140px;", placeholder: "Target YYYY-MM-DD", value: "{target_date}", oninput: move |e| target_date.set(e.value()) }
+                        input { style: "width: 120px;", placeholder: "Bank cache", value: "{bank_cache}", oninput: move |e| bank_cache.set(e.value()) }
+                        input { style: "width: 120px;", placeholder: "Bank version", value: "{bank_version}", oninput: move |e| bank_version.set(e.value()) }
+                        button {
+                            r#type: "button",
+                            class: "btn primary sm",
+                            disabled: name().trim().is_empty(),
+                            onclick: {
+                                let tr = transport.clone();
+                                let proj = project.clone();
+                                move |_| {
+                                    let tr = tr.clone();
+                                    let proj = proj.clone();
+                                    let n = name();
+                                    let sd = start_date();
+                                    let td = target_date();
+                                    let bc = bank_cache();
+                                    let bv = bank_version();
+                                    spawn(async move {
+                                        match tr.request_json(
+                                            "POST",
+                                            &format!("/bff/v1/desk/projects/{proj}/milestones"),
+                                            Some(json!({
+                                                "name": n,
+                                                "start_date": if sd.is_empty() { Value::Null } else { json!(sd) },
+                                                "target_date": if td.is_empty() { Value::Null } else { json!(td) },
+                                                "bank_cache": if bc.is_empty() { Value::Null } else { json!(bc) },
+                                                "bank_version": if bv.is_empty() { Value::Null } else { json!(bv) },
+                                            })),
+                                        ).await {
+                                            Ok(_) => {
+                                                name.set(String::new());
+                                                bank_version.set(String::new());
+                                                on_refresh.call(());
+                                                on_flash.call(Flash::success("Milestone created"));
+                                            }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                    });
                                 }
-                            });
+                            },
+                            "Create Milestone"
                         }
-                    },
-                    "Create Milestone"
+                    }
                 }
             }
         }
@@ -521,23 +595,32 @@ pub fn CalendarView(
     }
 
     rsx! {
-        div { class: "card",
-            h3 { "Due-Date & Milestone Schedule" }
-            if by_date.is_empty() {
-                p { class: "mute", "No tickets with due dates or milestones with target dates yet." }
-            }
-            div { class: "desk-cal-grid",
-                for (date, items) in by_date {
-                    div { class: "desk-cal-day",
-                        div { class: "desk-cal-date", "{date}" }
-                        for (label, key, is_ms) in items {
-                            if is_ms {
-                                div { class: "pill ok", "{label}" }
-                            } else {
-                                button {
-                                    class: "btn ghost sm",
-                                    onclick: move |_| on_open.call(key.clone()),
-                                    "{label}"
+        section { class: "set",
+            h3 { "Due-Date & Milestone Schedule" span { class: "note", "{by_date.len()} dates" } }
+            div {
+                if by_date.is_empty() {
+                    EmptyState {
+                        icon: "clock".to_owned(),
+                        title: "No scheduled dates".to_owned(),
+                        hint: "Assign due dates to tickets or target dates to milestones to populate the calendar.".to_owned(),
+                    }
+                } else {
+                    div { class: "desk-cal-grid",
+                        for (date, items) in by_date {
+                            div { class: "desk-cal-day",
+                                div { class: "desk-cal-date", "{date}" }
+                                for (label, key, is_ms) in items {
+                                    if is_ms {
+                                        span { class: "pill ok", "{label}" }
+                                    } else {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            style: "justify-content: flex-start; text-align: left;",
+                                            onclick: move |_| on_open.call(key.clone()),
+                                            "{label}"
+                                        }
+                                    }
                                 }
                             }
                         }

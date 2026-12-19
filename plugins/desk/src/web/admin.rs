@@ -1,12 +1,24 @@
-//! List (bulk actions), Triage, Inbox, and complete Project Settings views (workflows, transitions, labels, components, custom fields, templates, automations, SLA, RBAC members, intake forms, export/import).
+//! List (bulk actions), Triage, Inbox, and Project Settings (Git accounts, storage, workflow, automation, RBAC).
 
-use crate::protocol::{NotificationItem, ProjectDetail, TicketSummary, WorkflowState};
+use crate::protocol::{GitAccount, NotificationItem, ProjectDetail, TicketSummary, WorkflowState};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
-use halo_plugin::web::BrowserTransport;
-use halo_protocol::Flash;
+use halo_plugin::{
+    kit::{Badge, ConfirmButton, EmptyState, Icon},
+    web::BrowserTransport,
+};
+use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+fn dev_link_class(status: &str) -> &'static str {
+    match status.to_ascii_lowercase().as_str() {
+        "succeeded" | "success" | "merged" | "passed" | "ok" => "desk-dev-pill desk-dev-ok",
+        "failed" | "failure" | "error" | "closed" => "desk-dev-pill desk-dev-bad",
+        "running" | "pending" | "open" | "queued" => "desk-dev-pill desk-dev-warn",
+        _ => "desk-dev-pill",
+    }
+}
 
 #[component]
 pub fn ListView(
@@ -21,25 +33,31 @@ pub fn ListView(
     let mut bulk_state = use_signal(String::new);
     let mut bulk_prio = use_signal(String::new);
     let sel_count = selected_keys().len();
+    let total = tickets.len();
 
     rsx! {
-        div { class: "card",
+        section { class: "set",
+            h3 {
+                "Issues"
+                span { class: "note", "{total} matching" }
+            }
             if sel_count > 0 {
-                div { class: "tb",
-                    b { "{sel_count} selected" }
+                div { class: "tb", style: "padding: 10px var(--s4); border-bottom: 1px solid var(--line); background: var(--panel);",
+                    strong { "{sel_count} selected" }
                     select {
                         value: "{bulk_state}",
                         onchange: move |e| bulk_state.set(e.value()),
-                        option { value: "", "Set state..." }
+                        option { value: "", "Set state…" }
                         for s in &states { option { value: "{s.slug}", "{s.name}" } }
                     }
                     select {
                         value: "{bulk_prio}",
                         onchange: move |e| bulk_prio.set(e.value()),
-                        option { value: "", "Set priority..." }
+                        option { value: "", "Set priority…" }
                         for p in ["urgent", "high", "medium", "low", "none"] { option { value: "{p}", "{p}" } }
                     }
                     button {
+                        r#type: "button",
                         class: "btn primary sm",
                         onclick: {
                             let tr = transport.clone();
@@ -48,6 +66,7 @@ pub fn ListView(
                                 let keys: Vec<String> = selected_keys().into_iter().collect();
                                 let st = bulk_state();
                                 let pr = bulk_prio();
+                                if st.is_empty() && pr.is_empty() { return; }
                                 spawn(async move {
                                     let mut body = serde_json::Map::new();
                                     body.insert("tickets".into(), json!(keys));
@@ -56,6 +75,8 @@ pub fn ListView(
                                     match tr.request_json("POST", "/bff/v1/desk/tickets/bulk", Some(Value::Object(body))).await {
                                         Ok(_) => {
                                             selected_keys.set(BTreeSet::new());
+                                            bulk_state.set(String::new());
+                                            bulk_prio.set(String::new());
                                             on_refresh.call(());
                                             on_flash.call(Flash::success("Bulk update applied"));
                                         }
@@ -64,53 +85,96 @@ pub fn ListView(
                                 });
                             }
                         },
-                        "Apply Bulk Update"
+                        "Apply"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: move |_| selected_keys.set(BTreeSet::new()),
+                        "Clear"
                     }
                 }
             }
-            table {
-                thead {
-                    tr {
-                        th { "" }
-                        th { "Key" }
-                        th { "Title" }
-                        th { "State" }
-                        th { "Priority" }
-                        th { "Kind" }
-                        th { "Assignee" }
-                        th { "Due" }
-                        th { "Dev / SLA" }
+            if tickets.is_empty() {
+                div {
+                    EmptyState {
+                        icon: "filter".to_owned(),
+                        title: "No issues match the current filter".to_owned(),
+                        hint: "Adjust your DQL query or create a new ticket.".to_owned(),
                     }
                 }
-                tbody {
-                    for t in tickets {
-                        {
-                            let k_chk = t.key_text.clone();
-                            let k_open = t.key_text.clone();
-                            let checked = selected_keys().contains(&t.key_text);
-                            rsx! {
-                                tr {
-                                    td {
-                                        input {
-                                            r#type: "checkbox",
-                                            checked,
-                                            onchange: move |_| {
-                                                let mut next = selected_keys();
-                                                if next.contains(&k_chk) { next.remove(&k_chk); } else { next.insert(k_chk.clone()); }
-                                                selected_keys.set(next);
-                                            },
-                                        }
-                                    }
-                                    td { button { class: "btn ghost sm", onclick: move |_| on_open.call(k_open.clone()), "{t.key_text}" } }
-                                    td { "{t.title}" }
-                                    td { span { class: "chip", "{t.state_name}" } }
-                                    td { span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" } }
-                                    td { "{t.kind}" }
-                                    td { "{t.assignee.clone().unwrap_or_else(|| \"-\".into())}" }
-                                    td { "{t.due_at.clone().unwrap_or_else(|| \"-\".into())}" }
-                                    td {
-                                        for dl in t.dev_links.iter().take(2) {
-                                            span { class: "desk-dev-pill", "{dl.provider}:{dl.status}" }
+            } else {
+                div { style: "padding: 0; overflow-x: auto;",
+                    table { class: "record-table",
+                        thead {
+                            tr {
+                                th { style: "width: 32px;", "" }
+                                th { "Key" }
+                                th { "Title" }
+                                th { "State" }
+                                th { "Priority" }
+                                th { "Type" }
+                                th { "Assignee" }
+                                th { "Due" }
+                                th { "Dev" }
+                            }
+                        }
+                        tbody {
+                            for t in tickets {
+                                {
+                                    let k_chk = t.key_text.clone();
+                                    let k_row = t.key_text.clone();
+                                    let checked = selected_keys().contains(&t.key_text);
+                                    let state_tone = match t.state_category.as_str() {
+                                        "completed" => StatusTone::Ok,
+                                        "started" => StatusTone::Warn,
+                                        "canceled" => StatusTone::Fail,
+                                        _ => StatusTone::None,
+                                    };
+                                    rsx! {
+                                        tr {
+                                            class: "open-row",
+                                            onclick: move |_| on_open.call(k_row.clone()),
+                                            td {
+                                                onclick: move |e| e.stop_propagation(),
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked,
+                                                    onchange: move |_| {
+                                                        let mut next = selected_keys();
+                                                        if next.contains(&k_chk) { next.remove(&k_chk); } else { next.insert(k_chk.clone()); }
+                                                        selected_keys.set(next);
+                                                    },
+                                                }
+                                            }
+                                            td { "data-label": "Key",
+                                                span { class: "desk-card-key", "{t.key_text}" }
+                                            }
+                                            td { "data-label": "Title",
+                                                strong { style: "font-weight: 500;", "{t.title}" }
+                                            }
+                                            td { "data-label": "State",
+                                                Badge { label: t.state_name.clone(), tone: state_tone }
+                                            }
+                                            td { "data-label": "Priority",
+                                                span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                            }
+                                            td { "data-label": "Type",
+                                                span { class: "chip", "{t.kind}" }
+                                            }
+                                            td { "data-label": "Assignee",
+                                                span { class: "mute", "{t.assignee.clone().unwrap_or_else(|| \"—\".into())}" }
+                                            }
+                                            td { "data-label": "Due",
+                                                span { class: "mute", "{t.due_at.clone().unwrap_or_else(|| \"—\".into())}" }
+                                            }
+                                            td { "data-label": "Dev",
+                                                div { style: "display: inline-flex; gap: 4px; flex-wrap: wrap;",
+                                                    for dl in t.dev_links.iter().take(2) {
+                                                        span { class: dev_link_class(&dl.status), "{dl.provider}:{dl.status}" }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -132,64 +196,93 @@ pub fn TriageView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     rsx! {
-        div { class: "card",
-            h3 { "Triage Queue ({items.len()})" }
-            if items.is_empty() { p { class: "mute", "Inbox zero — no incoming items awaiting triage." } }
-            for t in items {
-                {
-                    let k_open = t.key_text.clone();
-                    let k_acc = t.key_text.clone();
-                    let k_snz = t.key_text.clone();
-                    let k_dec = t.key_text.clone();
-                    let tr1 = transport.clone();
-                    let tr2 = transport.clone();
-                    let tr3 = transport.clone();
-                    rsx! {
-                        div { class: "desk-card",
-                            div { class: "desk-card-top",
-                                span { class: "desk-card-key", "{t.key_text}" }
-                                span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                                span { class: "mute", "reported by {t.reporter}" }
-                            }
-                            div { class: "desk-card-title", onclick: move |_| on_open.call(k_open.clone()), "{t.title}" }
-                            div { class: "tb",
-                                button {
-                                    class: "btn primary sm",
-                                    onclick: move |_| {
-                                        let tr = tr1.clone();
-                                        let k = k_acc.clone();
-                                        spawn(async move {
-                                            match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/accept"), Some(json!({}))).await {
-                                                Ok(_) => { on_refresh.call(()); on_flash.call(Flash::success(format!("Accepted {k}"))); }
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                            }
-                                        });
-                                    },
-                                    "Accept"
-                                }
-                                button {
-                                    class: "btn ghost sm",
-                                    onclick: move |_| {
-                                        let tr = tr2.clone();
-                                        let k = k_snz.clone();
-                                        spawn(async move {
-                                            let _ = tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/snooze"), Some(json!({}))).await;
-                                            on_refresh.call(());
-                                        });
-                                    },
-                                    "Snooze 3d"
-                                }
-                                button {
-                                    class: "btn ghost sm",
-                                    onclick: move |_| {
-                                        let tr = tr3.clone();
-                                        let k = k_dec.clone();
-                                        spawn(async move {
-                                            let _ = tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/decline"), Some(json!({}))).await;
-                                            on_refresh.call(());
-                                        });
-                                    },
-                                    "Decline"
+        section { class: "set",
+            h3 {
+                "Triage Queue"
+                span { class: "note", "{items.len()} incoming" }
+            }
+            if items.is_empty() {
+                div {
+                    EmptyState {
+                        icon: "check".to_owned(),
+                        title: "Triage queue is clear".to_owned(),
+                        hint: "Incoming intake submissions and unreviewed tickets appear here.".to_owned(),
+                    }
+                }
+            } else {
+                div { class: "box", style: "border: 0; border-radius: 0;",
+                    for t in items {
+                        {
+                            let k_open = t.key_text.clone();
+                            let k_acc = t.key_text.clone();
+                            let k_snz = t.key_text.clone();
+                            let k_dec = t.key_text.clone();
+                            let tr1 = transport.clone();
+                            let tr2 = transport.clone();
+                            let tr3 = transport.clone();
+                            rsx! {
+                                div { class: "it",
+                                    div { class: "main", style: "cursor: pointer;", onclick: move |_| on_open.call(k_open.clone()),
+                                        div { class: "h",
+                                            span { class: "desk-card-key", "{t.key_text}" }
+                                            strong { "{t.title}" }
+                                            span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                                        }
+                                        div { class: "meta",
+                                            span { "Reported by {t.reporter}" }
+                                            span { "· {t.kind}" }
+                                        }
+                                    }
+                                    div { class: "aside",
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary sm",
+                                            onclick: move |_| {
+                                                let tr = tr1.clone();
+                                                let k = k_acc.clone();
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/accept"), Some(json!({}))).await {
+                                                        Ok(_) => {
+                                                            on_refresh.call(());
+                                                            on_flash.call(Flash::success(format!("Accepted {k}")));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            },
+                                            "Accept"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            onclick: move |_| {
+                                                let tr = tr2.clone();
+                                                let k = k_snz.clone();
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/snooze"), Some(json!({}))).await {
+                                                        Ok(_) => on_refresh.call(()),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            },
+                                            "Snooze 3d"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            onclick: move |_| {
+                                                let tr = tr3.clone();
+                                                let k = k_dec.clone();
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/triage/decline"), Some(json!({}))).await {
+                                                        Ok(_) => on_refresh.call(()),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            },
+                                            "Decline"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -210,12 +303,15 @@ pub fn InboxView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     rsx! {
-        div { class: "card",
-            div { class: "tb",
-                h3 { "Inbox ({unread_count} unread)" }
+        section { class: "set",
+            h3 {
+                "Notifications"
+                span { class: "note", "{unread_count} unread" }
                 if unread_count > 0 {
                     button {
+                        r#type: "button",
                         class: "btn ghost sm",
+                        style: "margin-left: auto;",
                         onclick: {
                             let tr = transport.clone();
                             move |_| {
@@ -232,38 +328,64 @@ pub fn InboxView(
                     }
                 }
             }
-            if items.is_empty() { p { class: "mute", "No notifications." } }
-            for n in items {
-                {
-                    let nid = n.id.clone();
-                    let tkey = n.ticket_key.clone();
-                    let tr = transport.clone();
-                    let unread = n.read_at.is_none();
-                    rsx! {
-                        div { class: "desk-card",
-                            div { class: "desk-card-top",
-                                span { class: if unread { "pill ok" } else { "pill none" }, "{n.kind}" }
-                                span { "{n.actor}" }
-                                span { class: "mute", "{n.created_at}" }
-                            }
-                            div { class: "desk-card-title", "{n.title}" }
-                            if !n.body.is_empty() { div { class: "mute", "{n.body}" } }
-                            div { class: "tb",
-                                if let Some(tk) = tkey {
-                                    button { class: "btn ghost sm", onclick: move |_| on_open.call(tk.clone()), "Open {tk}" }
-                                }
-                                if unread {
-                                    button {
-                                        class: "btn ghost sm",
-                                        onclick: move |_| {
-                                            let tr = tr.clone();
-                                            let nid = nid.clone();
-                                            spawn(async move {
-                                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/inbox/{nid}/read"), None).await;
-                                                on_refresh.call(());
-                                            });
-                                        },
-                                        "Mark Read"
+            if items.is_empty() {
+                div {
+                    EmptyState {
+                        icon: "comment".to_owned(),
+                        title: "No notifications".to_owned(),
+                        hint: "Mentions, assignments, and watched ticket updates appear here.".to_owned(),
+                    }
+                }
+            } else {
+                div { class: "box", style: "border: 0; border-radius: 0;",
+                    for n in items {
+                        {
+                            let nid = n.id.clone();
+                            let tkey = n.ticket_key.clone();
+                            let tr = transport.clone();
+                            let unread = n.read_at.is_none();
+                            rsx! {
+                                div { class: "it",
+                                    div { class: "main",
+                                        div { class: "h",
+                                            Badge {
+                                                label: n.kind.clone(),
+                                                tone: if unread { StatusTone::Ok } else { StatusTone::None },
+                                            }
+                                            strong { "{n.title}" }
+                                        }
+                                        if !n.body.is_empty() {
+                                            div { class: "desc", "{n.body}" }
+                                        }
+                                        div { class: "meta",
+                                            span { "{n.actor}" }
+                                            span { "· {n.created_at}" }
+                                        }
+                                    }
+                                    div { class: "aside",
+                                        if let Some(tk) = tkey {
+                                            button {
+                                                r#type: "button",
+                                                class: "btn ghost sm",
+                                                onclick: move |_| on_open.call(tk.clone()),
+                                                "Open {tk}"
+                                            }
+                                        }
+                                        if unread {
+                                            button {
+                                                r#type: "button",
+                                                class: "btn ghost sm",
+                                                onclick: move |_| {
+                                                    let tr = tr.clone();
+                                                    let nid = nid.clone();
+                                                    spawn(async move {
+                                                        let _ = tr.request_json("POST", &format!("/bff/v1/desk/inbox/{nid}/read"), None).await;
+                                                        on_refresh.call(());
+                                                    });
+                                                },
+                                                "Mark Read"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -279,10 +401,30 @@ pub fn InboxView(
 pub fn SettingsView(
     transport: BrowserTransport,
     detail: Option<ProjectDetail>,
+    git_accounts: Vec<GitAccount>,
     subtab: String,
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    // Git binding & storage state.
+    let mut edit_repo_for = use_signal(String::new);
+    let mut edit_provider = use_signal(|| "veco".to_owned());
+    let mut edit_account = use_signal(String::new);
+    let mut edit_binding = use_signal(String::new);
+    let mut edit_repo_url = use_signal(String::new);
+    let mut edit_storage = use_signal(|| "local".to_owned());
+    let mut edit_git_ref = use_signal(|| "refs/desk/state".to_owned());
+    let mut syncing_git = use_signal(|| false);
+
+    // Git account creation form state.
+    let mut acct_name = use_signal(String::new);
+    let mut acct_provider = use_signal(|| "veco".to_owned());
+    let mut acct_url = use_signal(|| "https://veco.bresilla.com".to_owned());
+    let mut acct_user = use_signal(String::new);
+    let mut acct_token = use_signal(String::new);
+    let mut testing_acct = use_signal(|| Option::<String>::None);
+
+    // Workflow, labels, components, fields, templates, automations, SLA, RBAC, intake, import.
     let mut state_name = use_signal(String::new);
     let mut state_cat = use_signal(|| "started".to_owned());
     let mut tr_from = use_signal(String::new);
@@ -312,17 +454,400 @@ pub fn SettingsView(
     let mut intake_title = use_signal(String::new);
     let mut import_fmt = use_signal(|| "csv".to_owned());
     let mut import_text = use_signal(String::new);
-    let mut edit_repo_for = use_signal(String::new);
-    let mut edit_provider = use_signal(|| "veco".to_owned());
-    let mut edit_binding = use_signal(String::new);
-    let mut edit_repo_url = use_signal(String::new);
-    let mut edit_storage = use_signal(|| "local".to_owned());
-    let mut edit_git_ref = use_signal(|| "refs/desk/state".to_owned());
-    let mut syncing_git = use_signal(|| false);
+
+    // Allow configuring Git accounts even before any project exists.
+    if subtab == "access" {
+        return rsx! {
+            div { class: "desk-stack",
+                section { class: "set",
+                    h3 {
+                        "Git Accounts & Credentials"
+                        span { class: "note", "Used for private repository discovery and pushing refs/desk/* commits" }
+                    }
+                    div {
+                        if git_accounts.is_empty() {
+                            EmptyState {
+                                icon: "key".to_owned(),
+                                title: "No Git accounts saved".to_owned(),
+                                hint: "Add a Veco, GitHub, GitLab, or Gitea token below so Desk can list private repos and push .git state.".to_owned(),
+                            }
+                        } else {
+                            table { class: "record-table", style: "margin-bottom: var(--s4);",
+                                thead {
+                                    tr {
+                                        th { "Name" }
+                                        th { "Provider" }
+                                        th { "Base URL" }
+                                        th { "User" }
+                                        th { "Token" }
+                                        th { style: "text-align: right;", "Actions" }
+                                    }
+                                }
+                                tbody {
+                                    for a in &git_accounts {
+                                        {
+                                            let aid_test = a.id.clone();
+                                            let aid_del = a.id.clone();
+                                            let tr_test = transport.clone();
+                                            let tr_del = transport.clone();
+                                            let is_testing = testing_acct().as_deref() == Some(a.id.as_str());
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "Name", strong { "{a.name}" } }
+                                                    td { "data-label": "Provider", Badge { label: a.provider.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "Base URL", code { "{a.base_url}" } }
+                                                    td { "data-label": "User", span { class: "mute", if a.username.is_empty() { "—" } else { "{a.username}" } } }
+                                                    td { "data-label": "Token",
+                                                        if a.has_token {
+                                                            code { "{a.token_hint}" }
+                                                        } else {
+                                                            Badge { label: "none".to_owned(), tone: StatusTone::Warn }
+                                                        }
+                                                    }
+                                                    td { "data-label": "Actions", style: "text-align: right;",
+                                                        div { style: "display: inline-flex; gap: 6px; justify-content: flex-end;",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "btn ghost sm",
+                                                                disabled: is_testing,
+                                                                onclick: move |_| {
+                                                                    let tr = tr_test.clone();
+                                                                    let id = aid_test.clone();
+                                                                    testing_acct.set(Some(id.clone()));
+                                                                    spawn(async move {
+                                                                        match tr.request_json("POST", &format!("/bff/v1/desk/integrations/git/accounts/{id}/test"), None).await {
+                                                                            Ok(v) => {
+                                                                                testing_acct.set(None);
+                                                                                let cnt = v["repo_count"].as_u64().unwrap_or(0);
+                                                                                on_flash.call(Flash::success(format!("Connected — discovered {cnt} repositories")));
+                                                                            }
+                                                                            Err(e) => {
+                                                                                testing_acct.set(None);
+                                                                                on_flash.call(Flash::error(format!("Test failed: {}", e.message)));
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                },
+                                                                if is_testing { "Testing…" } else { "Test" }
+                                                            }
+                                                            ConfirmButton {
+                                                                label: "Delete".to_owned(),
+                                                                class: "danger small".to_owned(),
+                                                                on_confirm: move |_| {
+                                                                    let tr = tr_del.clone();
+                                                                    let id = aid_del.clone();
+                                                                    spawn(async move {
+                                                                        match tr.request_json("DELETE", &format!("/bff/v1/desk/integrations/git/accounts/{id}"), None).await {
+                                                                            Ok(_) => {
+                                                                                on_refresh.call(());
+                                                                                on_flash.call(Flash::success("Git account deleted"));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                    });
+                                                                },
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "desk-form",
+                            div { class: "desk-form-row",
+                                div { class: "desk-field",
+                                    label { "Account Name *" }
+                                    input {
+                                        placeholder: "veco-main",
+                                        value: "{acct_name}",
+                                        oninput: move |e| acct_name.set(e.value()),
+                                    }
+                                }
+                                div { class: "desk-field",
+                                    label { "Provider" }
+                                    select {
+                                        value: "{acct_provider}",
+                                        onchange: move |e| {
+                                            let p = e.value();
+                                            let def = match p.as_str() {
+                                                "veco" => "https://veco.bresilla.com",
+                                                "github" => "https://github.com",
+                                                "gitlab" => "https://gitlab.com",
+                                                _ => "",
+                                            };
+                                            acct_provider.set(p);
+                                            if !def.is_empty() {
+                                                acct_url.set(def.to_owned());
+                                            }
+                                        },
+                                        option { value: "veco", "Veco" }
+                                        option { value: "github", "GitHub" }
+                                        option { value: "gitlab", "GitLab" }
+                                        option { value: "gitea", "Gitea" }
+                                        option { value: "git", "Generic Git" }
+                                    }
+                                }
+                            }
+                            div { class: "desk-form-row",
+                                div { class: "desk-field",
+                                    label { "Base URL *" }
+                                    input {
+                                        placeholder: "https://veco.bresilla.com",
+                                        value: "{acct_url}",
+                                        oninput: move |e| acct_url.set(e.value()),
+                                    }
+                                }
+                                div { class: "desk-field",
+                                    label { "Username (optional for Veco)" }
+                                    input {
+                                        placeholder: "desk-bot",
+                                        value: "{acct_user}",
+                                        oninput: move |e| acct_user.set(e.value()),
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Personal Access Token *" }
+                                input {
+                                    r#type: "password",
+                                    placeholder: "Paste Veco or Git remote access token",
+                                    value: "{acct_token}",
+                                    oninput: move |e| acct_token.set(e.value()),
+                                }
+                                small { "For Veco, mint a repo-write token in veco.bresilla.com (or place one in /var/lib/desk-secrets/veco-token on hive for the server default). Stored in Desk SQLite and masked in API responses." }
+                            }
+                            div { class: "actions",
+                                button {
+                                    r#type: "button",
+                                    class: "btn primary",
+                                    disabled: acct_name().trim().is_empty() || acct_url().trim().is_empty(),
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let body = json!({
+                                                "name": acct_name(),
+                                                "provider": acct_provider(),
+                                                "base_url": acct_url(),
+                                                "username": acct_user(),
+                                                "token": acct_token(),
+                                            });
+                                            spawn(async move {
+                                                match tr.request_json("POST", "/bff/v1/desk/integrations/git/accounts", Some(body)).await {
+                                                    Ok(_) => {
+                                                        acct_name.set(String::new());
+                                                        acct_user.set(String::new());
+                                                        acct_token.set(String::new());
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success("Git account saved"));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Add Git Account"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(pd) = detail {
+                    {
+                        let pkey = pd.project.key.clone();
+                        rsx! {
+                            section { class: "set",
+                                h3 {
+                                    "Project Members (RBAC)"
+                                    span { class: "note", "{pd.members.len()} members on {pkey}" }
+                                }
+                                div {
+                                    if !pd.members.is_empty() {
+                                        table { class: "record-table", style: "margin-bottom: var(--s3);",
+                                            thead {
+                                                tr {
+                                                    th { "Principal" }
+                                                    th { "Role" }
+                                                    th { style: "text-align: right;", "Actions" }
+                                                }
+                                            }
+                                            tbody {
+                                                for m in &pd.members {
+                                                    {
+                                                        let sub = m.principal.clone();
+                                                        let pk = pkey.clone();
+                                                        let tr = transport.clone();
+                                                        rsx! {
+                                                            tr {
+                                                                td { "data-label": "Principal", strong { "{m.principal}" } }
+                                                                td { "data-label": "Role", Badge { label: m.role.clone(), tone: StatusTone::None } }
+                                                                td { "data-label": "Actions", style: "text-align: right;",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "btn ghost sm",
+                                                                        onclick: move |_| {
+                                                                            let tr = tr.clone();
+                                                                            let pk = pk.clone();
+                                                                            let sub = sub.clone();
+                                                                            spawn(async move {
+                                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/members/{sub}"), None).await;
+                                                                                on_refresh.call(());
+                                                                            });
+                                                                        },
+                                                                        "Remove"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "tb",
+                                        input { placeholder: "Username", value: "{mem_sub}", oninput: move |e| mem_sub.set(e.value()) }
+                                        select {
+                                            value: "{mem_role}",
+                                            onchange: move |e| mem_role.set(e.value()),
+                                            for r in ["viewer", "reporter", "member", "maintainer", "admin"] { option { value: "{r}", "{r}" } }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary sm",
+                                            onclick: {
+                                                let tr = transport.clone();
+                                                let pk = pkey.clone();
+                                                move |_| {
+                                                    let tr = tr.clone();
+                                                    let pk = pk.clone();
+                                                    let s = mem_sub();
+                                                    let r = mem_role();
+                                                    if s.trim().is_empty() { return; }
+                                                    spawn(async move {
+                                                        match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/members"), Some(json!({ "principal": s, "role": r }))).await {
+                                                            Ok(_) => {
+                                                                mem_sub.set(String::new());
+                                                                on_refresh.call(());
+                                                                on_flash.call(Flash::success("Member saved"));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Add Member"
+                                        }
+                                    }
+                                }
+                            }
+
+                            section { class: "set",
+                                h3 {
+                                    "Public Intake Forms"
+                                    span { class: "note", "{pd.intake_forms.len()} active" }
+                                }
+                                div {
+                                    if !pd.intake_forms.is_empty() {
+                                        table { class: "record-table", style: "margin-bottom: var(--s3);",
+                                            thead {
+                                                tr {
+                                                    th { "Title" }
+                                                    th { "Public URL" }
+                                                    th { style: "text-align: right;", "Actions" }
+                                                }
+                                            }
+                                            tbody {
+                                                for f in &pd.intake_forms {
+                                                    {
+                                                        let fid = f.id.clone();
+                                                        let pk = pkey.clone();
+                                                        let tr = transport.clone();
+                                                        rsx! {
+                                                            tr {
+                                                                td { "data-label": "Title", strong { "{f.title}" } }
+                                                                td { "data-label": "Public URL", a { href: "/intake/{f.slug}", target: "_blank", code { "/intake/{f.slug}" } } }
+                                                                td { "data-label": "Actions", style: "text-align: right;",
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "btn ghost sm",
+                                                                        onclick: move |_| {
+                                                                            let tr = tr.clone();
+                                                                            let pk = pk.clone();
+                                                                            let fid = fid.clone();
+                                                                            spawn(async move {
+                                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/intake-forms/{fid}"), None).await;
+                                                                                on_refresh.call(());
+                                                                            });
+                                                                        },
+                                                                        "Delete"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "tb",
+                                        input { placeholder: "slug (e.g. support)", value: "{intake_slug}", oninput: move |e| intake_slug.set(e.value()) }
+                                        input { placeholder: "Form title", value: "{intake_title}", oninput: move |e| intake_title.set(e.value()) }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary sm",
+                                            onclick: {
+                                                let tr = transport.clone();
+                                                let pk = pkey.clone();
+                                                move |_| {
+                                                    let tr = tr.clone();
+                                                    let pk = pk.clone();
+                                                    let sl = intake_slug();
+                                                    let ti = intake_title();
+                                                    if sl.trim().is_empty() || ti.trim().is_empty() { return; }
+                                                    spawn(async move {
+                                                        match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/intake-forms"), Some(json!({ "slug": sl, "title": ti, "public_enabled": true, "require_auth": false }))).await {
+                                                            Ok(_) => {
+                                                                intake_slug.set(String::new());
+                                                                intake_title.set(String::new());
+                                                                on_refresh.call(());
+                                                                on_flash.call(Flash::success("Intake form created"));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Create Form"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
 
     let Some(pd) = detail else {
-        return rsx! { div { class: "card", "Select a project to configure." } };
+        return rsx! {
+            section { class: "set",
+                div {
+                    EmptyState {
+                        icon: "settings".to_owned(),
+                        title: "No project selected".to_owned(),
+                        hint: "Create or pick a project to configure its Git repository, workflow, and automations.".to_owned(),
+                    }
+                }
+            }
+        };
     };
+
     if edit_repo_for() != pd.project.id {
         edit_repo_for.set(pd.project.id.clone());
         edit_provider.set(if pd.project.git_provider.is_empty() {
@@ -330,6 +855,7 @@ pub fn SettingsView(
         } else {
             pd.project.git_provider.clone()
         });
+        edit_account.set(pd.project.git_account_id.clone().unwrap_or_default());
         edit_binding.set(pd.project.repo_binding.clone().unwrap_or_default());
         edit_repo_url.set(pd.project.repo_url.clone().unwrap_or_default());
         edit_storage.set(pd.project.effective_storage_mode().to_owned());
@@ -339,605 +865,914 @@ pub fn SettingsView(
             pd.project.git_ref.clone()
         });
     }
+
     let pkey = pd.project.key.clone();
     let enforce = pd.project.enforce_transitions != 0;
 
     rsx! {
-        if subtab == "general" || subtab.is_empty() {
-            // Overview, Git Binding & Storage Mode, Export/Import
-            div { class: "card",
-                h3 { "Project Settings — {pd.project.key}" }
-                div { class: "tb",
-                    span { class: "mute", "Git Repo: " b { "{pd.project.repo_binding.clone().unwrap_or_else(|| \"(unbound)\".into())}" } }
-                    span { class: "chip", "storage: {pd.project.effective_storage_mode()}" }
-                    button {
-                        class: if enforce { "fpill on" } else { "fpill" },
-                        onclick: {
-                            let tr = transport.clone();
-                            let pk = pkey.clone();
-                            move |_| {
-                                let tr = tr.clone();
-                                let pk = pk.clone();
-                                spawn(async move {
-                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(json!({ "enforce_transitions": !enforce }))).await;
-                                    on_refresh.call(());
-                                });
-                            }
-                        },
-                        if enforce { "Strict Transitions: ON" } else { "Strict Transitions: OFF" }
+        div { class: "desk-stack",
+            if subtab == "general" || subtab.is_empty() {
+                section { class: "set",
+                    h3 {
+                        "Git Repository & .git Storage"
+                        span { class: "note", "{pd.project.key}" }
                     }
-                    a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=csv", "Export CSV" }
-                    a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=json", "Export JSON" }
+                    div {
+                        div { class: "desk-form",
+                            div { class: "desk-form-row",
+                                div { class: "desk-field",
+                                    label { "Git Provider" }
+                                    select {
+                                        value: "{edit_provider}",
+                                        onchange: move |e| edit_provider.set(e.value()),
+                                        option { value: "veco", "Veco" }
+                                        option { value: "github", "GitHub" }
+                                        option { value: "gitlab", "GitLab" }
+                                        option { value: "gitea", "Gitea" }
+                                        option { value: "git", "Custom Git URL" }
+                                    }
+                                }
+                                div { class: "desk-field",
+                                    label { "Git Account (push & private sync credentials)" }
+                                    select {
+                                        value: "{edit_account}",
+                                        onchange: move |e| edit_account.set(e.value()),
+                                        option { value: "", "Default server credential" }
+                                        for a in &git_accounts {
+                                            option { value: "{a.id}", "{a.name} ({a.provider})" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "desk-form-row",
+                                div { class: "desk-field",
+                                    label { "Repository Binding (owner/repo)" }
+                                    input {
+                                        placeholder: "servworks/desk",
+                                        value: "{edit_binding}",
+                                        oninput: move |e| edit_binding.set(e.value()),
+                                    }
+                                }
+                                div { class: "desk-field",
+                                    label { "Clone URL" }
+                                    input {
+                                        placeholder: "https://veco.bresilla.com/servworks/desk.git",
+                                        value: "{edit_repo_url}",
+                                        oninput: move |e| edit_repo_url.set(e.value()),
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Ticket Storage Mode" }
+                                div { class: "desk-choices",
+                                    button {
+                                        r#type: "button",
+                                        class: if edit_storage() == "local" { "desk-choice on" } else { "desk-choice" },
+                                        onclick: move |_| edit_storage.set("local".into()),
+                                        span { class: "desk-choice-head",
+                                            Icon { name: "database".to_owned(), size: 15 }
+                                            "Local Desk Database"
+                                        }
+                                        span { class: "desk-choice-desc",
+                                            "Tickets stay in Desk SQLite and link to commits, PRs, CI runs, and releases."
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if edit_storage() == "git" { "desk-choice on" } else { "desk-choice" },
+                                        onclick: move |_| edit_storage.set("git".into()),
+                                        span { class: "desk-choice-head",
+                                            Icon { name: "branch".to_owned(), size: 15 }
+                                            "Store inside .git (orphan ref)"
+                                        }
+                                        span { class: "desk-choice-desc",
+                                            "Auto-commits and pushes tickets onto refs/desk/* without touching main."
+                                        }
+                                    }
+                                }
+                            }
+                            if edit_storage() == "git" {
+                                div { class: "desk-field",
+                                    label { "Orphan Git Ref" }
+                                    input {
+                                        placeholder: "refs/desk/state",
+                                        value: "{edit_git_ref}",
+                                        oninput: move |e| edit_git_ref.set(e.value()),
+                                    }
+                                    small { "Must start with refs/desk/. Every ticket or comment write auto-commits and pushes to this ref." }
+                                }
+                            }
+                            if let Some(ref sha) = pd.project.last_git_sync_sha {
+                                p { class: "mute", style: "margin: 0; font-size: var(--site-font-small);",
+                                    "Last .git commit: "
+                                    code { "{sha}" }
+                                    " ({pd.project.last_git_sync_at.clone().unwrap_or_default()})"
+                                }
+                            }
+                            if let Some(ref err) = pd.project.last_git_sync_error {
+                                div { class: "flash fail", style: "margin: 0;",
+                                    span { strong { "Sync error: " } "{err}" }
+                                }
+                            }
+                            div { class: "actions",
+                                button {
+                                    r#type: "button",
+                                    class: "btn primary",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let pk = pkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let pk = pk.clone();
+                                            let prov = edit_provider();
+                                            let acct = edit_account();
+                                            let bind = edit_binding();
+                                            let url = edit_repo_url();
+                                            let st_mode = edit_storage();
+                                            let gref = edit_git_ref();
+                                            spawn(async move {
+                                                let body = json!({
+                                                    "git_provider": prov,
+                                                    "git_account_id": if acct.trim().is_empty() { Value::Null } else { json!(acct) },
+                                                    "repo_binding": if bind.trim().is_empty() { Value::Null } else { json!(bind) },
+                                                    "repo_url": if url.trim().is_empty() { Value::Null } else { json!(url) },
+                                                    "storage_mode": st_mode,
+                                                    "git_ref": gref,
+                                                });
+                                                match tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(body)).await {
+                                                    Ok(_) => {
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success("Saved Git settings"));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Save Git Settings"
+                                }
+                                if pd.project.effective_storage_mode() == "git" && pd.project.has_bound_repo() {
+                                    button {
+                                        r#type: "button",
+                                        class: "btn ghost",
+                                        disabled: syncing_git(),
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                syncing_git.set(true);
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/git-sync"), None).await {
+                                                        Ok(v) => {
+                                                            syncing_git.set(false);
+                                                            on_refresh.call(());
+                                                            let exp = v["exported_tickets"].as_u64().unwrap_or(0);
+                                                            let imp = v["imported_tickets"].as_u64().unwrap_or(0);
+                                                            on_flash.call(Flash::success(format!("Synced .git ref ({exp} exported, {imp} imported)")));
+                                                        }
+                                                        Err(e) => {
+                                                            syncing_git.set(false);
+                                                            on_flash.call(Flash::error(e.message));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        if syncing_git() { "Syncing…" } else { "Sync .git Now" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "set",
+                    h3 { "Workflow Policy & Import / Export" }
+                    div {
+                        div { class: "desk-form",
+                            div { class: "tb",
+                                button {
+                                    r#type: "button",
+                                    class: if enforce { "fpill on" } else { "fpill" },
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let pk = pkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let pk = pk.clone();
+                                            spawn(async move {
+                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(json!({ "enforce_transitions": !enforce }))).await;
+                                                on_refresh.call(());
+                                            });
+                                        }
+                                    },
+                                    if enforce { "Strict Transitions: ON" } else { "Strict Transitions: OFF" }
+                                }
+                                a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=csv", "Export CSV" }
+                                a { class: "btn ghost sm", href: "/bff/v1/desk/projects/{pkey}/export?format=json", "Export JSON" }
+                            }
+                            div { class: "desk-field",
+                                label { "Import Tickets (CSV / Desk JSON / Jira JSON)" }
+                                div { class: "tb",
+                                    select {
+                                        value: "{import_fmt}",
+                                        onchange: move |e| import_fmt.set(e.value()),
+                                        option { value: "csv", "CSV" }
+                                        option { value: "json", "Desk JSON" }
+                                        option { value: "jira", "Jira JSON" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                let fmt = import_fmt();
+                                                let raw = import_text();
+                                                let payload = if fmt == "csv" {
+                                                    Value::String(raw)
+                                                } else {
+                                                    serde_json::from_str(&raw).unwrap_or(Value::Null)
+                                                };
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/import"), Some(json!({ "format": fmt, "payload": payload }))).await {
+                                                        Ok(v) => {
+                                                            import_text.set(String::new());
+                                                            on_refresh.call(());
+                                                            on_flash.call(Flash::success(format!("Imported {} tickets", v["imported_count"])));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Run Import"
+                                    }
+                                }
+                                textarea {
+                                    rows: 5,
+                                    placeholder: "Paste CSV or JSON payload…",
+                                    value: "{import_text}",
+                                    oninput: move |e| import_text.set(e.value()),
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            div { class: "card",
-                h3 { "Git Repository & Ticket Storage" }
-                div { class: "fields",
-                    div { class: "tb",
-                        select {
-                            value: "{edit_provider}",
-                            onchange: move |e| edit_provider.set(e.value()),
-                            option { value: "veco", "veco" }
-                            option { value: "github", "github" }
-                            option { value: "gitlab", "gitlab" }
-                            option { value: "gitea", "gitea" }
-                            option { value: "git", "git" }
-                        }
-                        input {
-                            placeholder: "owner/repo",
-                            value: "{edit_binding}",
-                            oninput: move |e| edit_binding.set(e.value()),
-                        }
-                        input {
-                            style: "min-width: 260px;",
-                            placeholder: "Clone URL (auto-filled for Veco)",
-                            value: "{edit_repo_url}",
-                            oninput: move |e| edit_repo_url.set(e.value()),
-                        }
+
+            if subtab == "workflow" {
+                section { class: "set",
+                    h3 {
+                        "Workflow States"
+                        span { class: "note", "{pd.states.len()} states" }
                     }
-                    div { class: "tb",
-                        select {
-                            value: "{edit_storage}",
-                            onchange: move |e| edit_storage.set(e.value()),
-                            option { value: "local", "Local Desk DB only" }
-                            option { value: "git", "In .git (orphan ref)" }
-                        }
-                        if edit_storage() == "git" {
-                            input {
-                                placeholder: "refs/desk/state",
-                                value: "{edit_git_ref}",
-                                oninput: move |e| edit_git_ref.set(e.value()),
+                    div {
+                        table { class: "record-table", style: "margin-bottom: var(--s3);",
+                            thead {
+                                tr {
+                                    th { "Name" }
+                                    th { "Category" }
+                                    th { "Slug" }
+                                }
+                            }
+                            tbody {
+                                for ws in &pd.states {
+                                    tr {
+                                        td { "data-label": "Name",
+                                            span { style: "display: inline-flex; align-items: center; gap: 8px;",
+                                                span { class: "desk-col-dot", style: "background: {ws.color};" }
+                                                strong { "{ws.name}" }
+                                            }
+                                        }
+                                        td { "data-label": "Category", Badge { label: ws.category.clone(), tone: StatusTone::None } }
+                                        td { "data-label": "Slug", code { "{ws.slug}" } }
+                                    }
+                                }
                             }
                         }
-                        button {
-                            class: "btn primary sm",
-                            onclick: {
-                                let tr = transport.clone();
-                                let pk = pkey.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let pk = pk.clone();
-                                    let prov = edit_provider();
-                                    let bind = edit_binding();
-                                    let url = edit_repo_url();
-                                    let st_mode = edit_storage();
-                                    let gref = edit_git_ref();
-                                    spawn(async move {
-                                        let body = json!({
-                                            "git_provider": prov,
-                                            "repo_binding": if bind.trim().is_empty() { Value::Null } else { json!(bind) },
-                                            "repo_url": if url.trim().is_empty() { Value::Null } else { json!(url) },
-                                            "storage_mode": st_mode,
-                                            "git_ref": gref,
-                                        });
-                                        match tr.request_json("PATCH", &format!("/bff/v1/desk/projects/{pk}"), Some(body)).await {
-                                            Ok(_) => {
-                                                on_refresh.call(());
-                                                on_flash.call(Flash::success("Saved Git repository and storage settings"));
-                                            }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
-                                }
-                            },
-                            "Save Git Settings"
-                        }
-                        if pd.project.effective_storage_mode() == "git" && pd.project.has_bound_repo() {
+                        div { class: "tb",
+                            input { placeholder: "New state name", value: "{state_name}", oninput: move |e| state_name.set(e.value()) }
+                            select {
+                                value: "{state_cat}",
+                                onchange: move |e| state_cat.set(e.value()),
+                                for c in ["triage", "backlog", "unstarted", "started", "completed", "canceled"] { option { value: "{c}", "{c}" } }
+                            }
                             button {
-                                class: "btn ghost sm",
-                                disabled: syncing_git(),
+                                r#type: "button",
+                                class: "btn primary sm",
                                 onclick: {
                                     let tr = transport.clone();
                                     let pk = pkey.clone();
                                     move |_| {
                                         let tr = tr.clone();
                                         let pk = pk.clone();
-                                        syncing_git.set(true);
+                                        let sn = state_name();
+                                        let sc = state_cat();
+                                        if sn.trim().is_empty() { return; }
                                         spawn(async move {
-                                            match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/git-sync"), None).await {
-                                                Ok(v) => {
-                                                    syncing_git.set(false);
-                                                    on_refresh.call(());
-                                                    let exp = v["exported_tickets"].as_u64().unwrap_or(0);
-                                                    let imp = v["imported_tickets"].as_u64().unwrap_or(0);
-                                                    on_flash.call(Flash::success(format!("Synced .git ref ({exp} exported, {imp} imported)")));
-                                                }
-                                                Err(e) => {
-                                                    syncing_git.set(false);
-                                                    on_flash.call(Flash::error(e.message));
-                                                }
+                                            match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/states"), Some(json!({ "name": sn, "category": sc }))).await {
+                                                Ok(_) => { state_name.set(String::new()); on_refresh.call(()); }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
                                         });
                                     }
                                 },
-                                if syncing_git() { "Syncing..." } else { "Sync .git Now" }
+                                "Add State"
                             }
                         }
                     }
-                    if let Some(ref sha) = pd.project.last_git_sync_sha {
-                        p { class: "mute", "Last .git commit: {sha} ({pd.project.last_git_sync_at.clone().unwrap_or_default()})" }
-                    }
-                    if let Some(ref err) = pd.project.last_git_sync_error {
-                        p { style: "color: var(--err, #ef4444);", "Last sync note: {err}" }
-                    }
                 }
-            }
-            div { class: "card",
-                h3 { "Import Tickets (CSV / Desk JSON / Jira JSON)" }
-                div { class: "tb",
-                    select {
-                        value: "{import_fmt}",
-                        onchange: move |e| import_fmt.set(e.value()),
-                        option { value: "csv", "CSV" }
-                        option { value: "json", "Desk JSON" }
-                        option { value: "jira", "Jira JSON" }
+
+                section { class: "set",
+                    h3 {
+                        "Transition Rules"
+                        span { class: "note", "{pd.transitions.len()} rules" }
                     }
-                    button {
-                        class: "btn primary sm",
-                        onclick: {
-                            let tr = transport.clone();
-                            let pk = pkey.clone();
-                            move |_| {
-                                let tr = tr.clone();
-                                let pk = pk.clone();
-                                let fmt = import_fmt();
-                                let raw = import_text();
-                                let payload = if fmt == "csv" {
-                                    Value::String(raw)
-                                } else {
-                                    serde_json::from_str(&raw).unwrap_or(Value::Null)
-                                };
-                                spawn(async move {
-                                    match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/import"), Some(json!({ "format": fmt, "payload": payload }))).await {
-                                        Ok(v) => {
-                                            import_text.set(String::new());
-                                            on_refresh.call(());
-                                            on_flash.call(Flash::success(format!("Imported {} tickets", v["imported_count"])));
-                                        }
-                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                    div {
+                        if !pd.transitions.is_empty() {
+                            table { class: "record-table", style: "margin-bottom: var(--s3);",
+                                thead {
+                                    tr {
+                                        th { "Rule" }
+                                        th { "Validators" }
+                                        th { style: "text-align: right;", "Actions" }
                                     }
-                                });
-                            }
-                        },
-                        "Run Import"
-                    }
-                }
-                textarea {
-                    rows: 5,
-                    placeholder: "Paste CSV or JSON payload here...",
-                    value: "{import_text}",
-                    oninput: move |e| import_text.set(e.value()),
-                }
-            }
-        }
-
-        if subtab == "workflow" {
-        // Workflow States & Transitions
-        div { class: "card",
-            h3 { "Workflow States & Transition Rules" }
-            for ws in &pd.states {
-                div { class: "tb",
-                    span { class: "desk-col-dot", style: "background: {ws.color};" }
-                    b { "{ws.name}" }
-                    span { class: "chip", "{ws.category}" }
-                    span { class: "mute", "{ws.slug}" }
-                }
-            }
-            div { class: "tb",
-                input { placeholder: "New state name", value: "{state_name}", oninput: move |e| state_name.set(e.value()) }
-                select {
-                    value: "{state_cat}",
-                    onchange: move |e| state_cat.set(e.value()),
-                    for c in ["triage", "backlog", "unstarted", "started", "completed", "canceled"] { option { value: "{c}", "{c}" } }
-                }
-                button {
-                    class: "btn primary sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let sn = state_name();
-                            let sc = state_cat();
-                            spawn(async move {
-                                match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/states"), Some(json!({ "name": sn, "category": sc }))).await {
-                                    Ok(_) => { state_name.set(String::new()); on_refresh.call(()); }
-                                    Err(e) => on_flash.call(Flash::error(e.message)),
                                 }
-                            });
+                                tbody {
+                                    for trule in &pd.transitions {
+                                        {
+                                            let tid = trule.id.clone();
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "Rule", strong { "{trule.name}" } }
+                                                    td { "data-label": "Validators", code { "{trule.validators_json}" } }
+                                                    td { "data-label": "Actions", style: "text-align: right;",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn ghost sm",
+                                                            onclick: move |_| {
+                                                                let tr = tr.clone();
+                                                                let pk = pk.clone();
+                                                                let tid = tid.clone();
+                                                                spawn(async move {
+                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/transitions/{tid}"), None).await;
+                                                                    on_refresh.call(());
+                                                                });
+                                                            },
+                                                            "Delete"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    },
-                    "Add State"
-                }
-            }
-            h4 { "Transition Rules ({pd.transitions.len()})" }
-            for trule in &pd.transitions {
-                {
-                    let tid = trule.id.clone();
-                    let tr = transport.clone();
-                    let pk = pkey.clone();
-                    rsx! {
                         div { class: "tb",
-                            span { class: "chip", "{trule.name}" }
-                            span { class: "mute", "validators: {trule.validators_json}" }
+                            select {
+                                value: "{tr_from}",
+                                onchange: move |e| tr_from.set(e.value()),
+                                option { value: "", "From Any State" }
+                                for s in &pd.states { option { value: "{s.id}", "{s.name}" } }
+                            }
+                            select {
+                                value: "{tr_to}",
+                                onchange: move |e| tr_to.set(e.value()),
+                                option { value: "", "To State…" }
+                                for s in &pd.states { option { value: "{s.id}", "{s.name}" } }
+                            }
+                            label { style: "display: inline-flex; align-items: center; gap: 6px; font-size: var(--site-font-small);",
+                                input { r#type: "checkbox", checked: tr_req_res(), onchange: move |_| tr_req_res.set(!tr_req_res()) }
+                                "Require resolution"
+                            }
                             button {
-                                class: "btn ghost sm",
-                                onclick: move |_| {
-                                    let tr = tr.clone();
-                                    let pk = pk.clone();
-                                    let tid = tid.clone();
-                                    spawn(async move {
-                                        let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/transitions/{tid}"), None).await;
-                                        on_refresh.call(());
-                                    });
+                                r#type: "button",
+                                class: "btn primary sm",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let pk = pkey.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let pk = pk.clone();
+                                        let fr = tr_from();
+                                        let to = tr_to();
+                                        let req_r = tr_req_res();
+                                        if to.is_empty() { return; }
+                                        spawn(async move {
+                                            let validators = if req_r { json!({ "require_fields": ["resolution"] }) } else { json!({}) };
+                                            let _ = tr.request_json(
+                                                "POST",
+                                                &format!("/bff/v1/desk/projects/{pk}/transitions"),
+                                                Some(json!({ "from_state_id": if fr.is_empty() { Value::Null } else { json!(fr) }, "to_state_id": to, "name": "Rule", "validators": validators })),
+                                            ).await;
+                                            on_refresh.call(());
+                                        });
+                                    }
                                 },
-                                "×"
+                                "Add Rule"
+                            }
+                        }
+                    }
+                }
+
+                section { class: "set",
+                    h3 { "Labels & Components" }
+                    div {
+                        div { class: "desk-form",
+                            div { class: "desk-field",
+                                label { "Labels ({pd.labels.len()})" }
+                                div { class: "tb",
+                                    for l in &pd.labels {
+                                        {
+                                            let lid = l.id.clone();
+                                            let pk = pkey.clone();
+                                            let tr = transport.clone();
+                                            rsx! {
+                                                span { class: "tag-chip", style: "border-color: {l.color};",
+                                                    span { "{l.name}" }
+                                                    button {
+                                                        r#type: "button",
+                                                        title: "Delete label",
+                                                        onclick: move |_| {
+                                                            let tr = tr.clone();
+                                                            let pk = pk.clone();
+                                                            let lid = lid.clone();
+                                                            spawn(async move {
+                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/labels/{lid}"), None).await;
+                                                                on_refresh.call(());
+                                                            });
+                                                        },
+                                                        "×"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "tb",
+                                    input { placeholder: "Label name", value: "{label_name}", oninput: move |e| label_name.set(e.value()) }
+                                    input { style: "max-width: 110px;", placeholder: "#6366f1", value: "{label_color}", oninput: move |e| label_color.set(e.value()) }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                let ln = label_name();
+                                                let lc = label_color();
+                                                if ln.trim().is_empty() { return; }
+                                                spawn(async move {
+                                                    let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/labels"), Some(json!({ "name": ln, "color": lc }))).await;
+                                                    label_name.set(String::new());
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        "Add Label"
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Components ({pd.components.len()})" }
+                                if !pd.components.is_empty() {
+                                    table { class: "record-table",
+                                        thead {
+                                            tr {
+                                                th { "Component" }
+                                                th { "Lead" }
+                                                th { style: "text-align: right;", "Actions" }
+                                            }
+                                        }
+                                        tbody {
+                                            for c in &pd.components {
+                                                {
+                                                    let cid = c.id.clone();
+                                                    let pk = pkey.clone();
+                                                    let tr = transport.clone();
+                                                    rsx! {
+                                                        tr {
+                                                            td { "data-label": "Component", strong { "{c.name}" } }
+                                                            td { "data-label": "Lead", span { class: "mute", "{c.lead.clone().unwrap_or_else(|| \"—\".into())}" } }
+                                                            td { "data-label": "Actions", style: "text-align: right;",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "btn ghost sm",
+                                                                    onclick: move |_| {
+                                                                        let tr = tr.clone();
+                                                                        let pk = pk.clone();
+                                                                        let cid = cid.clone();
+                                                                        spawn(async move {
+                                                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/components/{cid}"), None).await;
+                                                                            on_refresh.call(());
+                                                                        });
+                                                                    },
+                                                                    "Delete"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "tb",
+                                    input { placeholder: "Component name", value: "{comp_name}", oninput: move |e| comp_name.set(e.value()) }
+                                    input { placeholder: "Lead username", value: "{comp_lead}", oninput: move |e| comp_lead.set(e.value()) }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn ghost sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                let cn = comp_name();
+                                                let cl = comp_lead();
+                                                if cn.trim().is_empty() { return; }
+                                                spawn(async move {
+                                                    let _ = tr.request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/projects/{pk}/components"),
+                                                        Some(json!({ "name": cn, "lead": if cl.is_empty() { Value::Null } else { json!(cl) }, "default_assignee_mode": "component_lead" })),
+                                                    ).await;
+                                                    comp_name.set(String::new());
+                                                    comp_lead.set(String::new());
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        "Add Component"
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            div { class: "tb",
-                select {
-                    value: "{tr_from}",
-                    onchange: move |e| tr_from.set(e.value()),
-                    option { value: "", "From Any State" }
-                    for s in &pd.states { option { value: "{s.id}", "{s.name}" } }
-                }
-                select {
-                    value: "{tr_to}",
-                    onchange: move |e| tr_to.set(e.value()),
-                    option { value: "", "To State..." }
-                    for s in &pd.states { option { value: "{s.id}", "{s.name}" } }
-                }
-                label {
-                    input { r#type: "checkbox", checked: tr_req_res(), onchange: move |_| tr_req_res.set(!tr_req_res()) }
-                    " Require resolution"
-                }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let fr = tr_from();
-                            let to = tr_to();
-                            let req_r = tr_req_res();
-                            if to.is_empty() { return; }
-                            spawn(async move {
-                                let validators = if req_r { json!({ "require_fields": ["resolution"] }) } else { json!({}) };
-                                let _ = tr.request_json(
-                                    "POST",
-                                    &format!("/bff/v1/desk/projects/{pk}/transitions"),
-                                    Some(json!({ "from_state_id": if fr.is_empty() { Value::Null } else { json!(fr) }, "to_state_id": to, "name": "Rule", "validators": validators })),
-                                ).await;
-                                on_refresh.call(());
-                            });
-                        }
-                    },
-                    "Add Rule"
-                }
-            }
-        }
 
-        // Labels & Components
-        div { class: "card",
-            h3 { "Labels & Components" }
-            div { class: "tb",
-                for l in &pd.labels { span { class: "chip", style: "border-color: {l.color};", "{l.name}" } }
-            }
-            div { class: "tb",
-                input { placeholder: "Label name", value: "{label_name}", oninput: move |e| label_name.set(e.value()) }
-                input { placeholder: "#6366f1", value: "{label_color}", oninput: move |e| label_color.set(e.value()) }
-                button {
-                    class: "btn primary sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let ln = label_name();
-                            let lc = label_color();
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/labels"), Some(json!({ "name": ln, "color": lc }))).await;
-                                label_name.set(String::new());
-                                on_refresh.call(());
-                            });
+            if subtab == "automation" {
+                section { class: "set",
+                    h3 {
+                        "Custom Fields"
+                        span { class: "note", "{pd.fields.len()} fields" }
+                    }
+                    div {
+                        if !pd.fields.is_empty() {
+                            table { class: "record-table", style: "margin-bottom: var(--s3);",
+                                thead {
+                                    tr {
+                                        th { "Field" }
+                                        th { "Type" }
+                                        th { "DQL Key" }
+                                        th { style: "text-align: right;", "Actions" }
+                                    }
+                                }
+                                tbody {
+                                    for f in &pd.fields {
+                                        {
+                                            let fid = f.id.clone();
+                                            let pk = pkey.clone();
+                                            let tr = transport.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "Field", strong { "{f.name}" } }
+                                                    td { "data-label": "Type", Badge { label: f.field_type.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "DQL Key", code { "cf.{f.slug}" } }
+                                                    td { "data-label": "Actions", style: "text-align: right;",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn ghost sm",
+                                                            onclick: move |_| {
+                                                                let tr = tr.clone();
+                                                                let pk = pk.clone();
+                                                                let fid = fid.clone();
+                                                                spawn(async move {
+                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/fields/{fid}"), None).await;
+                                                                    on_refresh.call(());
+                                                                });
+                                                            },
+                                                            "Delete"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    },
-                    "Add Label"
-                }
-            }
-            h4 { "Components ({pd.components.len()})" }
-            for c in &pd.components {
-                div { class: "tb",
-                    b { "{c.name}" }
-                    span { class: "mute", "lead: {c.lead.clone().unwrap_or_else(|| \"-\".into())} ({c.default_assignee_mode})" }
-                }
-            }
-            div { class: "tb",
-                input { placeholder: "Component name", value: "{comp_name}", oninput: move |e| comp_name.set(e.value()) }
-                input { placeholder: "Lead username", value: "{comp_lead}", oninput: move |e| comp_lead.set(e.value()) }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let cn = comp_name();
-                            let cl = comp_lead();
-                            spawn(async move {
-                                let _ = tr.request_json(
-                                    "POST",
-                                    &format!("/bff/v1/desk/projects/{pk}/components"),
-                                    Some(json!({ "name": cn, "lead": if cl.is_empty() { Value::Null } else { json!(cl) }, "default_assignee_mode": "component_lead" })),
-                                ).await;
-                                comp_name.set(String::new());
-                                comp_lead.set(String::new());
-                                on_refresh.call(());
-                            });
+                        div { class: "tb",
+                            input { placeholder: "Field name", value: "{cf_name}", oninput: move |e| cf_name.set(e.value()) }
+                            select {
+                                value: "{cf_type}",
+                                onchange: move |e| cf_type.set(e.value()),
+                                for t in ["text", "number", "select", "date", "bool", "user", "url"] { option { value: "{t}", "{t}" } }
+                            }
+                            input { placeholder: "Select options (comma sep)", value: "{cf_opts}", oninput: move |e| cf_opts.set(e.value()) }
+                            label { style: "display: inline-flex; align-items: center; gap: 6px; font-size: var(--site-font-small);",
+                                input { r#type: "checkbox", checked: cf_req(), onchange: move |_| cf_req.set(!cf_req()) }
+                                "Required"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn primary sm",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let pk = pkey.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let pk = pk.clone();
+                                        let n = cf_name();
+                                        let ft = cf_type();
+                                        let req = cf_req();
+                                        if n.trim().is_empty() { return; }
+                                        let opts: Vec<String> = cf_opts().split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+                                        spawn(async move {
+                                            let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/fields"), Some(json!({ "name": n, "field_type": ft, "options": opts, "required": req }))).await;
+                                            cf_name.set(String::new());
+                                            cf_opts.set(String::new());
+                                            on_refresh.call(());
+                                        });
+                                    }
+                                },
+                                "Add Field"
+                            }
                         }
-                    },
-                    "Add Component"
+                    }
                 }
-            }
-        }
-        }
 
-        if subtab == "automation" {
-        // Custom Fields & Templates
-        div { class: "card",
-            h3 { "Custom Fields & Ticket Templates" }
-            for f in &pd.fields {
-                div { class: "tb",
-                    b { "{f.name}" }
-                    span { class: "chip", "{f.field_type}" }
-                    span { class: "mute", "cf.{f.slug}" }
-                }
-            }
-            div { class: "tb",
-                input { placeholder: "Field name", value: "{cf_name}", oninput: move |e| cf_name.set(e.value()) }
-                select {
-                    value: "{cf_type}",
-                    onchange: move |e| cf_type.set(e.value()),
-                    for t in ["text", "number", "select", "date", "bool", "user", "url"] { option { value: "{t}", "{t}" } }
-                }
-                input { placeholder: "Select options (comma sep)", value: "{cf_opts}", oninput: move |e| cf_opts.set(e.value()) }
-                label {
-                    input { r#type: "checkbox", checked: cf_req(), onchange: move |_| cf_req.set(!cf_req()) }
-                    " Required"
-                }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let n = cf_name();
-                            let ft = cf_type();
-                            let req = cf_req();
-                            let opts: Vec<String> = cf_opts().split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/fields"), Some(json!({ "name": n, "field_type": ft, "options": opts, "required": req }))).await;
-                                cf_name.set(String::new());
-                                cf_opts.set(String::new());
-                                on_refresh.call(());
-                            });
+                section { class: "set",
+                    h3 {
+                        "Ticket Templates"
+                        span { class: "note", "{pd.templates.len()} templates" }
+                    }
+                    div {
+                        if !pd.templates.is_empty() {
+                            table { class: "record-table", style: "margin-bottom: var(--s3);",
+                                thead {
+                                    tr {
+                                        th { "Template" }
+                                        th { "Type" }
+                                        th { style: "text-align: right;", "Actions" }
+                                    }
+                                }
+                                tbody {
+                                    for tpl in &pd.templates {
+                                        {
+                                            let tid = tpl.id.clone();
+                                            let pk = pkey.clone();
+                                            let tr = transport.clone();
+                                            rsx! {
+                                                tr {
+                                                    td { "data-label": "Template", strong { "{tpl.name}" } }
+                                                    td { "data-label": "Type", Badge { label: tpl.kind.clone(), tone: StatusTone::None } }
+                                                    td { "data-label": "Actions", style: "text-align: right;",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn ghost sm",
+                                                            onclick: move |_| {
+                                                                let tr = tr.clone();
+                                                                let pk = pk.clone();
+                                                                let tid = tid.clone();
+                                                                spawn(async move {
+                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/templates/{tid}"), None).await;
+                                                                    on_refresh.call(());
+                                                                });
+                                                            },
+                                                            "Delete"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    },
-                    "Add Field"
-                }
-            }
-            h4 { "Templates ({pd.templates.len()})" }
-            for tpl in &pd.templates {
-                div { class: "tb", b { "{tpl.name}" } span { class: "chip", "{tpl.kind}" } }
-            }
-            div { class: "tb",
-                input { placeholder: "Template name", value: "{tpl_name}", oninput: move |e| tpl_name.set(e.value()) }
-                select {
-                    value: "{tpl_kind}",
-                    onchange: move |e| tpl_kind.set(e.value()),
-                    for k in ["bug", "task", "story", "epic", "incident"] { option { value: "{k}", "{k}" } }
-                }
-                input { placeholder: "Default body Markdown", value: "{tpl_body}", oninput: move |e| tpl_body.set(e.value()) }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let n = tpl_name();
-                            let k = tpl_kind();
-                            let b = tpl_body();
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/templates"), Some(json!({ "name": n, "kind": k, "body_md": b }))).await;
-                                tpl_name.set(String::new());
-                                tpl_body.set(String::new());
-                                on_refresh.call(());
-                            });
+                        div { class: "tb",
+                            input { placeholder: "Template name", value: "{tpl_name}", oninput: move |e| tpl_name.set(e.value()) }
+                            select {
+                                value: "{tpl_kind}",
+                                onchange: move |e| tpl_kind.set(e.value()),
+                                for k in ["bug", "task", "story", "epic", "incident"] { option { value: "{k}", "{k}" } }
+                            }
+                            input { placeholder: "Default body Markdown", value: "{tpl_body}", oninput: move |e| tpl_body.set(e.value()) }
+                            button {
+                                r#type: "button",
+                                class: "btn primary sm",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let pk = pkey.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let pk = pk.clone();
+                                        let n = tpl_name();
+                                        let k = tpl_kind();
+                                        let b = tpl_body();
+                                        if n.trim().is_empty() { return; }
+                                        spawn(async move {
+                                            let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/templates"), Some(json!({ "name": n, "kind": k, "body_md": b }))).await;
+                                            tpl_name.set(String::new());
+                                            tpl_body.set(String::new());
+                                            on_refresh.call(());
+                                        });
+                                    }
+                                },
+                                "Add Template"
+                            }
                         }
-                    },
-                    "Add Template"
+                    }
                 }
-            }
-        }
 
-        // Automations & SLA Policies
-        div { class: "card",
-            h3 { "Automations & SLA Policies" }
-            h4 { "Automation Rules ({pd.automations.len()})" }
-            for r in &pd.automations {
-                div { class: "tb", b { "{r.name}" } span { class: "chip", "{r.trigger_event} → {r.action_type}" } }
-            }
-            div { class: "tb",
-                input { placeholder: "Rule name", value: "{auto_name}", oninput: move |e| auto_name.set(e.value()) }
-                select {
-                    value: "{auto_trig}",
-                    onchange: move |e| auto_trig.set(e.value()),
-                    for t in ["ticket.created", "ticket.updated", "ticket.moved", "comment.created", "webhook.git", "webhook.cast"] { option { value: "{t}", "{t}" } }
-                }
-                select {
-                    value: "{auto_act}",
-                    onchange: move |e| auto_act.set(e.value()),
-                    for a in ["add_label", "set_assignee", "set_priority", "transition_state"] { option { value: "{a}", "{a}" } }
-                }
-                input { placeholder: "Action value (label/user/state)", value: "{auto_val}", oninput: move |e| auto_val.set(e.value()) }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let n = auto_name();
-                            let trig = auto_trig();
-                            let act = auto_act();
-                            let val = auto_val();
-                            let act_obj = match act.as_str() {
-                                "set_assignee" => json!({ "assignee": val }),
-                                "set_priority" => json!({ "priority": val }),
-                                "transition_state" => json!({ "state": val }),
-                                _ => json!({ "label": val }),
-                            };
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/automations"), Some(json!({ "name": n, "trigger_event": trig, "condition": {}, "action_type": act, "action": act_obj }))).await;
-                                auto_name.set(String::new());
-                                auto_val.set(String::new());
-                                on_refresh.call(());
-                            });
-                        }
-                    },
-                    "Add Automation"
-                }
-            }
+                section { class: "set",
+                    h3 {
+                        "Automations & SLA Policies"
+                        span { class: "note", "{pd.automations.len()} rules · {pd.sla_policies.len()} SLAs" }
+                    }
+                    div {
+                        div { class: "desk-form",
+                            div { class: "desk-field",
+                                label { "Automation Rules" }
+                                if !pd.automations.is_empty() {
+                                    table { class: "record-table",
+                                        thead {
+                                            tr {
+                                                th { "Rule" }
+                                                th { "Trigger → Action" }
+                                                th { style: "text-align: right;", "Actions" }
+                                            }
+                                        }
+                                        tbody {
+                                            for r in &pd.automations {
+                                                {
+                                                    let rid = r.id.clone();
+                                                    let pk = pkey.clone();
+                                                    let tr = transport.clone();
+                                                    rsx! {
+                                                        tr {
+                                                            td { "data-label": "Rule", strong { "{r.name}" } }
+                                                            td { "data-label": "Trigger", code { "{r.trigger_event} → {r.action_type}" } }
+                                                            td { "data-label": "Actions", style: "text-align: right;",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "btn ghost sm",
+                                                                    onclick: move |_| {
+                                                                        let tr = tr.clone();
+                                                                        let pk = pk.clone();
+                                                                        let rid = rid.clone();
+                                                                        spawn(async move {
+                                                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/automations/{rid}"), None).await;
+                                                                            on_refresh.call(());
+                                                                        });
+                                                                    },
+                                                                    "Delete"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "tb",
+                                    input { placeholder: "Rule name", value: "{auto_name}", oninput: move |e| auto_name.set(e.value()) }
+                                    select {
+                                        value: "{auto_trig}",
+                                        onchange: move |e| auto_trig.set(e.value()),
+                                        for t in ["ticket.created", "ticket.updated", "ticket.moved", "comment.created", "webhook.git", "webhook.cast"] { option { value: "{t}", "{t}" } }
+                                    }
+                                    select {
+                                        value: "{auto_act}",
+                                        onchange: move |e| auto_act.set(e.value()),
+                                        for a in ["add_label", "set_assignee", "set_priority", "transition_state"] { option { value: "{a}", "{a}" } }
+                                    }
+                                    input { placeholder: "Value (label/user/state)", value: "{auto_val}", oninput: move |e| auto_val.set(e.value()) }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                let n = auto_name();
+                                                let trig = auto_trig();
+                                                let act = auto_act();
+                                                let val = auto_val();
+                                                if n.trim().is_empty() { return; }
+                                                let act_obj = match act.as_str() {
+                                                    "set_assignee" => json!({ "assignee": val }),
+                                                    "set_priority" => json!({ "priority": val }),
+                                                    "transition_state" => json!({ "state": val }),
+                                                    _ => json!({ "label": val }),
+                                                };
+                                                spawn(async move {
+                                                    let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/automations"), Some(json!({ "name": n, "trigger_event": trig, "condition": {}, "action_type": act, "action": act_obj }))).await;
+                                                    auto_name.set(String::new());
+                                                    auto_val.set(String::new());
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        "Add Rule"
+                                    }
+                                }
+                            }
 
-            h4 { "SLA Policies ({pd.sla_policies.len()})" }
-            for s in &pd.sla_policies {
-                div { class: "tb", b { "{s.name}" } span { class: "chip", "{s.match_dql}" } span { class: "mute", "res: {s.resolution_mins.unwrap_or(0)}m" } }
-            }
-            div { class: "tb",
-                input { placeholder: "Policy name", value: "{sla_name}", oninput: move |e| sla_name.set(e.value()) }
-                input { placeholder: "Match (e.g. kind:bug)", value: "{sla_dql}", oninput: move |e| sla_dql.set(e.value()) }
-                input { style: "width: 90px;", placeholder: "Res mins", value: "{sla_res_mins}", oninput: move |e| sla_res_mins.set(e.value()) }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let n = sla_name();
-                            let d = sla_dql();
-                            let mins: i64 = sla_res_mins().parse().unwrap_or(240);
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/sla-policies"), Some(json!({ "name": n, "match_dql": d, "resolution_mins": mins }))).await;
-                                sla_name.set(String::new());
-                                on_refresh.call(());
-                            });
+                            div { class: "desk-field",
+                                label { "SLA Policies" }
+                                if !pd.sla_policies.is_empty() {
+                                    table { class: "record-table",
+                                        thead {
+                                            tr {
+                                                th { "Policy" }
+                                                th { "Match DQL" }
+                                                th { "Resolution Target" }
+                                                th { style: "text-align: right;", "Actions" }
+                                            }
+                                        }
+                                        tbody {
+                                            for s in &pd.sla_policies {
+                                                {
+                                                    let sid = s.id.clone();
+                                                    let pk = pkey.clone();
+                                                    let tr = transport.clone();
+                                                    rsx! {
+                                                        tr {
+                                                            td { "data-label": "Policy", strong { "{s.name}" } }
+                                                            td { "data-label": "Match", code { "{s.match_dql}" } }
+                                                            td { "data-label": "Target", span { class: "mute", "{s.resolution_mins.unwrap_or(0)}m" } }
+                                                            td { "data-label": "Actions", style: "text-align: right;",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "btn ghost sm",
+                                                                    onclick: move |_| {
+                                                                        let tr = tr.clone();
+                                                                        let pk = pk.clone();
+                                                                        let sid = sid.clone();
+                                                                        spawn(async move {
+                                                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/projects/{pk}/sla-policies/{sid}"), None).await;
+                                                                            on_refresh.call(());
+                                                                        });
+                                                                    },
+                                                                    "Delete"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "tb",
+                                    input { placeholder: "Policy name", value: "{sla_name}", oninput: move |e| sla_name.set(e.value()) }
+                                    input { placeholder: "Match (e.g. kind:bug)", value: "{sla_dql}", oninput: move |e| sla_dql.set(e.value()) }
+                                    input { style: "max-width: 100px;", placeholder: "Res mins", value: "{sla_res_mins}", oninput: move |e| sla_res_mins.set(e.value()) }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let pk = pkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let pk = pk.clone();
+                                                let n = sla_name();
+                                                let d = sla_dql();
+                                                let mins: i64 = sla_res_mins().parse().unwrap_or(240);
+                                                if n.trim().is_empty() { return; }
+                                                spawn(async move {
+                                                    let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/sla-policies"), Some(json!({ "name": n, "match_dql": d, "resolution_mins": mins }))).await;
+                                                    sla_name.set(String::new());
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        "Add SLA"
+                                    }
+                                }
+                            }
                         }
-                    },
-                    "Add SLA"
+                    }
                 }
             }
-        }
-        }
-
-        if subtab == "access" {
-        div { class: "card",
-            h3 { "Project Members (RBAC) & Intake Forms" }
-            h4 { "Project Members / RBAC ({pd.members.len()})" }
-            for m in &pd.members {
-                div { class: "tb", b { "{m.principal}" } span { class: "chip", "{m.role}" } }
-            }
-            div { class: "tb",
-                input { placeholder: "Username", value: "{mem_sub}", oninput: move |e| mem_sub.set(e.value()) }
-                select {
-                    value: "{mem_role}",
-                    onchange: move |e| mem_role.set(e.value()),
-                    for r in ["viewer", "reporter", "member", "maintainer", "admin"] { option { value: "{r}", "{r}" } }
-                }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let s = mem_sub();
-                            let r = mem_role();
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/members"), Some(json!({ "principal": s, "role": r }))).await;
-                                mem_sub.set(String::new());
-                                on_refresh.call(());
-                            });
-                        }
-                    },
-                    "Add Member"
-                }
-            }
-
-            h4 { "Intake Forms ({pd.intake_forms.len()})" }
-            for f in &pd.intake_forms {
-                div { class: "tb", b { "{f.title}" } code { "/api/v1/intake/{f.slug}" } }
-            }
-            div { class: "tb",
-                input { placeholder: "slug (e.g. support)", value: "{intake_slug}", oninput: move |e| intake_slug.set(e.value()) }
-                input { placeholder: "Form title", value: "{intake_title}", oninput: move |e| intake_title.set(e.value()) }
-                button {
-                    class: "btn ghost sm",
-                    onclick: {
-                        let tr = transport.clone();
-                        let pk = pkey.clone();
-                        move |_| {
-                            let tr = tr.clone();
-                            let pk = pk.clone();
-                            let sl = intake_slug();
-                            let ti = intake_title();
-                            spawn(async move {
-                                let _ = tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/intake-forms"), Some(json!({ "slug": sl, "title": ti, "public_enabled": true, "require_auth": false }))).await;
-                                intake_slug.set(String::new());
-                                intake_title.set(String::new());
-                                on_refresh.call(());
-                            });
-                        }
-                    },
-                    "Create Intake Form"
-                }
-            }
-        }
         }
     }
 }
