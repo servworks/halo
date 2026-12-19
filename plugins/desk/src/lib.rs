@@ -125,12 +125,6 @@ pub fn manifest() -> PluginManifest {
                 "Dashboard & Agile Reports",
             ),
             ("inbox", "Inbox", "comment", "Notifications & Triage Queue"),
-            (
-                "settings",
-                "Settings",
-                "settings",
-                "Workflows, fields, automations & RBAC",
-            ),
         ])
 }
 
@@ -151,9 +145,13 @@ mod tests {
         let m = manifest();
         assert_eq!(m.id, "desk");
         assert!(m.nav.len() <= 5, "top-level nav must stay at most 5 tabs");
-        for sec in ["work", "plan", "insights", "inbox", "settings"] {
+        for sec in ["work", "plan", "insights", "inbox"] {
             assert!(m.nav.iter().any(|n| n.id == sec), "missing section {sec}");
         }
+        assert!(
+            !m.nav.iter().any(|n| n.id == "settings"),
+            "settings belongs in the user account menu"
+        );
         assert!(!m.commands.is_empty());
         assert_eq!(nav_tabs_for_session(None).len(), m.nav.len());
     }

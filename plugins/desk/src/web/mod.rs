@@ -83,7 +83,10 @@ impl HaloWebPlugin for DeskWebPlugin {
     }
 
     fn account_tabs(&self, _is_admin: bool) -> Vec<(String, String)> {
-        vec![("ssh".to_owned(), "SSH Keys".to_owned())]
+        vec![
+            ("settings".to_owned(), "Settings".to_owned()),
+            ("ssh".to_owned(), "SSH Keys".to_owned()),
+        ]
     }
 
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
