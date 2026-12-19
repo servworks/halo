@@ -2101,6 +2101,7 @@ dependencies = [
  "halo-plugin",
  "halo-plugin-bank",
  "halo-plugin-cast",
+ "halo-plugin-desk",
  "halo-plugin-gate",
  "halo-plugin-info",
  "halo-plugin-silo",
@@ -2201,6 +2202,27 @@ dependencies = [
  "serde_json",
  "tokio",
  "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "halo-plugin-desk"
+version = "0.6.3"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "dioxus",
+ "futures-core",
+ "futures-util",
+ "halo-core",
+ "halo-plugin",
+ "halo-protocol",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
  "web-sys",
 ]
 
@@ -2329,6 +2351,7 @@ dependencies = [
  "halo-plugin",
  "halo-plugin-bank",
  "halo-plugin-cast",
+ "halo-plugin-desk",
  "halo-plugin-gate",
  "halo-plugin-info",
  "halo-plugin-silo",

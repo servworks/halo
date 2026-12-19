@@ -40,6 +40,9 @@ impl PluginRegistry {
         #[cfg(feature = "plugin-veco")]
         reg.register(Arc::new(halo_plugin_veco::bff::VecoPlugin::from_env()));
 
+        #[cfg(feature = "plugin-desk")]
+        reg.register(Arc::new(halo_plugin_desk::bff::DeskPlugin::from_env()));
+
         Ok(reg)
     }
 

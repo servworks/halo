@@ -34,6 +34,9 @@ impl WebPluginRegistry {
         #[cfg(feature = "plugin-veco")]
         reg.register(Box::new(halo_plugin_veco::web::VecoWebPlugin));
 
+        #[cfg(feature = "plugin-desk")]
+        reg.register(Box::new(halo_plugin_desk::web::DeskWebPlugin));
+
         reg
     }
 

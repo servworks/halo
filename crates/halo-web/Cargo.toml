@@ -13,6 +13,7 @@ default = [
     "plugin-warp",
     "plugin-gate",
     "plugin-veco",
+    "plugin-desk",
 ]
 plugin-info = ["dep:halo-plugin-info"]
 plugin-silo = ["dep:halo-plugin-silo"]
@@ -21,6 +22,7 @@ plugin-cast = ["dep:halo-plugin-cast"]
 plugin-warp = ["dep:halo-plugin-warp"]
 plugin-gate = ["dep:halo-plugin-gate"]
 plugin-veco = ["dep:halo-plugin-veco"]
+plugin-desk = ["dep:halo-plugin-desk"]
 
 [dependencies]
 halo-protocol = { workspace = true }
@@ -34,6 +36,7 @@ halo-plugin-cast = { path = "../../plugins/cast", features = ["web"], optional =
 halo-plugin-warp = { path = "../../plugins/warp", features = ["web"], optional = true }
 halo-plugin-gate = { path = "../../plugins/gate", features = ["web"], optional = true }
 halo-plugin-veco = { path = "../../plugins/veco", features = ["web"], optional = true }
+halo-plugin-desk = { path = "../../plugins/desk", features = ["web"], optional = true }
 
 dioxus = { version = "0.7", features = ["web"] }
 futures-util = { workspace = true }

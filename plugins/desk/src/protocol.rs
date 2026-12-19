@@ -1,0 +1,507 @@
+//! Shared DTOs exchanged between `desk` BFF and Dioxus WASM frontend.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub next_issue_number: i64,
+    #[serde(default)]
+    pub repo_binding: Option<String>,
+    #[serde(default)]
+    pub enforce_transitions: i64,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowState {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub slug: String,
+    pub category: String,
+    pub color: String,
+    pub position: i64,
+    #[serde(default)]
+    pub wip_limit: Option<i64>,
+    #[serde(default)]
+    pub is_default: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowTransition {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub from_state_id: Option<String>,
+    pub to_state_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub conditions_json: String,
+    #[serde(default)]
+    pub validators_json: String,
+    #[serde(default)]
+    pub post_functions_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub lead: Option<String>,
+    #[serde(default)]
+    pub default_assignee_mode: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomField {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub slug: String,
+    pub field_type: String,
+    #[serde(default)]
+    pub options_json: String,
+    #[serde(default)]
+    pub required: i64,
+    #[serde(default)]
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomFieldValue {
+    pub field_id: String,
+    pub slug: String,
+    pub name: String,
+    pub field_type: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketTemplate {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub kind: String,
+    pub priority: String,
+    #[serde(default)]
+    pub title_prefix: String,
+    #[serde(default)]
+    pub body_md: String,
+    #[serde(default)]
+    pub labels_json: String,
+    #[serde(default)]
+    pub checklist_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutomationRule {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub enabled: i64,
+    pub trigger_event: String,
+    #[serde(default)]
+    pub condition_json: String,
+    pub action_type: String,
+    #[serde(default)]
+    pub action_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlaPolicy {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub match_dql: String,
+    #[serde(default)]
+    pub first_response_mins: Option<i64>,
+    #[serde(default)]
+    pub resolution_mins: Option<i64>,
+    #[serde(default)]
+    pub pause_categories_json: String,
+    pub enabled: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMember {
+    pub project_id: String,
+    pub principal: String,
+    pub principal_kind: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IntakeForm {
+    pub id: String,
+    pub project_id: String,
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub default_kind: String,
+    pub default_priority: String,
+    pub public_enabled: i64,
+    pub require_auth: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDetail {
+    pub project: Project,
+    #[serde(default)]
+    pub states: Vec<WorkflowState>,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    #[serde(default)]
+    pub fields: Vec<CustomField>,
+    #[serde(default)]
+    pub components: Vec<Component>,
+    #[serde(default)]
+    pub transitions: Vec<WorkflowTransition>,
+    #[serde(default)]
+    pub templates: Vec<TicketTemplate>,
+    #[serde(default)]
+    pub automations: Vec<AutomationRule>,
+    #[serde(default)]
+    pub sla_policies: Vec<SlaPolicy>,
+    #[serde(default)]
+    pub members: Vec<ProjectMember>,
+    #[serde(default)]
+    pub intake_forms: Vec<IntakeForm>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DevLink {
+    pub id: String,
+    pub ticket_id: String,
+    pub provider: String,
+    pub kind: String,
+    pub external_id: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlaStatusView {
+    pub policy_name: String,
+    #[serde(default)]
+    pub remaining_response_mins: Option<i64>,
+    #[serde(default)]
+    pub remaining_resolution_mins: Option<i64>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub breached: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketSummary {
+    pub id: String,
+    pub project_id: String,
+    pub project_key: String,
+    pub number: i64,
+    pub key_text: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub description_md: String,
+    pub state_id: String,
+    pub priority: String,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub reporter: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub cycle_id: Option<String>,
+    #[serde(default)]
+    pub milestone_id: Option<String>,
+    #[serde(default)]
+    pub estimate_points: Option<f64>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub due_at: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub original_estimate_minutes: Option<i64>,
+    #[serde(default)]
+    pub remaining_estimate_minutes: Option<i64>,
+    #[serde(default)]
+    pub security_level: String,
+    #[serde(default)]
+    pub board_rank: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub state_name: String,
+    #[serde(default)]
+    pub state_slug: String,
+    #[serde(default)]
+    pub state_category: String,
+    #[serde(default)]
+    pub state_color: String,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    #[serde(default)]
+    pub components: Vec<Component>,
+    #[serde(default)]
+    pub subtask_total: i64,
+    #[serde(default)]
+    pub subtask_done: i64,
+    #[serde(default)]
+    pub comment_count: i64,
+    #[serde(default)]
+    pub watcher_count: i64,
+    #[serde(default)]
+    pub dev_links: Vec<DevLink>,
+    #[serde(default)]
+    pub sla_status: Option<SlaStatusView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    pub id: String,
+    pub ticket_id: String,
+    pub text: String,
+    pub done: i64,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReactionSummary {
+    pub emoji: String,
+    pub count: i64,
+    #[serde(default)]
+    pub users: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CommentView {
+    pub id: String,
+    pub ticket_id: String,
+    pub author: String,
+    pub body_md: String,
+    #[serde(default)]
+    pub edited: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub reactions: Vec<ReactionSummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketLinkView {
+    pub id: String,
+    pub kind: String,
+    pub direction: String,
+    pub peer_id: String,
+    pub peer_key: String,
+    pub peer_title: String,
+    pub peer_state_category: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub ticket_id: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub storage_backend: String,
+    pub uploaded_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Worklog {
+    pub id: String,
+    pub ticket_id: String,
+    pub author: String,
+    pub minutes: i64,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub logged_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketVersionView {
+    pub milestone_id: String,
+    pub name: String,
+    pub relation: String,
+    #[serde(default)]
+    pub bank_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub id: String,
+    pub actor: String,
+    pub action: String,
+    #[serde(default)]
+    pub detail_json: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketDetail {
+    pub ticket: TicketSummary,
+    #[serde(default)]
+    pub subtasks: Vec<TicketSummary>,
+    #[serde(default)]
+    pub checklist: Vec<ChecklistItem>,
+    #[serde(default)]
+    pub comments: Vec<CommentView>,
+    #[serde(default)]
+    pub links: Vec<TicketLinkView>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub dev_links: Vec<DevLink>,
+    #[serde(default)]
+    pub worklogs: Vec<Worklog>,
+    #[serde(default)]
+    pub logged_minutes_total: i64,
+    #[serde(default)]
+    pub watchers: Vec<String>,
+    #[serde(default)]
+    pub versions: Vec<TicketVersionView>,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomFieldValue>,
+    #[serde(default)]
+    pub activity: Vec<ActivityEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cycle {
+    pub id: String,
+    pub project_id: String,
+    pub number: i64,
+    pub name: String,
+    #[serde(default)]
+    pub goal: String,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub status: String,
+    #[serde(default)]
+    pub completed_points: f64,
+    #[serde(default)]
+    pub completed_count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CycleWithMetrics {
+    pub cycle: Cycle,
+    pub total_count: i64,
+    pub done_count: i64,
+    pub total_points: f64,
+    pub done_points: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub target_date: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub bank_cache: Option<String>,
+    #[serde(default)]
+    pub bank_repo: Option<String>,
+    #[serde(default)]
+    pub bank_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MilestoneWithMetrics {
+    pub milestone: Milestone,
+    pub total_tickets: i64,
+    pub done_tickets: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub id: String,
+    pub recipient: String,
+    #[serde(default)]
+    pub ticket_key: Option<String>,
+    pub kind: String,
+    pub actor: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub read_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub owner: String,
+    pub shared: i64,
+    pub name: String,
+    #[serde(default)]
+    pub query: String,
+    pub layout: String,
+    pub group_by: String,
+}

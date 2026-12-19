@@ -84,6 +84,15 @@ pub const SERVICES: &[ServiceEntry] = &[
         description: "Repositories & wikis",
     },
     ServiceEntry {
+        id: "desk",
+        name: "desk",
+        host: "desk.bresilla.com",
+        url: "https://desk.bresilla.com/",
+        icon: "kanban",
+        scope: ServiceScope::Overlay,
+        description: "Projects, issues & roadmaps",
+    },
+    ServiceEntry {
         id: "cast",
         name: "cast",
         host: "cast.bresilla.com",
@@ -565,6 +574,10 @@ pub const ICONS: &[(&str, &str)] = &[
         "palette",
         r#"<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="16" cy="11.5" r="1.2" fill="currentColor"/><path d="M12 21a3 3 0 0 1 0-6h2a2 2 0 0 0 2-2"/>"#,
     ),
+    (
+        "kanban",
+        r#"<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>"#,
+    ),
 ];
 
 pub const PAGE_NAMES: &[&str] = &[
@@ -605,6 +618,7 @@ const CAST_CSS: &str = include_str!("../styles/cast.css");
 const WARP_CSS: &str = include_str!("../styles/warp.css");
 const GATE_CSS: &str = include_str!("../styles/gate.css");
 const VECO_CSS: &str = include_str!("../styles/veco.css");
+const DESK_CSS: &str = include_str!("../styles/desk.css");
 const ADAPTIVE_CSS: &str = include_str!("../styles/adaptive.css");
 const THEMES_CSS: &str = include_str!("../styles/themes.css");
 
@@ -707,6 +721,7 @@ pub fn generate_css_for_app(app_id: &str) -> String {
         "warp" => css.push_str(WARP_CSS),
         "gate" => css.push_str(GATE_CSS),
         "veco" => css.push_str(VECO_CSS),
+        "desk" => css.push_str(DESK_CSS),
         _ => {}
     }
     css.push('\n');

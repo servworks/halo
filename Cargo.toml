@@ -13,6 +13,7 @@ members = [
     "plugins/warp",
     "plugins/gate",
     "plugins/veco",
+    "plugins/desk",
 ]
 
 [workspace.package]

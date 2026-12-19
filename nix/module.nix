@@ -68,7 +68,7 @@ in {
 
     app = lib.mkOption {
       type = lib.types.str;
-      description = "Active compiled or external plugin ID (e.g. info, silo, bank, cast, warp, gate, veco, or a custom plugin).";
+      description = "Active compiled or external plugin ID (e.g. info, silo, bank, cast, warp, gate, veco, desk, or a custom plugin).";
     };
 
     listen = lib.mkOption {
