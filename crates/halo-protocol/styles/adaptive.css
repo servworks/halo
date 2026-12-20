@@ -29,7 +29,7 @@
   .site-palette-head { padding: 6px 10px; }
   .site-palette-item, .pick-item { min-height: 44px; }
   .site-palette-foot { display: none; }
-  .site-palette-kbd { min-width: 44px; height: 40px; font: 500 var(--site-font-small) var(--site-ui-font); }
+  .site-palette-kbd { min-width: 44px; min-height: 40px; height: 40px; font: 500 var(--site-font-small) var(--site-ui-font); }
   .site-palette-kbd span:first-child { display: none; }
   .site-palette-kbd span + span { display: inline; }
   :is(.site-palette-backdrop, dialog.modal-backdrop) {
@@ -44,10 +44,10 @@
   .site-palette-list { min-height: 0; }
   .pick-menu { max-height: min(320px, calc(50dvh / var(--site-zoom, 1))); overscroll-behavior: contain; }
   .tabs, .seg { overscroll-behavior-inline: contain; scrollbar-width: none; }
-  .seg > :is(button, a) { min-width: 42px; justify-content: center; }
+  .seg > :is(button, a) { min-width: 42px; min-height: calc(var(--control-height) - 2px); justify-content: center; }
   .band .head { padding-block: 8px; gap: 8px var(--s3); }
-  .live-pill { min-height: 42px; padding-right: 1px; gap: 3px; }
-  .live-pill button { min-width: 40px; height: 40px; }
+  .live-pill { height: var(--control-height); min-height: var(--control-height); padding: 0 2px 0 10px; gap: 3px; }
+  .live-pill button { min-width: 40px; min-height: calc(var(--control-height) - 4px); height: calc(var(--control-height) - 4px); }
   .toast .toast-x { min-width: 40px; min-height: 40px; }
   .fpill { min-width: 40px; }
   .iconbtn { min-width: 40px; min-height: 40px; justify-content: center; align-items: center; }
@@ -55,16 +55,16 @@
   .joined:has(> select, > .pick) { flex-basis: 430px; }
   .joined > :is(select, .pick) { min-width: 0; max-width: 45%; }
   .joined > button:last-child { min-width: 44px; flex-shrink: 0; }
-  input:not([type=hidden],[type=range],[type=checkbox],[type=radio]), select, textarea {
+  input:not([type=hidden],[type=range],[type=checkbox],[type=radio],[type=file],[type=color]), select, textarea {
     min-height: var(--control-compact);
     max-width: 100%;
     scroll-margin-block: 12px;
   }
-  :is(input, select, textarea):not([type=checkbox],[type=radio],[type=range]) {
+  :is(input, select, textarea):not([type=checkbox],[type=radio],[type=range],[type=file],[type=color]) {
     font-size: max(16px, var(--site-font-size)) !important;
   }
   input:is([type=radio],[type=checkbox]) { min-width: 20px; min-height: 20px; }
-  label:has(> input:is([type=checkbox],[type=radio])) { min-height: 40px; align-content: center; }
+  :where(label:has(> input:is([type=checkbox],[type=radio]))) { display: inline-flex; align-items: center; gap: var(--s2); min-height: 40px; }
   .toast-stack { bottom: max(12px, env(safe-area-inset-bottom)); }
   :is(.modal-card, .site-palette-list) { scroll-padding-block: 12px; }
 }
@@ -75,7 +75,7 @@
   .modal-card { padding: var(--s3); max-height: calc(100dvh / var(--site-zoom, 1) - 16px); }
   .toast-stack { inset-inline: 8px; max-width: none; }
   .band .head .summary { gap: 6px; }
-  .tb > .filter-field, .toolbar > .filter-field { flex-basis: 100%; }
+  .tb > .filter-field, .toolbar > .filter-field, .desk-toolbar > .filter-field { flex-basis: 100%; }
   .row > :is(input, select, textarea, .pick), .joined > * { min-width: 0; }
   .kpi .val, .id-kpi-val { font-size: 19px; }
   .tile, details.reveal > .panel { padding: var(--s3); }

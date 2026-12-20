@@ -46,6 +46,7 @@ header .site-logo {
   align-items: center;
   justify-content: center;
   flex: none;
+  min-height: 0;
   padding: 4px;
   border: 0;
   background: transparent;
@@ -96,7 +97,9 @@ header:not(.site-rail) nav button,
 header:not(.site-rail) .who > a.item {
   display: flex;
   align-items: center;
+  gap: 6px;
   height: var(--site-nav-height);
+  min-height: 0;
   box-sizing: border-box;
   padding: 0 var(--site-nav-pad);
   border-radius: var(--site-nav-radius);
@@ -107,6 +110,11 @@ header:not(.site-rail) .who > a.item {
   font: inherit;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
+}
+header:not(.site-rail) nav :is(a, button) svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
 header:not(.site-rail) nav a:hover,
 header:not(.site-rail) nav button:hover,
@@ -142,7 +150,7 @@ header:not(.site-rail):has(> nav > :nth-child(5)) { flex-wrap: wrap; }
   header:not(.site-rail) .site-search-btn span, header:not(.site-rail) .site-search-btn kbd { display: none; }
   header:not(.site-rail) .site-search-btn { padding: 0 7px; }
   .site-navigation-ready header:not(.site-rail) .site-nav-toggle { display: grid; place-items: center; flex: none; margin: 0; gap: 0; grid-template-rows: 1fr 0;
-    width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--site-radius-small); background: transparent; color: var(--fg); font-size: 0; }
+    width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: var(--site-radius-small); background: transparent; color: var(--fg); font-size: 0; }
   .site-navigation-ready header:not(.site-rail) .site-nav-toggle::before { content: ""; width: 14px; height: 10px; box-sizing: border-box;
     border-block: 1.5px solid currentColor; background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat; }
   .site-navigation-ready header:not(.site-rail) .site-nav-toggle[aria-expanded="true"]::before {
@@ -417,6 +425,8 @@ header .site-account summary::-webkit-details-marker {
 header:not(.site-rail) .site-account summary::after {
   content: "▾";
   font-size: 10px;
+  line-height: 1;
+  flex: none;
 }
 header .site-account summary svg {
   width: 16px;
@@ -823,6 +833,7 @@ header.site-rail .rail-signin:hover {
     flex: none;
     width: 34px;
     height: 34px;
+    min-height: 0;
     padding: 0;
     border: 0;
     border-radius: var(--site-radius-small);
@@ -886,7 +897,8 @@ header.site-rail .rail-signin:hover {
   }
   header.site-rail .site-search-btn {
     width: auto;
-    padding: 0 9px;
+    justify-content: center;
+    padding: 0;
     height: 34px;
   }
   header.site-rail .site-search-btn .label,
@@ -897,8 +909,15 @@ header.site-rail .rail-signin:hover {
     display: none;
   }
   header.site-rail .site-account summary {
-    padding: 0 8px;
+    justify-content: center;
+    padding: 0;
     height: 34px;
+  }
+  header.site-rail .rail-signin {
+    width: auto;
+    justify-content: center;
+    padding: 0 8px;
+    height: 40px;
   }
   header.site-rail .rail-account > div,
   header.site-rail .nav-create > div {

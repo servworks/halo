@@ -13,7 +13,10 @@
 
 /* Section header inline filter chips */
 section.set > h3.set-head-flex { justify-content: space-between; }
+section.set > h3.set-head-flex > span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 .fpills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+section.set > h3 .fpills .fpill { height: var(--control-compact); min-height: var(--control-compact); }
+.tb .fpills .fpill { height: var(--control-height); min-height: var(--control-height); }
 
 /* NixOS revision cell */
 .sys-rev { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -22,26 +25,28 @@ section.set > h3.set-head-flex { justify-content: space-between; }
 /* Timers toolbar & cells */
 .timer-search { min-width: 220px; flex: 0 1 280px; }
 .timer-cell { display: flex; flex-direction: column; gap: 2px; }
-.timer-unit-chip { margin-left: 6px; font-family: var(--site-code-font); }
+.timer-cell > span:first-child { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.timer-unit-chip { margin-left: 0; font-family: var(--site-code-font); }
 .timer-desc { font-size: var(--site-font-tiny); }
 .exit-bad { color: var(--bad); font-weight: 600; }
 
 /* Live Services Health Matrix */
 .probe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(175px, 100%), 1fr)); gap: var(--s3); }
 .probe-card { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border: 1px solid var(--line);
-  border-radius: var(--site-radius); background: var(--page); color: inherit; text-decoration: none;
+  border-radius: var(--site-radius); background: var(--panel); color: inherit; text-decoration: none;
   transition: border-color 120ms ease, background-color 120ms ease; }
 .probe-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) calc(var(--tint) * 1.8), var(--page)); }
 .probe-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
-.probe-name { display: inline-flex; align-items: center; }
+.probe-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .probe-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--site-font-tiny); }
 
 /* Certificate lifetime progress bar */
-.cert-life { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.cert-bar { width: 72px; margin-right: 0; }
+.cert-life { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.cert-bar { width: 72px; margin-right: 0; flex: none; }
+td > svg { vertical-align: -0.15em; }
 
 /* Pins & bank-gc run details */
-.pin-path { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.pin-path { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .pin-path code { word-break: break-all; }
 .gc-details summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
 .gc-details summary::-webkit-details-marker { display: none; }
@@ -65,7 +70,7 @@ section.set > h3.set-head-flex { justify-content: space-between; }
 .theme-card.on { border-color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 10%, var(--raised)); }
 .theme-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: 6px; }
 .theme-card-head b { font-size: 16px; font-weight: 600; }
-.theme-card-head svg { color: var(--accent-ink); }
+.theme-card-head svg { color: var(--accent-ink); flex: none; }
 .theme-card-desc { font-size: var(--site-font-small); color: var(--mute); line-height: 1.4; margin-inline: 6px; }
 .theme-sample {
   display: grid; gap: 8px; padding: 16px; box-sizing: border-box;
@@ -132,18 +137,20 @@ section.set > h3.set-head-flex { justify-content: space-between; }
   --track: linear-gradient(to right, var(--primary) var(--level), var(--field) var(--level));
 }
 .theme-preview-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.theme-preview-bar .bar { margin-right: 0; }
 @media (max-width: 720px) {
   .theme-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .theme-fields > label:not(:first-child) { margin-top: 12px; }
 }
 
 @media (max-width: 1024px), (any-pointer: coarse) {
+  .gc-details summary { min-height: 40px; }
   .hue-swatch { width: 40px; height: 40px; }
   .theme-fields .hue-slider { height: 44px; }
   .hue-swatches { gap: 4px; max-width: 100%; }
 }
 @media (max-width: 380px) {
-  .hue-swatches { display: grid; grid-template-columns: repeat(4, 44px); }
+  .hue-swatches { display: grid; grid-template-columns: repeat(4, 44px); justify-items: center; }
   .summary .diag-btn span { display: none; }
 }
 @media (min-width: 700px) and (max-width: 820px) {

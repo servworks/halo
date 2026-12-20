@@ -52,13 +52,15 @@ a.row-link:hover { color: var(--accent-ink); text-decoration: underline; }
 .inline-actions svg { width: 14px; height: 14px; }
 .spacer { flex: 1; }
 
-.pill svg { width: 12px; height: 12px; margin-right: 4px; }
-.pill a, a.pill { text-decoration: none; gap: 4px; }
+.pill svg { width: 12px; height: 12px; flex: none; }
+.pill a, a.pill { text-decoration: none; }
 
 .topic-pill {
   display: inline-flex;
   align-items: center;
   height: 22px;
+  box-sizing: border-box;
+  line-height: 1;
   padding: 0 8px;
   border-radius: var(--site-radius-small);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
@@ -114,6 +116,10 @@ form.inline .pick .pick-button,
   border-radius: var(--git-radius-sm);
   box-sizing: border-box;
 }
+.toolbar .inline select,
+.toolbar .inline .pick .pick-button {
+  height: var(--control-height);
+}
 form.inline .pick .pick-button svg,
 .toolbar .joined .pick .pick-button svg,
 .code-toolbar .pick .pick-button svg {
@@ -168,6 +174,7 @@ form.inline .pick .pick-button svg,
   align-items: center;
   gap: 5px;
   height: 24px;
+  box-sizing: border-box;
   padding: 0 9px;
   border-radius: var(--site-radius-small);
   border: 1px solid var(--line);
@@ -188,6 +195,7 @@ form.inline .pick .pick-button svg,
   align-items: center;
   gap: 5px;
   height: 24px;
+  box-sizing: border-box;
   padding: 0 8px;
   margin: 0;
   border: 1px solid var(--line);
@@ -231,6 +239,7 @@ form.inline .pick .pick-button svg,
   align-items: stretch;
   height: var(--control-compact);
   box-sizing: border-box;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -244,11 +253,14 @@ form.inline .pick .pick-button svg,
 .split-btn-act {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
   padding: 0 9px;
   border: 0;
-  border-radius: calc(var(--git-radius-sm) - 1px) 0 0 calc(var(--git-radius-sm) - 1px);
+  border-radius: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
@@ -277,10 +289,11 @@ main .split-btn-act:disabled {
   justify-content: center;
   min-width: 24px;
   height: 100%;
+  box-sizing: border-box;
   padding: 0 8px;
   margin: 0;
   border-left: 1px solid var(--line);
-  border-radius: 0 calc(var(--git-radius-sm) - 1px) calc(var(--git-radius-sm) - 1px) 0;
+  border-radius: 0;
   background: var(--panel);
   color: var(--mute);
   font-size: var(--site-font-tiny);
@@ -402,15 +415,19 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
 .dash-scope-tabs {
   display: flex;
   gap: 2px;
-  margin: 0 -12px;
-  padding: 0 10px;
+  margin: 0 calc(-1 * var(--s4));
+  padding: 0 var(--s3);
 }
 .dash-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 6px 9px;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
   color: var(--mute);
   font-size: var(--site-font-tiny);
+  line-height: 1.25;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -436,6 +453,7 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
   justify-content: center;
   gap: 6px;
   height: 100%;
+  min-height: 0;
   padding: 0 10px;
   font-size: var(--site-font-small);
   color: var(--mute);
@@ -478,6 +496,7 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 18px;
   height: 18px;
   border-radius: 50%;
@@ -505,6 +524,7 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
 .goto-file-input {
   width: 100%;
   height: 100%;
+  min-height: 0;
   padding: 0 30px 0 10px;
   margin: 0;
   border: 0;
@@ -599,7 +619,8 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
 .branch-search { padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .branch-filter {
   width: 100%;
-  height: 28px;
+  height: var(--control-compact);
+  min-height: 0;
   padding: 0 8px;
   box-sizing: border-box;
   border: 1px solid var(--line);
@@ -732,6 +753,7 @@ main button.addfile-item:hover,
   flex: 1;
   min-width: 0;
   height: 100%;
+  min-height: 0;
   padding: 0 30px 0 10px;
   margin: 0;
   border: 0;
@@ -752,6 +774,7 @@ main button.addfile-item:hover,
 .side-search button {
   width: 34px;
   height: 100%;
+  min-height: 0;
   padding: 0;
   margin: 0;
   border: 0;
@@ -818,8 +841,8 @@ main button.addfile-item:hover,
   height: var(--control-height);
   padding: 0 var(--control-inset);
   min-width: 110px;
-  border: 1px solid var(--line);
-  border-radius: var(--git-radius-sm);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--button-radius, var(--site-radius));
   background: var(--raised);
   color: var(--fg);
   font-size: var(--site-font-small);
@@ -832,7 +855,7 @@ main button.addfile-item:hover,
   padding: 0 var(--control-inset);
   gap: 6px;
   box-sizing: border-box;
-  border-radius: var(--git-radius-sm);
+  border-radius: var(--button-radius, var(--site-radius));
   font-size: var(--site-font-small);
   line-height: 1;
 }
@@ -1103,13 +1126,15 @@ main button.addfile-item:hover,
   gap: 0.4em;
   max-width: 100%;
   min-width: 0;
-  padding: 2px 7px;
+  min-height: 0;
+  padding: 3px 7px;
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
   background: var(--panel);
   color: var(--fg);
   font-family: var(--site-code-font);
   font-size: 0.88em;
+  line-height: 1.25;
   cursor: pointer;
   transition: border-color 120ms ease, color 120ms ease;
 }
@@ -1199,6 +1224,7 @@ main button.addfile-item:hover,
   border-bottom: 1px solid var(--line);
 }
 .clone-tab {
+  min-height: 0;
   padding: 7px 10px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -1564,7 +1590,7 @@ main button.addfile-item:hover,
 .sm-item, .sm-group > summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   min-height: var(--control-height);
   box-sizing: border-box;
@@ -1793,10 +1819,13 @@ main button.addfile-item:hover,
 }
 .pulse-range { margin: 0; font-size: 20px; font-weight: 500; color: var(--fg); }
 .pulse-period {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   align-items: center;
   gap: 5px;
   height: 30px;
+  box-sizing: border-box;
+  line-height: 1;
   padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
@@ -2408,7 +2437,9 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 28px;
+  height: calc(var(--control-compact) - 2px);
+  min-height: 0;
+  box-sizing: border-box;
   padding: 0 10px;
   border: 0;
   border-radius: 0;
@@ -2416,6 +2447,7 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   color: var(--fg);
   font-size: var(--site-font-tiny);
   font-weight: 400;
+  line-height: 1;
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
@@ -2430,8 +2462,10 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: var(--control-compact);
+  height: var(--control-compact);
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   box-sizing: border-box;
   border: 0;
@@ -2488,6 +2522,7 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   width: 0;
   min-width: 0;
   height: var(--control-compact);
+  min-height: 0;
   margin: 0;
   border: none;
   padding: 0;
@@ -2540,8 +2575,10 @@ details.diff-card[open] > summary.diff-head .diff-chev { transform: rotate(90deg
   font-size: var(--site-font-small);
 }
 .code-head details.reveal > summary {
-  width: 26px;
-  min-height: 26px;
+  display: flex;
+  width: var(--control-compact);
+  height: var(--control-compact);
+  min-height: var(--control-compact);
   padding: 0;
   gap: 0;
   justify-content: center;
@@ -3095,6 +3132,8 @@ textarea { width: 100%; min-height: 120px; box-sizing: border-box; font-family: 
 main button.ns-icon-btn {
   width: var(--control-compact);
   height: var(--control-compact);
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--git-radius-sm);
@@ -3238,6 +3277,7 @@ main button.ns-icon-btn:hover {
 }
 .ns-depth-seg :is(a, button) {
   height: calc(var(--control-compact) - 2px);
+  min-height: 0;
   padding-inline: var(--control-tight);
 }
 .ns-seg-n {
@@ -3449,6 +3489,8 @@ main button.ns-icon-btn:hover {
   justify-content: center;
   width: 18px;
   height: 18px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   margin-right: 6px;
   border: 1px solid transparent;
@@ -3495,6 +3537,9 @@ main button.ns-icon-btn:hover {
   align-items: start;
   line-height: var(--control-compact);
 }
+.review-tools + .repo-tree-layout .diff-head > .inline-actions:first-child > :first-child {
+  align-self: center;
+}
 .review-tools + .repo-tree-layout .diff-head > .inline-actions:first-child > :nth-child(2) {
   padding-block: calc((var(--control-compact) - 1.5em) / 2);
   line-height: 1.5;
@@ -3510,7 +3555,10 @@ main button.ns-icon-btn:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
+  height: var(--control-compact);
+  box-sizing: border-box;
+  padding: 0 8px;
+  line-height: 1;
   border: 1px solid var(--line);
   border-radius: var(--git-radius-sm);
   background: var(--panel);
@@ -3769,23 +3817,28 @@ main button.ns-icon-btn:hover {
 .jj-change-id {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 6px;
   border-radius: var(--site-radius-small);
   border: 1px solid color-mix(in srgb, #a855f7 40%, var(--line));
   background: color-mix(in srgb, #a855f7 10%, var(--panel));
   font-family: var(--site-code-font);
   font-size: var(--site-font-tiny);
-  line-height: 1.4;
+  line-height: 1;
 }
 .jj-prefix { color: light-dark(#7e22ce, #c084fc); font-weight: 700; }
 .jj-rest { color: var(--mute); }
 .jj-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 6px;
   border-radius: var(--site-radius-small);
   font-size: 10.5px;
   font-weight: 600;
+  line-height: 1;
 }
 .jj-pill-empty,
 .jj-pill.empty {
@@ -3938,23 +3991,30 @@ main button.ns-icon-btn:hover {
   margin-left: auto;
 }
 .sha-pill {
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 6px;
   border-radius: var(--git-radius-sm);
   border: 1px solid var(--line);
   background: var(--panel);
   font-family: var(--site-code-font);
   font-size: var(--site-font-tiny);
+  line-height: 1;
   color: var(--fg);
 }
 .dag-ref {
   flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 7px;
   border-radius: var(--site-radius-small);
   font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1;
   white-space: nowrap;
 }
 .dag-ref.branch {
@@ -4096,6 +4156,7 @@ main button.ns-icon-btn:hover {
   margin: var(--s2) var(--s2) 0;
   padding: 0 var(--control-tight);
   height: var(--control-compact);
+  min-height: 0;
   font-size: var(--site-font-small);
 }
 .symbol-outline-list li { display: flex; align-items: center; }
@@ -4146,13 +4207,14 @@ main button.ns-icon-btn:hover {
 .blame-meta.blame-age-3 { border-left: 3px solid color-mix(in srgb, var(--accent) 22%, var(--line)); }
 .blame-meta.blame-age-4 { border-left: 3px solid var(--line); }
 .blame-parent-btn {
-  padding: 0 4px;
+  min-height: 0;
+  padding: 1px 4px;
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
   color: var(--mute);
   font-size: 10px;
-  line-height: 1.4;
+  line-height: 1.2;
   cursor: pointer;
 }
 .blame-parent-btn:hover { border-color: var(--accent); color: var(--accent-ink); }
@@ -4231,7 +4293,7 @@ main button.ns-icon-btn:hover {
   .diff-add-comment-btn { opacity: 1; width: 32px; height: 34px; }
   .branch-list, .goto-file-list { max-height: min(calc(45dvh / var(--site-zoom, 1)), 300px); overscroll-behavior: contain; }
   .branch-item, .goto-file-item { flex-shrink: 0; }
-  .clone-input { height: 40px; }
+  .clone-input, .clone-copy-btn { height: var(--control-compact); min-height: 0; }
 }
 
 /* Developer workspace */
@@ -4269,7 +4331,8 @@ main button.ns-icon-btn:hover {
 .ws textarea { width: 100%; resize: vertical; }
 .ws .ws-item .ws-form { padding: 0; }
 .ws summary { cursor: pointer; font-weight: 600; }
-.ws details > summary.ws-title { display: list-item; }
+.ws details > summary.ws-title { display: flex; align-items: center; gap: 10px; list-style: none; }
+.ws details > summary.ws-title::-webkit-details-marker { display: none; }
 .ws details[open] > summary { color: var(--accent-ink); }
 @media (max-width: 800px) {
   .ws-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }

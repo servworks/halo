@@ -8,12 +8,14 @@
 
 /* Band controls */
 .desk-proj-select {
-  height: var(--control-compact);
-  padding: 0 10px;
+  height: var(--control-height);
+  min-height: var(--control-height);
+  box-sizing: border-box;
+  padding: 0 var(--control-inset);
   font-size: var(--site-font-small);
   font-weight: 500;
   border-radius: var(--site-radius);
-  background: var(--raised);
+  background: var(--field);
   border: 1px solid var(--line-strong);
   color: var(--fg);
   max-width: 240px;
@@ -23,7 +25,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: var(--control-compact);
+  height: var(--control-height);
+  box-sizing: border-box;
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -32,6 +35,12 @@
   font-size: var(--site-font-tiny);
   color: var(--mute);
   white-space: nowrap;
+}
+.desk-repo-badge svg,
+.desk-choice-head svg,
+.desk-repo-opt-name svg,
+.desk-project-meta svg {
+  flex: none;
 }
 
 .desk-repo-badge strong {
@@ -105,6 +114,8 @@
 .desk-choice {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 4px;
   padding: var(--s3) var(--s4);
   border-radius: var(--site-radius);
@@ -206,6 +217,8 @@
 .desk-project-card {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: var(--s3);
   padding: var(--s4);
   border: 1px solid var(--line);
@@ -229,12 +242,21 @@
   gap: var(--s2);
   width: 100%;
 }
+.desk-project-top > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
 
 .desk-key-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 8px;
+  flex: none;
+  height: 22px;
+  box-sizing: border-box;
+  line-height: 1;
+  padding: 0 8px;
   border-radius: var(--site-radius-small);
   font-family: var(--site-code-font);
   font-size: var(--site-font-tiny);
@@ -250,6 +272,7 @@
   justify-content: space-between;
   gap: var(--s2);
   width: 100%;
+  margin-top: auto;
   font-size: var(--site-font-tiny);
   color: var(--mute);
   padding-top: var(--s2);
@@ -263,6 +286,19 @@
   flex-wrap: wrap;
   gap: var(--s2);
   margin-bottom: var(--s4);
+}
+.desk-toolbar > :is(.fpill, .btn, button, input:not([type="checkbox"]):not([type="radio"]), select) {
+  height: var(--control-height);
+  min-height: var(--control-height);
+}
+.desk-toolbar .tag-chip {
+  min-height: var(--control-height);
+  padding: 0 4px 0 10px;
+  gap: 4px;
+}
+.desk-toolbar .tag-chip > button:first-child {
+  min-width: 0;
+  padding: 0 4px;
 }
 
 .desk-toolbar .filter-field {
@@ -342,10 +378,17 @@
 }
 
 .desk-col-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  line-height: 1;
   font-size: var(--site-font-tiny);
   font-weight: 500;
   color: var(--mute);
-  padding: 1px 6px;
+  padding: 0 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   font-variant-numeric: tabular-nums;
@@ -376,6 +419,7 @@
 
 .desk-quick-form {
   display: flex;
+  align-items: center;
   gap: 6px;
   padding: 8px;
   border-bottom: 1px solid var(--line);
@@ -386,6 +430,7 @@
   flex: 1;
   min-width: 0;
   height: var(--control-compact);
+  min-height: var(--control-compact);
   padding: 0 8px;
   font-size: var(--site-font-small);
 }
@@ -469,20 +514,25 @@
   opacity: 1;
 }
 
-.desk-card-move button {
+.desk-card .desk-card-move button {
   padding: 0 5px;
-  min-height: 20px;
-  min-width: 20px;
+  height: 22px;
+  min-height: 22px;
+  min-width: 22px;
   font-size: 11px;
-  border-radius: 4px;
+  line-height: 1;
+  border-radius: var(--site-radius-small);
 }
 
 .desk-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  flex: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  line-height: 1;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
@@ -496,7 +546,10 @@
 .desk-prio {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  height: 20px;
+  box-sizing: border-box;
+  line-height: 1;
+  padding: 0 6px;
   border-radius: var(--site-radius-small);
   font-size: 10px;
   font-weight: 600;
@@ -546,6 +599,11 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
+.desk-drawer-head .fpill {
+  height: var(--control-compact);
+  min-height: var(--control-compact);
+  border-radius: var(--button-radius, var(--site-radius));
+}
 
 .desk-drawer-body {
   flex: 1;
@@ -590,6 +648,8 @@
 .desk-prop :is(input, select) {
   width: 100%;
   height: var(--control-compact);
+  min-height: var(--control-compact);
+  box-sizing: border-box;
   padding: 0 8px;
   font-size: var(--site-font-small);
 }
@@ -612,6 +672,10 @@
   padding: 5px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
   font-size: var(--site-font-small);
+}
+.desk-check-row input[type="checkbox"] {
+  margin: 0;
+  flex: none;
 }
 
 .desk-check-done {
@@ -642,7 +706,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 7px;
+  height: 22px;
+  box-sizing: border-box;
+  line-height: 1;
+  padding: 0 7px;
   border-radius: var(--site-radius-small);
   border: 1px solid var(--line);
   background: var(--panel);
@@ -702,6 +769,7 @@
 
 .desk-gantt-track {
   position: relative;
+  box-sizing: border-box;
   height: 28px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -712,9 +780,10 @@
   position: absolute;
   top: 3px;
   bottom: 3px;
+  box-sizing: border-box;
   background: color-mix(in srgb, var(--accent) 26%, var(--raised));
   border: 1px solid var(--accent);
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--site-radius-small) - 1px));
   padding: 0 8px;
   font-size: var(--site-font-tiny);
   display: flex;

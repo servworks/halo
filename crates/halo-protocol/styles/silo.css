@@ -1,16 +1,17 @@
 .fields > button { justify-self: start; }
 .fields textarea { min-width: 0; width: 100%; }
 label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; color: var(--fg); font-size: var(--site-font-small); }
-.fields label.check input[type=checkbox] { width: auto; flex: none; margin: 0; }
+label.check input[type=checkbox], .fields label.check input[type=checkbox] { width: auto; flex: none; margin: 0; }
 .tag-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.tag-row > button, .scope-row > button { min-height: var(--control-height); }
 .tag-row input { min-width: 0; width: 100%; height: var(--control-height); padding: 0 var(--control-inset); font-size: var(--site-font-small); }
 .share-box { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
 .share-box pre { flex: 1; margin: 0; overflow-x: auto; }
 .preview-box pre, .policy-json { max-height: 460px; overflow: auto; margin: 0; font-size: var(--site-font-small); font-family: var(--site-code-font); }
-.policy-json { width: 100%; padding: var(--s3); background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: var(--site-radius-small); resize: vertical; }
+.policy-json { width: 100%; padding: var(--s3); background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: var(--site-radius); resize: vertical; }
 .preview-box img { max-width: 100%; display: block; margin: 0 auto; }
 .preview-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); margin-bottom: var(--s2); flex-wrap: wrap; }
-.code-viewer { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--site-radius-small); background: var(--bg); }
+.code-viewer { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--site-radius-small); background: var(--panel); }
 .code-lines { width: 100%; border-collapse: collapse; font-family: var(--site-code-font); font-size: var(--site-font-small); }
 .code-lines td { border: 0; padding: 0 8px; vertical-align: top; line-height: 1.5; }
 .code-lines .ln { width: 1%; white-space: nowrap; text-align: right; color: var(--mute); user-select: none; border-right: 1px solid var(--line); }
@@ -22,11 +23,11 @@ label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor:
 .inline-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .chip-form { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 .mini-form { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
-.mini-form select, .mini-form input { width: auto; min-width: 110px; padding: 3px 6px; font-size: var(--site-font-small); }
+.mini-form select, .mini-form input { width: auto; min-width: 110px; height: var(--control-compact); min-height: var(--control-compact); padding: 0 var(--control-tight); font-size: var(--site-font-small); }
 .cred-banner { border: 1px solid var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--raised)); border-radius: var(--site-radius); padding: var(--s4); margin-bottom: var(--s4); }
 .cred-banner h4 { margin: 0 0 var(--s2); }
 .cred-row { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); flex-wrap: wrap; }
-.cred-row code { min-width: 0; overflow-wrap: anywhere; padding: 4px 8px; background: var(--bg); border-radius: var(--site-radius-small); user-select: all; }
+.cred-row code { min-width: 0; overflow-wrap: anywhere; padding: 4px 8px; background: var(--panel); border-radius: var(--site-radius-small); user-select: all; }
 .endpoint-strip { display: flex; gap: var(--s3); flex-wrap: wrap; align-items: center; font-size: var(--site-font-small); color: var(--mute); margin: 0 0 var(--s4); }
 .endpoint-strip code { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
 .endpoint-strip .cli-popover { margin-inline-start: auto; }
@@ -38,14 +39,17 @@ label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor:
 .warn-note { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--raised)); border-radius: var(--site-radius); padding: var(--s3) var(--s4); margin-bottom: var(--s4); font-size: var(--site-font-small); }
 .storage-breakdown { padding: var(--s3) var(--s4); margin-bottom: var(--s4); }
 details.cli-popover { position: relative; margin: 0; }
-details.cli-popover[open] > summary { border-radius: var(--button-radius, var(--site-radius)); }
+.band .summary details.cli-popover > summary { min-height: var(--control-compact); padding-inline: var(--control-tight); }
+main details.reveal.cli-popover[open] > summary,
+details.cli-popover[open] > summary { border-radius: var(--button-radius, var(--site-radius)); filter: none; }
 details.cli-popover > .cli-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 45; width: min(390px, calc(100vw / var(--site-zoom, 1) - 32px)); box-sizing: border-box; grid-template-columns: minmax(0, 1fr); background: var(--menu-surface); border-color: var(--line-strong); box-shadow: var(--popup-shadow); border-radius: var(--site-radius); }
 @media (max-width: 720px) {
   details.cli-popover[open] { flex: 1 1 100%; min-width: 0; }
   details.cli-popover > .cli-panel { position: static; width: 100%; margin-top: 6px; padding: var(--s3); }
 }
 .cli-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); margin-bottom: var(--s2); flex-wrap: wrap; }
-.cli-code { margin: 0; padding: var(--s3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--site-radius-small); overflow-x: auto; font-size: var(--site-font-small); font-family: var(--site-code-font); user-select: all; }
+.cli-head .iconbtn { min-height: var(--control-height); min-width: var(--control-height); }
+.cli-code { margin: 0; padding: var(--s3); background: var(--panel); border: 1px solid var(--line); border-radius: var(--site-radius-small); overflow-x: auto; font-size: var(--site-font-small); font-family: var(--site-code-font); user-select: all; }
 .scope-list { display: flex; flex-direction: column; gap: 6px; }
 .scope-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .scope-row input[type=text], .scope-row input:not([type=checkbox]) { flex: 1; min-width: 180px; }
