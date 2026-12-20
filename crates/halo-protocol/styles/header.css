@@ -116,6 +116,9 @@ header:not(.site-rail) nav :is(a, button) svg {
   height: 16px;
   flex: none;
 }
+:root[data-style="tsugumori"] header:not(.site-rail) nav > :is(a, button) {
+  padding-left: calc(var(--site-nav-pad) + 14px);
+}
 header:not(.site-rail) nav a:hover,
 header:not(.site-rail) nav button:hover,
 header:not(.site-rail) .who > a.item:hover {

@@ -380,7 +380,7 @@
   & header:not(.site-rail) nav > :is(a, button)::before {
     content: counter(slot, decimal-leading-zero) / "";
     position: absolute;
-    left: 0;
+    left: var(--site-nav-pad);
     writing-mode: vertical-rl;
     rotate: 180deg;
     font-size: 8px;
