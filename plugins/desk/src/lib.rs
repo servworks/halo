@@ -1,4 +1,4 @@
-//! Self-contained `desk` (project management, ticketing, cycles, roadmaps & reports) plugin crate.
+//! Self-contained `desk` (Jira-style project management, ticketing, sprints, timeline & reports) plugin crate.
 
 pub mod protocol;
 
@@ -13,93 +13,107 @@ use halo_protocol::{PluginCommand, PluginManifest, SessionInfo};
 pub fn manifest() -> PluginManifest {
     let commands = vec![
         PluginCommand {
-            id: "tab:work:board".to_owned(),
-            label: "Kanban Board".to_owned(),
-            description: "Swimlanes, WIP limits & intra-column LexoRank drag-and-drop".to_owned(),
+            id: "tab:board".to_owned(),
+            label: "Board".to_owned(),
+            description: "Active sprint & Kanban board with swimlanes and drag-and-drop".to_owned(),
             icon: "kanban".to_owned(),
-            target: "tab:work:board".to_owned(),
+            target: "tab:board".to_owned(),
         },
         PluginCommand {
-            id: "tab:work:backlog".to_owned(),
-            label: "Scrum Backlog".to_owned(),
-            description: "Drag-and-drop sprint planning across cycles & backlog".to_owned(),
+            id: "tab:backlog".to_owned(),
+            label: "Backlog".to_owned(),
+            description: "Sprint planning, epics panel & drag-and-drop backlog".to_owned(),
             icon: "attrs".to_owned(),
-            target: "tab:work:backlog".to_owned(),
+            target: "tab:backlog".to_owned(),
         },
         PluginCommand {
-            id: "tab:work:list".to_owned(),
-            label: "Ticket List & DQL".to_owned(),
-            description: "Search, saved views & bulk-edit tickets with DQL".to_owned(),
-            icon: "filter".to_owned(),
-            target: "tab:work:list".to_owned(),
-        },
-        PluginCommand {
-            id: "tab:plan:cycles".to_owned(),
-            label: "Cycles".to_owned(),
-            description: "Active & upcoming cycles with rollover".to_owned(),
-            icon: "clock".to_owned(),
-            target: "tab:plan:cycles".to_owned(),
-        },
-        PluginCommand {
-            id: "tab:plan:roadmap".to_owned(),
-            label: "Gantt Roadmap".to_owned(),
-            description: "Timeline bars, Bank releases & changelogs".to_owned(),
-            icon: "milestone".to_owned(),
-            target: "tab:plan:roadmap".to_owned(),
-        },
-        PluginCommand {
-            id: "tab:plan:calendar".to_owned(),
-            label: "Calendar".to_owned(),
-            description: "Due-date and milestone calendar grid".to_owned(),
-            icon: "clock".to_owned(),
-            target: "tab:plan:calendar".to_owned(),
-        },
-        PluginCommand {
-            id: "tab:insights:dashboard".to_owned(),
-            label: "Dashboard".to_owned(),
-            description: "Project KPIs, workload & SLA health".to_owned(),
+            id: "tab:summary".to_owned(),
+            label: "Project Summary".to_owned(),
+            description: "Status donut, priority breakdown & team workload".to_owned(),
             icon: "overview".to_owned(),
-            target: "tab:insights:dashboard".to_owned(),
+            target: "tab:summary".to_owned(),
         },
         PluginCommand {
-            id: "tab:insights:reports".to_owned(),
-            label: "Agile Reports".to_owned(),
+            id: "tab:timeline".to_owned(),
+            label: "Timeline".to_owned(),
+            description: "Epics & release roadmap Gantt view".to_owned(),
+            icon: "milestone".to_owned(),
+            target: "tab:timeline".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:list".to_owned(),
+            label: "List".to_owned(),
+            description: "Inline-editable issue spreadsheet & bulk actions".to_owned(),
+            icon: "filter".to_owned(),
+            target: "tab:list".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:filters".to_owned(),
+            label: "Filters & Issue Navigator".to_owned(),
+            description: "JQL/DQL search, saved filters & split issue view".to_owned(),
+            icon: "search".to_owned(),
+            target: "tab:filters".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:releases".to_owned(),
+            label: "Releases".to_owned(),
+            description: "Versions, Bank releases & auto-generated changelogs".to_owned(),
+            icon: "tag".to_owned(),
+            target: "tab:releases".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:code".to_owned(),
+            label: "Code".to_owned(),
+            description: "Bound Git repository, .git sync & linked commits/CI".to_owned(),
+            icon: "branch".to_owned(),
+            target: "tab:code".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:calendar".to_owned(),
+            label: "Calendar".to_owned(),
+            description: "Due-date and release calendar schedule".to_owned(),
+            icon: "clock".to_owned(),
+            target: "tab:calendar".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:reports".to_owned(),
+            label: "Reports".to_owned(),
             description: "Burndown, Burnup, Velocity, CFD & Cycle Time charts".to_owned(),
             icon: "builds".to_owned(),
-            target: "tab:insights:reports".to_owned(),
+            target: "tab:reports".to_owned(),
         },
         PluginCommand {
-            id: "tab:inbox:notifications".to_owned(),
-            label: "Notifications".to_owned(),
-            description: "Assigned tickets, watched updates & @mentions".to_owned(),
-            icon: "comment".to_owned(),
-            target: "tab:inbox:notifications".to_owned(),
+            id: "tab:your-work".to_owned(),
+            label: "Your work".to_owned(),
+            description: "Recent projects, assigned issues, notifications & triage".to_owned(),
+            icon: "user".to_owned(),
+            target: "tab:your-work".to_owned(),
         },
         PluginCommand {
-            id: "tab:inbox:triage".to_owned(),
-            label: "Triage Queue".to_owned(),
-            description: "Review incoming issues, intake submissions & Cast incidents".to_owned(),
-            icon: "filter".to_owned(),
-            target: "tab:inbox:triage".to_owned(),
+            id: "tab:projects".to_owned(),
+            label: "All projects".to_owned(),
+            description: "Directory of all Git-backed projects".to_owned(),
+            icon: "folder".to_owned(),
+            target: "tab:projects".to_owned(),
         },
         PluginCommand {
             id: "tab:settings:general".to_owned(),
-            label: "Project Settings".to_owned(),
-            description: "Workflows, fields, automations, SLAs & RBAC".to_owned(),
+            label: "Project settings".to_owned(),
+            description: "Git repository, workflows, fields, automations & access".to_owned(),
             icon: "settings".to_owned(),
             target: "tab:settings:general".to_owned(),
         },
         PluginCommand {
             id: "tab:new-ticket".to_owned(),
-            label: "New ticket".to_owned(),
-            description: "Create an issue, bug, story, or epic".to_owned(),
+            label: "Create issue".to_owned(),
+            description: "Open Jira Create Issue modal (shortcut: c)".to_owned(),
             icon: "plus".to_owned(),
             target: "tab:new-ticket".to_owned(),
         },
         PluginCommand {
             id: "tab:new-project".to_owned(),
-            label: "New project".to_owned(),
-            description: "Create a new Desk project".to_owned(),
+            label: "Create project".to_owned(),
+            description: "Create a new Git-backed Desk project".to_owned(),
             icon: "folder".to_owned(),
             target: "tab:new-project".to_owned(),
         },
@@ -116,15 +130,30 @@ pub fn manifest() -> PluginManifest {
         .with_url("https://desk.bresilla.com/")
         .with_commands(commands)
         .with_sections(&[
-            ("work", "Work", "kanban", "Board, Backlog & Ticket List"),
-            ("plan", "Plan", "milestone", "Cycles, Roadmap & Calendar"),
             (
-                "insights",
-                "Insights",
-                "overview",
-                "Dashboard & Agile Reports",
+                "your-work",
+                "Your work",
+                "user",
+                "Recent projects, assigned issues & inbox",
             ),
-            ("inbox", "Inbox", "comment", "Notifications & Triage Queue"),
+            (
+                "projects",
+                "Projects",
+                "kanban",
+                "Project workspace, board, backlog & timeline",
+            ),
+            (
+                "filters",
+                "Filters",
+                "filter",
+                "Issue navigator, DQL search & saved filters",
+            ),
+            (
+                "dashboards",
+                "Dashboards",
+                "overview",
+                "Project summary & agile reports",
+            ),
         ])
 }
 
@@ -145,7 +174,7 @@ mod tests {
         let m = manifest();
         assert_eq!(m.id, "desk");
         assert!(m.nav.len() <= 5, "top-level nav must stay at most 5 tabs");
-        for sec in ["work", "plan", "insights", "inbox"] {
+        for sec in ["your-work", "projects", "filters", "dashboards"] {
             assert!(m.nav.iter().any(|n| n.id == sec), "missing section {sec}");
         }
         assert!(

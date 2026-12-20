@@ -1,12 +1,17 @@
-//! Agile Reports (inline SVG charts) and Project Dashboard using native Halo KPIs and sections.
+//! Jira Project Summary (KPI strip, SVG status donut, priority bars, team workload) and Agile Reports.
 
+use crate::{
+    protocol::TicketSummary,
+    web::jira::{IssueTypeIcon, PriorityIcon, UserAvatar},
+};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
 use halo_plugin::{
-    kit::{EmptyState, SkeletonRows},
+    kit::{EmptyState, Icon, SkeletonRows},
     web::BrowserTransport,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[component]
 pub fn ReportsView(transport: BrowserTransport, project: String) -> Element {
@@ -310,7 +315,12 @@ fn render_created_resolved_svg(v: &Value) -> Element {
 }
 
 #[component]
-pub fn DashboardView(transport: BrowserTransport, project: String) -> Element {
+pub fn DashboardView(
+    transport: BrowserTransport,
+    project: String,
+    #[props(default)] tickets: Vec<TicketSummary>,
+    on_open: EventHandler<String>,
+) -> Element {
     let mut summary = use_signal(|| Option::<Value>::None);
 
     let tr = transport.clone();
@@ -338,7 +348,7 @@ pub fn DashboardView(transport: BrowserTransport, project: String) -> Element {
     let Some(s) = summary() else {
         return rsx! {
             section { class: "set",
-                h3 { "Project Overview" }
+                h3 { "Project Summary" }
                 div { SkeletonRows { count: 4 } }
             }
         };
@@ -347,79 +357,231 @@ pub fn DashboardView(transport: BrowserTransport, project: String) -> Element {
     let prios = s["by_priority"].as_array().cloned().unwrap_or_default();
     let assignees = s["by_assignee"].as_array().cloned().unwrap_or_default();
     let breached = s["sla_breached"].as_i64().unwrap_or(0);
-    let total: i64 = cats.iter().filter_map(|r| r[1].as_i64()).sum();
+
+    let mut done_n = 0i64;
+    let mut prog_n = 0i64;
+    let mut todo_n = 0i64;
+    let mut other_n = 0i64;
+    for r in &cats {
+        let k = r[0].as_str().unwrap_or("");
+        let c = r[1].as_i64().unwrap_or(0);
+        match k {
+            "completed" => done_n += c,
+            "started" => prog_n += c,
+            "backlog" | "unstarted" => todo_n += c,
+            _ => other_n += c,
+        }
+    }
+    let total = (done_n + prog_n + todo_n + other_n).max(0);
+    let circum = 2.0 * std::f64::consts::PI * 54.0;
+    let segs = [
+        ("Done", done_n, "var(--ok)"),
+        ("In Progress", prog_n, "var(--accent)"),
+        ("To Do", todo_n, "var(--mute)"),
+        ("Other", other_n, "var(--warn)"),
+    ];
+    let mut offset = 0.0_f64;
+    let mut donut_arcs: Vec<(&str, i64, &str, f64, f64)> = Vec::new();
+    for (lbl, cnt, col) in segs {
+        if cnt > 0 && total > 0 {
+            let len = (cnt as f64 / total as f64) * circum;
+            donut_arcs.push((lbl, cnt, col, len, offset));
+            offset += len;
+        }
+    }
+
+    let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
+    for t in &tickets {
+        *by_type.entry(t.kind.clone()).or_default() += 1;
+    }
+    let type_total = tickets.len().max(1);
+    let recent_items: Vec<TicketSummary> = tickets.iter().take(6).cloned().collect();
 
     rsx! {
-        div { class: "kpis",
-            div { class: "kpi",
-                div { class: "label", "Total Active Issues" }
-                div { class: "val", "{total}" }
+        // Jira Summary Top 4 Metric Cards
+        div { class: "jira-sum-kpis",
+            div { class: "jira-sum-kpi",
+                span { class: "jira-sum-ico done", Icon { name: "check".to_owned(), size: 18 } }
+                div {
+                    strong { "{done_n} completed" }
+                    span { class: "mute", "Issues in Done states" }
+                }
             }
-            div { class: "kpi",
-                div { class: "label", "SLA Breaches" }
-                div { class: "val", style: if breached > 0 { "color: var(--bad);" } else { "" }, "{breached}" }
+            div { class: "jira-sum-kpi",
+                span { class: "jira-sum-ico prog", Icon { name: "builds".to_owned(), size: 18 } }
+                div {
+                    strong { "{prog_n} in progress" }
+                    span { class: "mute", "Active work underway" }
+                }
             }
-            div { class: "kpi",
-                div { class: "label", "Active Assignees" }
-                div { class: "val", "{assignees.len()}" }
+            div { class: "jira-sum-kpi",
+                span { class: "jira-sum-ico todo", Icon { name: "kanban".to_owned(), size: 18 } }
+                div {
+                    strong { "{todo_n} to do" }
+                    span { class: "mute", "Backlog & queued items" }
+                }
+            }
+            div { class: "jira-sum-kpi",
+                span { class: if breached > 0 { "jira-sum-ico bad" } else { "jira-sum-ico" }, Icon { name: "clock".to_owned(), size: 18 } }
+                div {
+                    strong { "{breached} SLA breached" }
+                    span { class: "mute", "{assignees.len()} active assignees" }
+                }
             }
         }
-        div { class: "desk-dash-grid",
-            section { class: "set",
-                h3 { "By Workflow Category" }
-                div {
-                    if cats.is_empty() {
-                        EmptyState { icon: "overview".to_owned(), title: "No issues yet".to_owned() }
-                    }
-                    for r in cats {
-                        {
-                            let name = r[0].as_str().unwrap_or("");
-                            let count = r[1].as_i64().unwrap_or(0);
-                            let pct = if total > 0 { (count * 100) / total } else { 0 };
-                            rsx! {
-                                div { class: "desk-progress-row", style: "margin-bottom: 8px;",
-                                    span { style: "width: 96px; color: var(--fg);", "{name}" }
-                                    div { class: "bar", style: "flex: 1;", i { style: "width: {pct}%;" } }
-                                    strong { style: "width: 32px; text-align: right; color: var(--fg);", "{count}" }
+
+        // Jira Summary 2x2 Grid
+        div { class: "jira-sum-grid",
+            // 1. Status Overview Donut
+            div { class: "jira-sum-card",
+                div { class: "jira-sum-card-head",
+                    h3 { "Status overview" }
+                    span { class: "mute", "Snapshot of issue statuses across this project" }
+                }
+                if total == 0 {
+                    EmptyState { icon: "overview".to_owned(), title: "No issues yet".to_owned() }
+                } else {
+                    div { class: "jira-donut-wrap",
+                        svg { class: "jira-donut-svg", view_box: "0 0 140 140",
+                            circle {
+                                cx: "70", cy: "70", r: "54",
+                                fill: "none",
+                                stroke: "var(--line)",
+                                stroke_width: "16",
+                            }
+                            for (_lbl, _cnt, col, len, off) in &donut_arcs {
+                                circle {
+                                    cx: "70", cy: "70", r: "54",
+                                    fill: "none",
+                                    stroke: "{col}",
+                                    stroke_width: "16",
+                                    stroke_dasharray: "{len:.2} {circum:.2}",
+                                    stroke_dashoffset: "{-off:.2}",
+                                    transform: "rotate(-90 70 70)",
+                                }
+                            }
+                            text { x: "70", y: "67", text_anchor: "middle", font_size: "22", font_weight: "700", fill: "var(--fg)", "{total}" }
+                            text { x: "70", y: "84", text_anchor: "middle", font_size: "11", fill: "var(--mute)", "Total issues" }
+                        }
+                        div { class: "jira-donut-legend",
+                            for (lbl, cnt, col) in segs {
+                                if cnt > 0 || lbl != "Other" {
+                                    div { class: "jira-legend-row",
+                                        span { class: "jira-legend-swatch", style: "background: {col};" }
+                                        span { style: "flex: 1;", "{lbl}" }
+                                        strong { "{cnt}" }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            section { class: "set",
-                h3 { "By Priority" }
-                div {
-                    for r in prios {
-                        {
-                            let name = r[0].as_str().unwrap_or("");
-                            let count = r[1].as_i64().unwrap_or(0);
-                            let pct = if total > 0 { (count * 100) / total } else { 0 };
-                            rsx! {
-                                div { class: "desk-progress-row", style: "margin-bottom: 8px;",
-                                    span { class: "desk-prio desk-prio-{name}", style: "width: 72px; justify-content: center;", "{name}" }
-                                    div { class: "bar", style: "flex: 1;", i { style: "width: {pct}%;" } }
-                                    strong { style: "width: 32px; text-align: right; color: var(--fg);", "{count}" }
+
+            // 2. Priority Breakdown
+            div { class: "jira-sum-card",
+                div { class: "jira-sum-card-head",
+                    h3 { "Priority breakdown" }
+                    span { class: "mute", "Distribution of work by urgency" }
+                }
+                if prios.is_empty() {
+                    EmptyState { icon: "filter".to_owned(), title: "No prioritized issues".to_owned() }
+                } else {
+                    div { class: "jira-bar-list",
+                        for r in prios {
+                            {
+                                let name = r[0].as_str().unwrap_or("none");
+                                let count = r[1].as_i64().unwrap_or(0);
+                                let pct = if total > 0 { (count * 100) / total } else { 0 };
+                                rsx! {
+                                    div { class: "jira-bar-row",
+                                        span { class: "jira-bar-lbl",
+                                            PriorityIcon { priority: name.to_owned(), size: 15 }
+                                            span { style: "text-transform: capitalize;", "{name}" }
+                                        }
+                                        div { class: "meter", style: "flex: 1;", i { style: "width: {pct}%;" } }
+                                        strong { class: "jira-bar-num", "{count}" }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            section { class: "set",
-                h3 { "Workload by Assignee" }
-                div {
-                    if assignees.is_empty() {
-                        p { class: "mute", "No assigned issues yet." }
+
+            // 3. Team Workload
+            div { class: "jira-sum-card",
+                div { class: "jira-sum-card-head",
+                    h3 { "Team workload" }
+                    span { class: "mute", "Monitor the capacity of your team" }
+                }
+                if assignees.is_empty() {
+                    EmptyState { icon: "user".to_owned(), title: "No assigned issues".to_owned() }
+                } else {
+                    div { class: "jira-bar-list",
+                        for r in assignees {
+                            {
+                                let name = r[0].as_str().unwrap_or("unassigned");
+                                let count = r[1].as_i64().unwrap_or(0);
+                                let pct = if total > 0 { (count * 100) / total } else { 0 };
+                                rsx! {
+                                    div { class: "jira-bar-row",
+                                        span { class: "jira-bar-lbl",
+                                            UserAvatar { name: name.to_owned(), size: 22 }
+                                            span { "{name}" }
+                                        }
+                                        div { class: "meter", style: "flex: 1;", i { style: "width: {pct}%;" } }
+                                        strong { class: "jira-bar-num", "{pct}% ({count})" }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    for r in assignees {
-                        {
-                            let name = r[0].as_str().unwrap_or("unassigned");
-                            let count = r[1].as_i64().unwrap_or(0);
-                            rsx! {
-                                div { class: "desk-progress-row", style: "justify-content: space-between; margin-bottom: 6px;",
-                                    span { style: "color: var(--fg);", "@{name}" }
-                                    span { class: "pill none", "{count}" }
+                }
+            }
+
+            // 4. Types of Work + Recent Issues
+            div { class: "jira-sum-card",
+                div { class: "jira-sum-card-head",
+                    h3 { "Types of work" }
+                    span { class: "mute", "Breakdown by issue type" }
+                }
+                if by_type.is_empty() {
+                    EmptyState { icon: "kanban".to_owned(), title: "No issues yet".to_owned() }
+                } else {
+                    div { class: "jira-bar-list",
+                        for (kind, cnt) in by_type {
+                            {
+                                let pct = (cnt * 100) / type_total;
+                                rsx! {
+                                    div { class: "jira-bar-row",
+                                        span { class: "jira-bar-lbl",
+                                            IssueTypeIcon { kind: kind.clone(), size: 15 }
+                                            span { style: "text-transform: capitalize;", "{kind}" }
+                                        }
+                                        div { class: "meter", style: "flex: 1;", i { style: "width: {pct}%;" } }
+                                        strong { class: "jira-bar-num", "{pct}% ({cnt})" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !recent_items.is_empty() {
+                    div { class: "jira-recent-list",
+                        div { class: "jira-recent-head", "Recent issues" }
+                        for t in recent_items {
+                            {
+                                let k = t.key_text.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "jira-recent-row",
+                                        onclick: move |_| on_open.call(k.clone()),
+                                        IssueTypeIcon { kind: t.kind.clone(), size: 14 }
+                                        span { class: "jira-row-key", "{t.key_text}" }
+                                        span { class: "jira-row-title", "{t.title}" }
+                                    }
                                 }
                             }
                         }

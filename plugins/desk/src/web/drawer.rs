@@ -1,25 +1,28 @@
-//! Linear-style slide-over Ticket Detail Drawer using Halo native tokens and 2-column inspector layout.
+//! Authentic Jira Issue Detail View supporting both centered Modal (Board/Timeline) and SplitPane (Backlog/Filters).
 
 use crate::{
     protocol::{CycleWithMetrics, MilestoneWithMetrics, Project, ProjectDetail, TicketDetail},
-    web::markdown::MarkdownView,
+    web::{
+        jira::{
+            IssueTypeIcon, PriorityIcon, StatusDropdown, StatusLozenge, UserAvatar, dev_link_class,
+            format_minutes,
+        },
+        markdown::MarkdownView,
+    },
 };
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, CopyButton},
+    kit::{Badge, ConfirmButton, CopyButton, Icon},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
 
-fn dev_link_class(status: &str) -> &'static str {
-    match status.to_ascii_lowercase().as_str() {
-        "succeeded" | "success" | "merged" | "passed" | "ok" => "desk-dev-pill desk-dev-ok",
-        "failed" | "failure" | "error" | "closed" => "desk-dev-pill desk-dev-bad",
-        "running" | "pending" | "open" | "queued" => "desk-dev-pill desk-dev-warn",
-        _ => "desk-dev-pill",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueViewMode {
+    Modal,
+    SplitPane,
 }
 
 #[component]
@@ -31,6 +34,7 @@ pub fn TicketDrawer(
     cycles: Vec<CycleWithMetrics>,
     milestones: Vec<MilestoneWithMetrics>,
     user: String,
+    #[props(default = IssueViewMode::Modal)] mode: IssueViewMode,
     on_close: EventHandler<()>,
     on_open_key: EventHandler<String>,
     on_refresh: EventHandler<()>,
@@ -64,6 +68,12 @@ pub fn TicketDrawer(
     let mut edit_orig_mins = use_signal(String::new);
     let mut edit_parent = use_signal(String::new);
     let mut move_proj_target = use_signal(String::new);
+
+    let mut show_subtask_add = use_signal(|| false);
+    let mut show_link_add = use_signal(|| false);
+    let mut show_check_add = use_signal(|| false);
+    let mut details_open = use_signal(|| true);
+    let mut dev_open = use_signal(|| true);
 
     if synced_for() != t.id {
         synced_for.set(t.id.clone());
@@ -105,6 +115,13 @@ pub fn TicketDrawer(
     let check_done = detail.checklist.iter().filter(|c| c.done != 0).count();
     let check_total = detail.checklist.len();
     let check_pct = (check_done * 100).checked_div(check_total).unwrap_or(0);
+    let sub_done = detail
+        .subtasks
+        .iter()
+        .filter(|s| s.state_category == "completed")
+        .count();
+    let sub_total = detail.subtasks.len();
+    let sub_pct = (sub_done * 100).checked_div(sub_total).unwrap_or(0);
 
     let slug_branch: String = t
         .title
@@ -140,101 +157,149 @@ pub fn TicketDrawer(
         0
     };
 
-    rsx! {
+    let inner = rsx! {
         div {
-            class: "desk-drawer-backdrop",
-            onclick: move |_| on_close.call(()),
-            div {
-                class: "desk-drawer",
-                onclick: move |e| e.stop_propagation(),
+            class: if mode == IssueViewMode::Modal { "jira-issue-modal" } else { "jira-issue-split" },
+            onclick: move |e| e.stop_propagation(),
 
-                // Sticky top bar
-                div { class: "desk-drawer-head",
-                    span { class: "desk-key-badge", "{t.key_text}" }
-                    CopyButton { text: t.key_text.clone(), title: "Copy ticket key".to_owned() }
-                    Badge { label: t.kind.clone(), tone: StatusTone::None }
-                    if t.priority != "none" {
-                        span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                    }
+            // Jira Issue Top Breadcrumb & Action Bar
+            div { class: "jira-issue-top",
+                div { class: "jira-issue-crumbs",
+                    span { class: "mute", "{t.project_key}" }
+                    span { class: "mute", "/" }
+                    IssueTypeIcon { kind: t.kind.clone(), size: 16 }
+                    strong { class: "jira-issue-key", "{t.key_text}" }
+                    CopyButton { text: t.key_text.clone(), title: "Copy issue key".to_owned() }
                     if t.security_level == "restricted" {
                         Badge { label: "Restricted".to_owned(), tone: StatusTone::Warn }
                     }
-                    div { style: "margin-left: auto; display: inline-flex; align-items: center; gap: 6px;",
-                        button {
-                            r#type: "button",
-                            class: if is_watching { "fpill on" } else { "fpill" },
-                            onclick: {
-                                let tr = transport.clone();
-                                let k = tkey.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let k = k.clone();
-                                    spawn(async move {
-                                        let res = if is_watching {
-                                            tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/watchers/@me"), None).await
-                                        } else {
-                                            tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/watchers"), Some(json!({}))).await
-                                        };
-                                        match res {
-                                            Ok(_) => on_refresh.call(()),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                }
+                div { class: "jira-issue-top-actions",
+                    button {
+                        r#type: "button",
+                        class: if is_watching { "jira-qfilter on" } else { "jira-qfilter" },
+                        onclick: {
+                            let tr = transport.clone();
+                            let k = tkey.clone();
+                            move |_| {
+                                let tr = tr.clone();
+                                let k = k.clone();
+                                spawn(async move {
+                                    let res = if is_watching {
+                                        tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/watchers/@me"), None).await
+                                    } else {
+                                        tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/watchers"), Some(json!({}))).await
+                                    };
+                                    match res {
+                                        Ok(_) => on_refresh.call(()),
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            }
+                        },
+                        Icon { name: "eye".to_owned(), size: 14 }
+                        span { "{detail.watchers.len()}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: {
+                            let tr = transport.clone();
+                            let k = tkey.clone();
+                            move |_| {
+                                let tr = tr.clone();
+                                let k = k.clone();
+                                spawn(async move {
+                                    match tr.request_json(
+                                        "POST",
+                                        &format!("/bff/v1/desk/tickets/{k}/clone"),
+                                        Some(json!({ "include_checklist": true, "include_labels": true })),
+                                    ).await {
+                                        Ok(v) => {
+                                            let ck = v["key_text"].as_str().unwrap_or("").to_owned();
+                                            on_refresh.call(());
+                                            on_flash.call(Flash::success(format!("Cloned to {ck}")));
+                                            if !ck.is_empty() { on_open_key.call(ck); }
                                         }
-                                    });
-                                }
-                            },
-                            if is_watching { "Watching ({detail.watchers.len()})" } else { "Watch ({detail.watchers.len()})" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "btn ghost sm",
-                            onclick: {
-                                let tr = transport.clone();
-                                let k = tkey.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let k = k.clone();
-                                    spawn(async move {
-                                        match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/clone"), Some(json!({ "include_checklist": true, "include_labels": true }))).await {
-                                            Ok(v) => {
-                                                let ck = v["key_text"].as_str().unwrap_or("").to_owned();
-                                                on_refresh.call(());
-                                                on_flash.call(Flash::success(format!("Cloned to {ck}")));
-                                                if !ck.is_empty() { on_open_key.call(ck); }
-                                            }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
-                                }
-                            },
-                            "Clone"
-                        }
-                        button {
-                            r#type: "button",
-                            class: "btn ghost sm",
-                            onclick: move |_| on_close.call(()),
-                            "Esc"
-                        }
+                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                    }
+                                });
+                            }
+                        },
+                        "Clone"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "iconbtn",
+                        title: "Close (Esc)",
+                        onclick: move |_| on_close.call(()),
+                        "×"
                     }
                 }
+            }
 
-                // 2-column body: main narrative left, compact property inspector right
-                div { class: "desk-drawer-body",
-                    div { class: "desk-drawer-main",
-                        // Title + Markdown description
-                        div { style: "display: flex; align-items: flex-start; gap: var(--s3);",
-                            h2 { style: "margin: 0; font-size: 18px; line-height: 1.35; flex: 1;", "{t.title}" }
-                            button {
-                                r#type: "button",
-                                class: "btn ghost sm",
-                                onclick: move |_| edit_mode.set(!edit_mode()),
-                                if edit_mode() { "Preview" } else { "Edit" }
+            // Jira 2-Column Issue Layout (Narrative left + Status/Details right)
+            div { class: if mode == IssueViewMode::Modal { "jira-issue-body" } else { "jira-issue-body split" },
+                div { class: "jira-issue-main",
+                    // Title
+                    if !edit_mode() {
+                        div { class: "jira-issue-title-row",
+                            h1 {
+                                class: "jira-issue-h1",
+                                onclick: move |_| edit_mode.set(true),
+                                "{t.title}"
                             }
                         }
 
+                        // Jira Iconic Action Strip right below the title
+                        div { class: "jira-action-strip",
+                            button {
+                                r#type: "button",
+                                class: "jira-strip-btn",
+                                onclick: move |_| show_subtask_add.set(!show_subtask_add()),
+                                Icon { name: "plus".to_owned(), size: 13 }
+                                span { "Add child issue" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "jira-strip-btn",
+                                onclick: move |_| show_link_add.set(!show_link_add()),
+                                Icon { name: "branch".to_owned(), size: 13 }
+                                span { "Link issue" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "jira-strip-btn",
+                                onclick: move |_| show_check_add.set(!show_check_add()),
+                                Icon { name: "check".to_owned(), size: 13 }
+                                span { "Add checklist" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "jira-strip-btn",
+                                onclick: move |_| edit_mode.set(true),
+                                span { "Edit" }
+                            }
+                        }
+                    }
+
+                    // Description
+                    div { class: "jira-section",
+                        div { class: "jira-section-head",
+                            h4 { "Description" }
+                            if !edit_mode() {
+                                button {
+                                    r#type: "button",
+                                    class: "jira-link-btn",
+                                    onclick: move |_| edit_mode.set(true),
+                                    "Edit"
+                                }
+                            }
+                        }
                         if edit_mode() {
                             div { class: "desk-form",
                                 div { class: "desk-field",
-                                    label { "Title" }
+                                    label { "Summary" }
                                     input { value: "{edit_title}", oninput: move |e| edit_title.set(e.value()) }
                                 }
                                 div { class: "desk-field",
@@ -242,7 +307,7 @@ pub fn TicketDrawer(
                                     textarea {
                                         rows: 8,
                                         value: "{edit_desc}",
-                                        placeholder: "Describe the issue, context, or acceptance criteria…",
+                                        placeholder: "Add a description…",
                                         oninput: move |e| edit_desc.set(e.value()),
                                     }
                                 }
@@ -274,7 +339,7 @@ pub fn TicketDrawer(
                                                 });
                                             }
                                         },
-                                        "Save Changes"
+                                        "Save"
                                     }
                                     button {
                                         r#type: "button",
@@ -285,23 +350,102 @@ pub fn TicketDrawer(
                                 }
                             }
                         } else if t.description_md.trim().is_empty() {
-                            p { class: "mute", style: "margin: 0; font-size: var(--site-font-small);", "No description yet. Click Edit to add Markdown details." }
+                            div {
+                                class: "jira-desc-empty",
+                                onclick: move |_| edit_mode.set(true),
+                                "Add a description…"
+                            }
                         } else {
                             div { class: "desk-md",
                                 MarkdownView { text: t.description_md.clone() }
                             }
                         }
+                    }
 
-                        // Acceptance Checklist
-                        div {
-                            div { class: "desk-section-title",
-                                span { "Checklist" }
+                    // Child Issues / Subtasks
+                    if sub_total > 0 || show_subtask_add() {
+                        div { class: "jira-section",
+                            div { class: "jira-section-head",
+                                h4 { "Child issues" }
+                                if sub_total > 0 {
+                                    span { class: "mute", "{sub_pct}% Done ({sub_done}/{sub_total})" }
+                                }
+                            }
+                            if sub_total > 0 {
+                                div { class: "meter", style: "margin-bottom: 8px;", i { style: "width: {sub_pct}%;" } }
+                                div { class: "jira-sub-list",
+                                    for sub in detail.subtasks {
+                                        {
+                                            let sk = sub.key_text.clone();
+                                            rsx! {
+                                                div {
+                                                    class: "jira-sub-row",
+                                                    onclick: move |_| on_open_key.call(sk.clone()),
+                                                    IssueTypeIcon { kind: sub.kind.clone(), size: 15 }
+                                                    span { class: "jira-row-key", "{sub.key_text}" }
+                                                    span { class: "jira-row-title", "{sub.title}" }
+                                                    PriorityIcon { priority: sub.priority.clone(), size: 14 }
+                                                    StatusLozenge { name: sub.state_name.clone(), category: sub.state_category.clone() }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if show_subtask_add() {
+                                div { class: "tb", style: "margin-top: 8px;",
+                                    input {
+                                        autofocus: true,
+                                        placeholder: "What needs to be done?",
+                                        value: "{new_subtask}",
+                                        oninput: move |e| new_subtask.set(e.value()),
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let proj = t.project_key.clone();
+                                            let parent_k = tkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let proj = proj.clone();
+                                                let parent_k = parent_k.clone();
+                                                let st_title = new_subtask();
+                                                if st_title.trim().is_empty() { return; }
+                                                spawn(async move {
+                                                    match tr.request_json(
+                                                        "POST",
+                                                        "/bff/v1/desk/tickets",
+                                                        Some(json!({ "project": proj, "title": st_title, "parent": parent_k, "kind": "subtask" })),
+                                                    ).await {
+                                                        Ok(_) => {
+                                                            new_subtask.set(String::new());
+                                                            on_refresh.call(());
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Create"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Acceptance Checklist
+                    if check_total > 0 || show_check_add() {
+                        div { class: "jira-section",
+                            div { class: "jira-section-head",
+                                h4 { "Checklist" }
                                 if check_total > 0 {
-                                    span { class: "mute", style: "font-weight: 400; font-size: var(--site-font-tiny);", "{check_done}/{check_total} ({check_pct}%)" }
+                                    span { class: "mute", "{check_done}/{check_total} ({check_pct}%)" }
                                 }
                             }
                             if check_total > 0 {
-                                div { class: "bar", style: "margin: 6px 0;", i { style: "width: {check_pct}%;" } }
+                                div { class: "meter", style: "margin-bottom: 8px;", i { style: "width: {check_pct}%;" } }
                             }
                             for item in detail.checklist {
                                 {
@@ -334,7 +478,7 @@ pub fn TicketDrawer(
                                             span { class: if item.done != 0 { "desk-check-done" } else { "" }, style: "flex: 1;", "{item.text}" }
                                             button {
                                                 r#type: "button",
-                                                class: "btn ghost sm",
+                                                class: "jira-row-move-btn",
                                                 onclick: move |_| {
                                                     let tr = tr2.clone();
                                                     let k = k_del.clone();
@@ -350,394 +494,373 @@ pub fn TicketDrawer(
                                     }
                                 }
                             }
-                            div { class: "tb", style: "margin-top: 8px;",
-                                input {
-                                    placeholder: "Add checklist item…",
-                                    value: "{new_check}",
-                                    oninput: move |e| new_check.set(e.value()),
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "btn ghost sm",
-                                    onclick: {
-                                        let tr = transport.clone();
-                                        let k = tkey.clone();
-                                        move |_| {
-                                            let tr = tr.clone();
-                                            let k = k.clone();
-                                            let txt = new_check();
-                                            if txt.trim().is_empty() { return; }
-                                            spawn(async move {
-                                                let _ = tr.request_json(
-                                                    "POST",
-                                                    &format!("/bff/v1/desk/tickets/{k}/checklist"),
-                                                    Some(json!({ "text": txt })),
-                                                ).await;
-                                                new_check.set(String::new());
-                                                on_refresh.call(());
-                                            });
-                                        }
-                                    },
-                                    "Add"
-                                }
-                            }
-                        }
-
-                        // Subtasks
-                        div {
-                            div { class: "desk-section-title",
-                                span { "Subtasks ({detail.subtasks.len()})" }
-                            }
-                            for sub in detail.subtasks {
-                                {
-                                    let sk = sub.key_text.clone();
-                                    rsx! {
-                                        div { class: "desk-check-row",
-                                            button {
-                                                r#type: "button",
-                                                class: "btn ghost sm",
-                                                onclick: move |_| on_open_key.call(sk.clone()),
-                                                "{sub.key_text}"
-                                            }
-                                            span { style: "flex: 1;", "{sub.title}" }
-                                            span { class: "chip", "{sub.state_name}" }
-                                        }
+                            if show_check_add() {
+                                div { class: "tb", style: "margin-top: 8px;",
+                                    input {
+                                        placeholder: "Add checklist item…",
+                                        value: "{new_check}",
+                                        oninput: move |e| new_check.set(e.value()),
                                     }
-                                }
-                            }
-                            div { class: "tb", style: "margin-top: 8px;",
-                                input {
-                                    placeholder: "Create subtask…",
-                                    value: "{new_subtask}",
-                                    oninput: move |e| new_subtask.set(e.value()),
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "btn ghost sm",
-                                    onclick: {
-                                        let tr = transport.clone();
-                                        let proj = t.project_key.clone();
-                                        let parent_k = tkey.clone();
-                                        move |_| {
-                                            let tr = tr.clone();
-                                            let proj = proj.clone();
-                                            let parent_k = parent_k.clone();
-                                            let st_title = new_subtask();
-                                            if st_title.trim().is_empty() { return; }
-                                            spawn(async move {
-                                                match tr.request_json(
-                                                    "POST",
-                                                    "/bff/v1/desk/tickets",
-                                                    Some(json!({ "project": proj, "title": st_title, "parent": parent_k, "kind": "task" })),
-                                                ).await {
-                                                    Ok(_) => {
-                                                        new_subtask.set(String::new());
-                                                        on_refresh.call(());
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                }
-                                            });
-                                        }
-                                    },
-                                    "+ Subtask"
-                                }
-                            }
-                        }
-
-                        // Linked Issues
-                        div {
-                            div { class: "desk-section-title",
-                                span { "Linked Issues ({detail.links.len()})" }
-                            }
-                            for lk in detail.links {
-                                {
-                                    let pk = lk.peer_key.clone();
-                                    let lid = lk.id.clone();
-                                    let k = tkey.clone();
-                                    let tr = transport.clone();
-                                    rsx! {
-                                        div { class: "desk-check-row",
-                                            span { class: "chip", "{lk.kind}" }
-                                            button {
-                                                r#type: "button",
-                                                class: "btn ghost sm",
-                                                onclick: move |_| on_open_key.call(pk.clone()),
-                                                "{lk.peer_key}"
-                                            }
-                                            span { style: "flex: 1;", "{lk.peer_title}" }
-                                            button {
-                                                r#type: "button",
-                                                class: "btn ghost sm",
-                                                onclick: move |_| {
-                                                    let tr = tr.clone();
-                                                    let k = k.clone();
-                                                    let lid = lid.clone();
-                                                    spawn(async move {
-                                                        let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/links/{lid}"), None).await;
-                                                        on_refresh.call(());
-                                                    });
-                                                },
-                                                "×"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            div { class: "tb", style: "margin-top: 8px;",
-                                select {
-                                    value: "{new_link_kind}",
-                                    onchange: move |e| new_link_kind.set(e.value()),
-                                    option { value: "blocks", "blocks" }
-                                    option { value: "relates_to", "relates_to" }
-                                    option { value: "duplicates", "duplicates" }
-                                }
-                                input {
-                                    placeholder: "Target key (e.g. DESK-4)",
-                                    value: "{new_link_target}",
-                                    oninput: move |e| new_link_target.set(e.value()),
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "btn ghost sm",
-                                    onclick: {
-                                        let tr = transport.clone();
-                                        let k = tkey.clone();
-                                        move |_| {
-                                            let tr = tr.clone();
-                                            let k = k.clone();
-                                            let tgt = new_link_target();
-                                            let kind = new_link_kind();
-                                            if tgt.trim().is_empty() { return; }
-                                            spawn(async move {
-                                                match tr.request_json(
-                                                    "POST",
-                                                    &format!("/bff/v1/desk/tickets/{k}/links"),
-                                                    Some(json!({ "target": tgt, "kind": kind })),
-                                                ).await {
-                                                    Ok(_) => {
-                                                        new_link_target.set(String::new());
-                                                        on_refresh.call(());
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                }
-                                            });
-                                        }
-                                    },
-                                    "Link"
-                                }
-                            }
-                        }
-
-                        // Footer tabs: Comments | Attachments | Worklogs | Activity
-                        div {
-                            div { class: "seg", style: "margin-bottom: var(--s3);",
-                                for (tid, lbl) in [
-                                    ("comments", format!("Comments ({})", detail.comments.len())),
-                                    ("attachments", format!("Files ({})", detail.attachments.len())),
-                                    ("worklogs", format!("Time ({logged}m)")),
-                                    ("activity", format!("Activity ({})", detail.activity.len())),
-                                ] {
                                     button {
                                         r#type: "button",
-                                        class: if footer_tab() == tid { "on" } else { "" },
-                                        onclick: move |_| footer_tab.set(tid.to_owned()),
-                                        "{lbl}"
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let txt = new_check();
+                                                if txt.trim().is_empty() { return; }
+                                                spawn(async move {
+                                                    let _ = tr.request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/tickets/{k}/checklist"),
+                                                        Some(json!({ "text": txt })),
+                                                    ).await;
+                                                    new_check.set(String::new());
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        "Add"
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            if footer_tab() == "attachments" {
-                                div { class: "desk-stack",
-                                    for att in detail.attachments {
-                                        {
-                                            let att_url = format!("/bff/v1/desk/tickets/{}/attachments/{}", t.key_text, att.id);
-                                            let is_img = att.content_type.starts_with("image/");
-                                            let aid = att.id.clone();
-                                            let k = tkey.clone();
-                                            let tr = transport.clone();
-                                            rsx! {
-                                                div { class: "desk-comment",
-                                                    div { class: "desk-comment-head",
-                                                        a { href: "{att_url}", target: "_blank", strong { "{att.filename}" } }
-                                                        span { "{att.size_bytes} B · {att.storage_backend}" }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "btn ghost sm",
-                                                            style: "margin-left: auto;",
-                                                            onclick: move |_| {
-                                                                let tr = tr.clone();
-                                                                let k = k.clone();
-                                                                let aid = aid.clone();
-                                                                spawn(async move {
-                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/attachments/{aid}"), None).await;
-                                                                    on_refresh.call(());
-                                                                });
-                                                            },
-                                                            "Delete"
-                                                        }
-                                                    }
-                                                    if is_img {
-                                                        img { src: "{att_url}", style: "max-width: 100%; max-height: 220px; border-radius: 6px;" }
-                                                    }
+                    // Linked Issues
+                    if !detail.links.is_empty() || show_link_add() {
+                        div { class: "jira-section",
+                            div { class: "jira-section-head",
+                                h4 { "Linked issues" }
+                            }
+                            div { class: "jira-sub-list",
+                                for lk in detail.links {
+                                    {
+                                        let pk = lk.peer_key.clone();
+                                        let lid = lk.id.clone();
+                                        let k = tkey.clone();
+                                        let tr = transport.clone();
+                                        rsx! {
+                                            div {
+                                                class: "jira-sub-row",
+                                                onclick: move |_| on_open_key.call(pk.clone()),
+                                                span { class: "chip", "{lk.kind}" }
+                                                span { class: "jira-row-key", "{lk.peer_key}" }
+                                                span { class: "jira-row-title", "{lk.peer_title}" }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "jira-row-move-btn",
+                                                    onclick: move |ev| {
+                                                        ev.stop_propagation();
+                                                        let tr = tr.clone();
+                                                        let k = k.clone();
+                                                        let lid = lid.clone();
+                                                        spawn(async move {
+                                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/links/{lid}"), None).await;
+                                                            on_refresh.call(());
+                                                        });
+                                                    },
+                                                    "×"
                                                 }
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if show_link_add() {
+                                div { class: "tb", style: "margin-top: 8px;",
+                                    select {
+                                        value: "{new_link_kind}",
+                                        onchange: move |e| new_link_kind.set(e.value()),
+                                        option { value: "blocks", "blocks" }
+                                        option { value: "relates_to", "relates to" }
+                                        option { value: "duplicates", "duplicates" }
+                                    }
                                     input {
-                                        r#type: "file",
-                                        onchange: {
+                                        placeholder: "Issue key (e.g. DESK-4)",
+                                        value: "{new_link_target}",
+                                        oninput: move |e| new_link_target.set(e.value()),
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
                                             let tr = transport.clone();
                                             let k = tkey.clone();
-                                            move |ev| {
+                                            move |_| {
                                                 let tr = tr.clone();
                                                 let k = k.clone();
+                                                let tgt = new_link_target();
+                                                let kind = new_link_kind();
+                                                if tgt.trim().is_empty() { return; }
                                                 spawn(async move {
-                                                    let files = ev.files();
-                                                    if let Some(file) = files.into_iter().next() {
-                                                        let fname = file.name();
-                                                        if let Ok(bytes) = file.read_bytes().await {
-                                                            match tr.upload_multipart(
-                                                                &format!("/bff/v1/desk/tickets/{k}/attachments"),
-                                                                vec![],
-                                                                "file",
-                                                                &fname,
-                                                                bytes.to_vec(),
-                                                            ).await {
-                                                                Ok(_) => {
-                                                                    on_refresh.call(());
-                                                                    on_flash.call(Flash::success(format!("Uploaded {fname}")));
-                                                                }
-                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                            }
+                                                    match tr.request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/tickets/{k}/links"),
+                                                        Some(json!({ "target": tgt, "kind": kind })),
+                                                    ).await {
+                                                        Ok(_) => {
+                                                            new_link_target.set(String::new());
+                                                            on_refresh.call(());
                                                         }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
                                                     }
                                                 });
                                             }
                                         },
+                                        "Link"
                                     }
                                 }
-                            } else if footer_tab() == "worklogs" {
-                                div { class: "desk-stack",
-                                    if orig > 0 {
-                                        div { class: "desk-progress-row",
-                                            div { class: "bar", style: "flex: 1;", i { style: "width: {time_pct}%;" } }
-                                            span { "{logged}m logged / {orig}m est ({t.remaining_estimate_minutes.unwrap_or(0)}m rem)" }
-                                        }
-                                    }
-                                    for wl in detail.worklogs {
-                                        {
-                                            let wid = wl.id.clone();
-                                            let k = tkey.clone();
-                                            let tr = transport.clone();
-                                            rsx! {
-                                                div { class: "desk-check-row",
-                                                    strong { "{wl.author}" }
-                                                    span { class: "chip", "{wl.minutes}m" }
-                                                    span { style: "flex: 1;", "{wl.note}" }
-                                                    span { class: "mute", "{wl.logged_at}" }
+                            }
+                        }
+                    }
+
+                    // Jira Activity Section: Comments | Attachments | Work log | History
+                    div { class: "jira-section",
+                        div { class: "jira-activity-head",
+                            h4 { "Activity" }
+                            span { class: "mute", style: "font-size: var(--site-font-tiny);", "Show:" }
+                            for (tid, lbl) in [
+                                ("comments", format!("Comments ({})", detail.comments.len())),
+                                ("attachments", format!("Attachments ({})", detail.attachments.len())),
+                                ("worklogs", format!("Work log ({})", format_minutes(logged))),
+                                ("activity", format!("History ({})", detail.activity.len())),
+                            ] {
+                                button {
+                                    r#type: "button",
+                                    class: if footer_tab() == tid { "jira-qfilter on" } else { "jira-qfilter" },
+                                    onclick: move |_| footer_tab.set(tid.to_owned()),
+                                    "{lbl}"
+                                }
+                            }
+                        }
+
+                        if footer_tab() == "attachments" {
+                            div { class: "desk-stack",
+                                for att in detail.attachments {
+                                    {
+                                        let att_url = format!("/bff/v1/desk/tickets/{}/attachments/{}", t.key_text, att.id);
+                                        let is_img = att.content_type.starts_with("image/");
+                                        let aid = att.id.clone();
+                                        let k = tkey.clone();
+                                        let tr = transport.clone();
+                                        rsx! {
+                                            div { class: "desk-comment",
+                                                div { class: "desk-comment-head",
+                                                    a { href: "{att_url}", target: "_blank", strong { "{att.filename}" } }
+                                                    span { "{att.size_bytes} B · {att.storage_backend}" }
                                                     button {
                                                         r#type: "button",
-                                                        class: "btn ghost sm",
+                                                        class: "jira-link-btn",
+                                                        style: "margin-left: auto;",
                                                         onclick: move |_| {
                                                             let tr = tr.clone();
                                                             let k = k.clone();
-                                                            let wid = wid.clone();
+                                                            let aid = aid.clone();
                                                             spawn(async move {
-                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/worklogs/{wid}"), None).await;
+                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/attachments/{aid}"), None).await;
                                                                 on_refresh.call(());
                                                             });
                                                         },
-                                                        "×"
+                                                        "Delete"
                                                     }
+                                                }
+                                                if is_img {
+                                                    img { src: "{att_url}", style: "max-width: 100%; max-height: 220px; border-radius: var(--site-radius-small);" }
                                                 }
                                             }
                                         }
                                     }
-                                    div { class: "tb",
-                                        input { style: "max-width: 80px;", placeholder: "Mins", value: "{wl_mins}", oninput: move |e| wl_mins.set(e.value()) }
-                                        input { placeholder: "Worklog note…", value: "{wl_note}", oninput: move |e| wl_note.set(e.value()) }
-                                        button {
-                                            r#type: "button",
-                                            class: "btn primary sm",
-                                            onclick: {
-                                                let tr = transport.clone();
-                                                let k = tkey.clone();
-                                                move |_| {
-                                                    let tr = tr.clone();
-                                                    let k = k.clone();
-                                                    let mins: i64 = wl_mins().trim().parse().unwrap_or(0);
-                                                    let note = wl_note();
-                                                    if mins <= 0 { return; }
-                                                    spawn(async move {
-                                                        match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/worklogs"), Some(json!({ "minutes": mins, "note": note }))).await {
+                                }
+                                input {
+                                    r#type: "file",
+                                    onchange: {
+                                        let tr = transport.clone();
+                                        let k = tkey.clone();
+                                        move |ev| {
+                                            let tr = tr.clone();
+                                            let k = k.clone();
+                                            spawn(async move {
+                                                let files = ev.files();
+                                                if let Some(file) = files.into_iter().next() {
+                                                    let fname = file.name();
+                                                    if let Ok(bytes) = file.read_bytes().await {
+                                                        match tr.upload_multipart(
+                                                            &format!("/bff/v1/desk/tickets/{k}/attachments"),
+                                                            vec![],
+                                                            "file",
+                                                            &fname,
+                                                            bytes.to_vec(),
+                                                        ).await {
                                                             Ok(_) => {
-                                                                wl_note.set(String::new());
                                                                 on_refresh.call(());
+                                                                on_flash.call(Flash::success(format!("Uploaded {fname}")));
                                                             }
                                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
-                                                    });
+                                                    }
                                                 }
-                                            },
-                                            "Log Time"
+                                            });
+                                        }
+                                    },
+                                }
+                            }
+                        } else if footer_tab() == "worklogs" {
+                            div { class: "desk-stack",
+                                if orig > 0 {
+                                    div { class: "desk-progress-row",
+                                        div { class: "meter", style: "flex: 1;", i { style: "width: {time_pct}%;" } }
+                                        span { "{format_minutes(logged)} logged / {format_minutes(orig)} estimated" }
+                                    }
+                                }
+                                for wl in detail.worklogs {
+                                    {
+                                        let wid = wl.id.clone();
+                                        let k = tkey.clone();
+                                        let tr = transport.clone();
+                                        rsx! {
+                                            div { class: "desk-check-row",
+                                                UserAvatar { name: wl.author.clone(), size: 22 }
+                                                strong { "{wl.author}" }
+                                                span { class: "chip", "{format_minutes(wl.minutes)}" }
+                                                span { style: "flex: 1;", "{wl.note}" }
+                                                span { class: "mute", "{wl.logged_at}" }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "jira-row-move-btn",
+                                                    onclick: move |_| {
+                                                        let tr = tr.clone();
+                                                        let k = k.clone();
+                                                        let wid = wid.clone();
+                                                        spawn(async move {
+                                                            let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/worklogs/{wid}"), None).await;
+                                                            on_refresh.call(());
+                                                        });
+                                                    },
+                                                    "×"
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            } else if footer_tab() == "activity" {
-                                div {
-                                    for act in detail.activity {
-                                        div { class: "desk-check-row",
-                                            strong { "{act.actor}" }
-                                            span { class: "chip", "{act.action}" }
-                                            span { class: "mute", style: "flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{act.detail_json}" }
-                                            span { class: "mute", style: "font-size: var(--site-font-tiny);", "{act.created_at}" }
+                                div { class: "tb",
+                                    input { style: "max-width: 84px;", placeholder: "Mins", value: "{wl_mins}", oninput: move |e| wl_mins.set(e.value()) }
+                                    input { placeholder: "Work description…", value: "{wl_note}", oninput: move |e| wl_note.set(e.value()) }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let mins: i64 = wl_mins().trim().parse().unwrap_or(0);
+                                                let note = wl_note();
+                                                if mins <= 0 { return; }
+                                                spawn(async move {
+                                                    match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/worklogs"), Some(json!({ "minutes": mins, "note": note }))).await {
+                                                        Ok(_) => {
+                                                            wl_note.set(String::new());
+                                                            on_refresh.call(());
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Log time"
+                                    }
+                                }
+                            }
+                        } else if footer_tab() == "activity" {
+                            div {
+                                for act in detail.activity {
+                                    div { class: "desk-check-row",
+                                        UserAvatar { name: act.actor.clone(), size: 20 }
+                                        strong { "{act.actor}" }
+                                        span { class: "chip", "{act.action}" }
+                                        span { class: "mute", style: "flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{act.detail_json}" }
+                                        span { class: "mute", style: "font-size: var(--site-font-tiny);", "{act.created_at}" }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "jira-comments",
+                                // Jira Comment Composer with user avatar on left
+                                div { class: "jira-comment-compose",
+                                    UserAvatar { name: if user.is_empty() { "me".into() } else { user.clone() }, size: 28 }
+                                    div { style: "flex: 1; display: flex; flex-direction: column; gap: 8px;",
+                                        textarea {
+                                            rows: 3,
+                                            placeholder: "Add a comment… (Markdown & @mentions supported)",
+                                            value: "{new_comment}",
+                                            oninput: move |e| new_comment.set(e.value()),
+                                        }
+                                        if !new_comment().trim().is_empty() {
+                                            div { class: "actions",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn primary sm",
+                                                    onclick: {
+                                                        let tr = transport.clone();
+                                                        let k = tkey.clone();
+                                                        move |_| {
+                                                            let tr = tr.clone();
+                                                            let k = k.clone();
+                                                            let body_md = new_comment();
+                                                            if body_md.trim().is_empty() { return; }
+                                                            spawn(async move {
+                                                                match tr.request_json(
+                                                                    "POST",
+                                                                    &format!("/bff/v1/desk/tickets/{k}/comments"),
+                                                                    Some(json!({ "body_md": body_md })),
+                                                                ).await {
+                                                                    Ok(_) => {
+                                                                        new_comment.set(String::new());
+                                                                        on_refresh.call(());
+                                                                    }
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    "Save"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn ghost sm",
+                                                    onclick: move |_| new_comment.set(String::new()),
+                                                    "Cancel"
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            } else {
-                                div { style: "display: flex; flex-direction: column; gap: var(--s3);",
-                                    for cm in detail.comments {
-                                        {
-                                            let cid = cm.id.clone();
-                                            let cid_ed = cm.id.clone();
-                                            let cid_save = cm.id.clone();
-                                            let cid_del = cm.id.clone();
-                                            let body_ed = cm.body_md.clone();
-                                            let is_editing = editing_comment_id().as_deref() == Some(cm.id.as_str());
-                                            let tr_save = transport.clone();
-                                            let tr_del = transport.clone();
-                                            let k_save = tkey.clone();
-                                            let k_del = tkey.clone();
-                                            rsx! {
-                                                div { class: "desk-comment",
+
+                                for cm in detail.comments {
+                                    {
+                                        let cid = cm.id.clone();
+                                        let cid_ed = cm.id.clone();
+                                        let cid_save = cm.id.clone();
+                                        let cid_del = cm.id.clone();
+                                        let body_ed = cm.body_md.clone();
+                                        let is_editing = editing_comment_id().as_deref() == Some(cm.id.as_str());
+                                        let tr_save = transport.clone();
+                                        let tr_del = transport.clone();
+                                        let k_save = tkey.clone();
+                                        let k_del = tkey.clone();
+                                        rsx! {
+                                            div { class: "jira-comment-item",
+                                                UserAvatar { name: cm.author.clone(), size: 28 }
+                                                div { class: "jira-comment-body",
                                                     div { class: "desk-comment-head",
                                                         strong { style: "color: var(--fg);", "{cm.author}" }
-                                                        if cm.edited != 0 { span { "(edited)" } }
                                                         span { "{cm.created_at}" }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "btn ghost sm",
-                                                            style: "margin-left: auto;",
-                                                            onclick: move |_| {
-                                                                editing_comment_id.set(Some(cid_ed.clone()));
-                                                                editing_comment_body.set(body_ed.clone());
-                                                            },
-                                                            "Edit"
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "btn ghost sm",
-                                                            onclick: move |_| {
-                                                                let tr = tr_del.clone();
-                                                                let k = k_del.clone();
-                                                                let cid = cid_del.clone();
-                                                                spawn(async move {
-                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/comments/{cid}"), None).await;
-                                                                    on_refresh.call(());
-                                                                });
-                                                            },
-                                                            "×"
-                                                        }
+                                                        if cm.edited != 0 { span { "(edited)" } }
                                                     }
                                                     if is_editing {
                                                         textarea {
@@ -774,7 +897,7 @@ pub fn TicketDrawer(
                                                             MarkdownView { text: cm.body_md.clone() }
                                                         }
                                                     }
-                                                    div { class: "tb", style: "margin-top: 2px;",
+                                                    div { class: "jira-comment-foot",
                                                         for emo in ["👍", "🚀", "👀", "❤️"] {
                                                             {
                                                                 let count = cm.reactions.iter().find(|r| r.emoji == emo).map(|r| r.count).unwrap_or(0);
@@ -784,7 +907,7 @@ pub fn TicketDrawer(
                                                                 rsx! {
                                                                     button {
                                                                         r#type: "button",
-                                                                        class: if count > 0 { "fpill on" } else { "fpill" },
+                                                                        class: if count > 0 { "jira-react on" } else { "jira-react" },
                                                                         onclick: move |_| {
                                                                             let tr = tr_r.clone();
                                                                             let k = k_r.clone();
@@ -803,47 +926,451 @@ pub fn TicketDrawer(
                                                                 }
                                                             }
                                                         }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "jira-link-btn",
+                                                            onclick: move |_| {
+                                                                editing_comment_id.set(Some(cid_ed.clone()));
+                                                                editing_comment_body.set(body_ed.clone());
+                                                            },
+                                                            "Edit"
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "jira-link-btn",
+                                                            onclick: move |_| {
+                                                                let tr = tr_del.clone();
+                                                                let k = k_del.clone();
+                                                                let cid = cid_del.clone();
+                                                                spawn(async move {
+                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/comments/{cid}"), None).await;
+                                                                    on_refresh.call(());
+                                                                });
+                                                            },
+                                                            "Delete"
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                    div { class: "desk-field",
-                                        textarea {
-                                            rows: 3,
-                                            placeholder: "Write a comment (@mention & Markdown supported)…",
-                                            value: "{new_comment}",
-                                            oninput: move |e| new_comment.set(e.value()),
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right Column: Prominent Status Dropdown + Collapsible Details & Development cards
+                aside { class: "jira-issue-side",
+                    div { class: "jira-status-row",
+                        StatusDropdown {
+                            transport: transport.clone(),
+                            ticket_key: tkey.clone(),
+                            state_slug: t.state_slug.clone(),
+                            state_category: t.state_category.clone(),
+                            states: states.clone(),
+                            large: true,
+                            on_refresh,
+                            on_flash,
+                        }
+                        if let Some(ref res) = t.resolution {
+                            if !res.trim().is_empty() {
+                                span { class: "jira-res-badge", "✓ {res}" }
+                            }
+                        }
+                    }
+
+                    // Collapsible Jira Details Panel
+                    div { class: "jira-side-card",
+                        button {
+                            r#type: "button",
+                            class: "jira-side-card-head",
+                            onclick: move |_| details_open.set(!details_open()),
+                            strong { "Details" }
+                            span { class: if details_open() { "jira-chev open" } else { "jira-chev" }, "▸" }
+                        }
+                        if details_open() {
+                            div { class: "jira-details-grid",
+                                span { class: "jira-dt", "Assignee" }
+                                div { class: "jira-dd",
+                                    div { class: "jira-inline-field",
+                                        if !edit_assignee().trim().is_empty() {
+                                            UserAvatar { name: edit_assignee(), size: 22 }
                                         }
-                                        div { class: "actions",
-                                            button {
-                                                r#type: "button",
-                                                class: "btn primary sm",
-                                                disabled: new_comment().trim().is_empty(),
-                                                onclick: {
-                                                    let tr = transport.clone();
-                                                    let k = tkey.clone();
-                                                    move |_| {
-                                                        let tr = tr.clone();
-                                                        let k = k.clone();
-                                                        let body_md = new_comment();
-                                                        if body_md.trim().is_empty() { return; }
-                                                        spawn(async move {
-                                                            match tr.request_json(
-                                                                "POST",
-                                                                &format!("/bff/v1/desk/tickets/{k}/comments"),
-                                                                Some(json!({ "body_md": body_md })),
-                                                            ).await {
-                                                                Ok(_) => {
-                                                                    new_comment.set(String::new());
-                                                                    on_refresh.call(());
-                                                                }
-                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                            }
-                                                        });
+                                        input {
+                                            placeholder: "Unassigned",
+                                            value: "{edit_assignee}",
+                                            oninput: move |e| edit_assignee.set(e.value()),
+                                        }
+                                    }
+                                    if !user.is_empty() && edit_assignee().trim() != user {
+                                        button {
+                                            r#type: "button",
+                                            class: "jira-link-btn",
+                                            onclick: {
+                                                let u = user.clone();
+                                                let tr = transport.clone();
+                                                let k = tkey.clone();
+                                                move |_| {
+                                                    edit_assignee.set(u.clone());
+                                                    let tr = tr.clone();
+                                                    let k = k.clone();
+                                                    let u = u.clone();
+                                                    spawn(async move {
+                                                        let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "assignee": u }))).await;
+                                                        on_refresh.call(());
+                                                    });
+                                                }
+                                            },
+                                            "Assign to me"
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Priority" }
+                                div { class: "jira-dd jira-inline-field",
+                                    PriorityIcon { priority: t.priority.clone(), size: 15 }
+                                    select {
+                                        value: "{t.priority}",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |e| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let val = e.value();
+                                                spawn(async move {
+                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "priority": val }))).await;
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        for (p, lbl) in [("urgent", "Highest"), ("high", "High"), ("medium", "Medium"), ("low", "Low"), ("none", "None")] {
+                                            option { value: "{p}", selected: p == t.priority, "{lbl}" }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Type" }
+                                div { class: "jira-dd jira-inline-field",
+                                    IssueTypeIcon { kind: t.kind.clone(), size: 15 }
+                                    select {
+                                        value: "{t.kind}",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |e| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let val = e.value();
+                                                spawn(async move {
+                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "kind": val }))).await;
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        for (kd, lbl) in [("task", "Task"), ("story", "Story"), ("bug", "Bug"), ("epic", "Epic"), ("subtask", "Subtask"), ("incident", "Incident"), ("chore", "Chore")] {
+                                            option { value: "{kd}", selected: kd == t.kind, "{lbl}" }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Sprint" }
+                                div { class: "jira-dd",
+                                    select {
+                                        value: "{t.cycle_id.clone().unwrap_or_default()}",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |e| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let val = e.value();
+                                                spawn(async move {
+                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "cycle_id": if val.is_empty() { Value::Null } else { json!(val) } }))).await;
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        option { value: "", selected: t.cycle_id.is_none(), "Backlog" }
+                                        for c in cycles {
+                                            option { value: "{c.cycle.id}", selected: t.cycle_id.as_deref() == Some(c.cycle.id.as_str()), "{c.cycle.name}" }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Fix Version" }
+                                div { class: "jira-dd",
+                                    select {
+                                        value: "{t.milestone_id.clone().unwrap_or_default()}",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |e| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let val = e.value();
+                                                spawn(async move {
+                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "milestone_id": if val.is_empty() { Value::Null } else { json!(val) } }))).await;
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        option { value: "", selected: t.milestone_id.is_none(), "None" }
+                                        for m in milestones {
+                                            option { value: "{m.milestone.id}", selected: t.milestone_id.as_deref() == Some(m.milestone.id.as_str()), "{m.milestone.name}" }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Labels" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "comma separated", value: "{edit_labels}", oninput: move |e| edit_labels.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Story points" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "None", value: "{edit_pts}", oninput: move |e| edit_pts.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Time tracking" }
+                                div { class: "jira-dd",
+                                    if orig > 0 || logged > 0 {
+                                        div { class: "meter", style: "margin-bottom: 4px;", i { style: "width: {time_pct}%;" } }
+                                        span { class: "mute", style: "font-size: var(--site-font-tiny);", "{format_minutes(logged)} logged / {format_minutes(orig)} est" }
+                                    }
+                                    input { placeholder: "Original est (mins)", value: "{edit_orig_mins}", oninput: move |e| edit_orig_mins.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Start date" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "YYYY-MM-DD", value: "{edit_start}", oninput: move |e| edit_start.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Due date" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "YYYY-MM-DD", value: "{edit_due}", oninput: move |e| edit_due.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Parent" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "e.g. DESK-1", value: "{edit_parent}", oninput: move |e| edit_parent.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Resolution" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "Unresolved", value: "{edit_res}", oninput: move |e| edit_res.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Reporter" }
+                                div { class: "jira-dd jira-inline-field",
+                                    UserAvatar { name: t.reporter.clone(), size: 20 }
+                                    span { "{t.reporter}" }
+                                }
+
+                                if !project_components.is_empty() {
+                                    span { class: "jira-dt", "Components" }
+                                    div { class: "jira-dd", style: "display: flex; flex-wrap: wrap; gap: 4px;",
+                                        for comp in project_components {
+                                            {
+                                                let has = t.components.iter().any(|c| c.id == comp.id);
+                                                let cur_names: Vec<String> = t.components.iter().map(|c| c.name.clone()).collect();
+                                                let cname = comp.name.clone();
+                                                let tr = transport.clone();
+                                                let k = tkey.clone();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if has { "jira-qfilter on" } else { "jira-qfilter" },
+                                                        onclick: move |_| {
+                                                            let tr = tr.clone();
+                                                            let k = k.clone();
+                                                            let mut next = cur_names.clone();
+                                                            if has { next.retain(|n| n != &cname); } else { next.push(cname.clone()); }
+                                                            spawn(async move {
+                                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "components": next }))).await;
+                                                                on_refresh.call(());
+                                                            });
+                                                        },
+                                                        "{comp.name}"
                                                     }
-                                                },
-                                                "Comment"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                for cf in project_fields {
+                                    {
+                                        let cur_val = detail
+                                            .custom_fields
+                                            .iter()
+                                            .find(|v| v.field_id == cf.id)
+                                            .map(|v| match &v.value {
+                                                Value::String(s) => s.clone(),
+                                                other => other.to_string(),
+                                            })
+                                            .unwrap_or_default();
+                                        let opts: Vec<String> = serde_json::from_str(&cf.options_json).unwrap_or_default();
+                                        let slug = cf.slug.clone();
+                                        let ft = cf.field_type.clone();
+                                        let tr = transport.clone();
+                                        let k = tkey.clone();
+                                        rsx! {
+                                            span { class: "jira-dt", "{cf.name}" }
+                                            div { class: "jira-dd",
+                                                if cf.field_type == "select" && !opts.is_empty() {
+                                                    select {
+                                                        value: "{cur_val}",
+                                                        onchange: move |e| {
+                                                            let tr = tr.clone();
+                                                            let k = k.clone();
+                                                            let slug = slug.clone();
+                                                            let val = e.value();
+                                                            spawn(async move {
+                                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "custom_fields": { slug: val } }))).await;
+                                                                on_refresh.call(());
+                                                            });
+                                                        },
+                                                        option { value: "", selected: cur_val.is_empty(), "(unset)" }
+                                                        for o in opts { option { value: "{o}", selected: o == cur_val, "{o}" } }
+                                                    }
+                                                } else {
+                                                    input {
+                                                        value: "{cur_val}",
+                                                        placeholder: "{cf.field_type}",
+                                                        onchange: move |e| {
+                                                            let tr = tr.clone();
+                                                            let k = k.clone();
+                                                            let slug = slug.clone();
+                                                            let raw = e.value();
+                                                            let parsed = if ft == "number" {
+                                                                raw.parse::<f64>().map(Value::from).unwrap_or(Value::String(raw))
+                                                            } else if ft == "bool" {
+                                                                Value::Bool(raw == "true")
+                                                            } else {
+                                                                Value::String(raw)
+                                                            };
+                                                            spawn(async move {
+                                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "custom_fields": { slug: parsed } }))).await;
+                                                                on_refresh.call(());
+                                                            });
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Security" }
+                                div { class: "jira-dd",
+                                    select {
+                                        value: "{t.security_level}",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |e| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let val = e.value();
+                                                spawn(async move {
+                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "security_level": val }))).await;
+                                                    on_refresh.call(());
+                                                });
+                                            }
+                                        },
+                                        option { value: "default", selected: t.security_level != "restricted", "Default" }
+                                        option { value: "restricted", selected: t.security_level == "restricted", "Restricted" }
+                                    }
+                                }
+
+                                div { style: "grid-column: 1 / -1; padding-top: 6px;",
+                                    button {
+                                        r#type: "button",
+                                        class: "btn primary sm",
+                                        style: "width: 100%;",
+                                        onclick: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |_| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let a = edit_assignee();
+                                                let r = edit_res();
+                                                let pts: Option<f64> = edit_pts().trim().parse().ok();
+                                                let mins: Option<i64> = edit_orig_mins().trim().parse().ok();
+                                                let sd = edit_start();
+                                                let dd = edit_due();
+                                                let par = edit_parent();
+                                                let lbls: Vec<String> = edit_labels()
+                                                    .split(',')
+                                                    .map(|s| s.trim().to_owned())
+                                                    .filter(|s| !s.is_empty())
+                                                    .collect();
+                                                spawn(async move {
+                                                    let mut patch = serde_json::Map::new();
+                                                    patch.insert("assignee".into(), if a.trim().is_empty() { Value::Null } else { json!(a.trim()) });
+                                                    patch.insert("resolution".into(), if r.trim().is_empty() { Value::Null } else { json!(r.trim()) });
+                                                    patch.insert("estimate_points".into(), json!(pts));
+                                                    patch.insert("original_estimate_minutes".into(), json!(mins));
+                                                    patch.insert("start_date".into(), if sd.trim().is_empty() { Value::Null } else { json!(sd.trim()) });
+                                                    patch.insert("due_at".into(), if dd.trim().is_empty() { Value::Null } else { json!(dd.trim()) });
+                                                    patch.insert("labels".into(), json!(lbls));
+                                                    if !par.trim().is_empty() {
+                                                        patch.insert("parent".into(), json!(par.trim()));
+                                                    }
+                                                    match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(Value::Object(patch))).await {
+                                                        Ok(_) => {
+                                                            on_refresh.call(());
+                                                            on_flash.call(Flash::success("Updated issue details"));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Save details"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Jira Development Panel
+                    div { class: "jira-side-card",
+                        button {
+                            r#type: "button",
+                            class: "jira-side-card-head",
+                            onclick: move |_| dev_open.set(!dev_open()),
+                            strong { "Development" }
+                            span { class: if dev_open() { "jira-chev open" } else { "jira-chev" }, "▸" }
+                        }
+                        if dev_open() {
+                            div { class: "jira-side-card-body",
+                                div { class: "jira-dev-branch",
+                                    code { "{git_cmd}" }
+                                    CopyButton { text: git_cmd.clone(), title: "Copy git branch command".to_owned() }
+                                }
+                                if detail.dev_links.is_empty() {
+                                    span { class: "mute", style: "font-size: var(--site-font-tiny);",
+                                        "Include {t.key_text} in a commit or PR to link Veco & Cast builds."
+                                    }
+                                } else {
+                                    div { style: "display: flex; flex-direction: column; gap: 6px;",
+                                        for dl in detail.dev_links {
+                                            if !dl.url.is_empty() {
+                                                a { class: dev_link_class(&dl.status), href: "{dl.url}", target: "_blank",
+                                                    strong { "{dl.provider}/{dl.kind}" }
+                                                    span { "{dl.status}" }
+                                                    span { style: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{dl.title}" }
+                                                }
+                                            } else {
+                                                span { class: dev_link_class(&dl.status),
+                                                    strong { "{dl.provider}/{dl.kind}" }
+                                                    span { "{dl.status}" }
+                                                    span { "{dl.title}" }
+                                                }
                                             }
                                         }
                                     }
@@ -852,425 +1379,54 @@ pub fn TicketDrawer(
                         }
                     }
 
-                    // Right compact inspector sidebar
-                    aside { class: "desk-drawer-side",
-                        div { class: "desk-prop",
-                            label { "State" }
-                            select {
-                                value: "{t.state_slug}",
-                                onchange: {
-                                    let tr = transport.clone();
-                                    let k = tkey.clone();
-                                    move |e| {
-                                        let tr = tr.clone();
-                                        let k = k.clone();
-                                        let val = e.value();
-                                        let res = edit_res();
-                                        spawn(async move {
-                                            let mut body = serde_json::Map::new();
-                                            body.insert("state".into(), json!(val));
-                                            if !res.trim().is_empty() {
-                                                body.insert("resolution".into(), json!(res));
-                                            }
-                                            match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/move"), Some(Value::Object(body))).await {
-                                                Ok(_) => on_refresh.call(()),
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                            }
-                                        });
-                                    }
-                                },
-                                for s in states {
-                                    option { value: "{s.slug}", "{s.name}" }
-                                }
-                            }
-                        }
-
-                        div { class: "desk-form-row",
-                            div { class: "desk-prop",
-                                label { "Priority" }
-                                select {
-                                    value: "{t.priority}",
-                                    onchange: {
-                                        let tr = transport.clone();
-                                        let k = tkey.clone();
-                                        move |e| {
-                                            let tr = tr.clone();
-                                            let k = k.clone();
-                                            let val = e.value();
-                                            spawn(async move {
-                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "priority": val }))).await;
-                                                on_refresh.call(());
-                                            });
-                                        }
-                                    },
-                                    for p in ["urgent", "high", "medium", "low", "none"] {
-                                        option { value: "{p}", "{p}" }
-                                    }
-                                }
-                            }
-                            div { class: "desk-prop",
-                                label { "Type" }
-                                select {
-                                    value: "{t.kind}",
-                                    onchange: {
-                                        let tr = transport.clone();
-                                        let k = tkey.clone();
-                                        move |e| {
-                                            let tr = tr.clone();
-                                            let k = k.clone();
-                                            let val = e.value();
-                                            spawn(async move {
-                                                let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "kind": val }))).await;
-                                                on_refresh.call(());
-                                            });
-                                        }
-                                    },
-                                    for kd in ["task", "bug", "story", "epic", "chore", "incident"] {
-                                        option { value: "{kd}", "{kd}" }
-                                    }
-                                }
-                            }
-                        }
-
-                        div { class: "desk-prop",
-                            label { "Cycle" }
-                            select {
-                                value: "{t.cycle_id.clone().unwrap_or_default()}",
-                                onchange: {
-                                    let tr = transport.clone();
-                                    let k = tkey.clone();
-                                    move |e| {
-                                        let tr = tr.clone();
-                                        let k = k.clone();
-                                        let val = e.value();
-                                        spawn(async move {
-                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "cycle_id": if val.is_empty() { Value::Null } else { json!(val) } }))).await;
-                                            on_refresh.call(());
-                                        });
-                                    }
-                                },
-                                option { value: "", "(Backlog)" }
-                                for c in cycles {
-                                    option { value: "{c.cycle.id}", "#{c.cycle.number} {c.cycle.name}" }
-                                }
-                            }
-                        }
-
-                        div { class: "desk-prop",
-                            label { "Milestone" }
-                            select {
-                                value: "{t.milestone_id.clone().unwrap_or_default()}",
-                                onchange: {
-                                    let tr = transport.clone();
-                                    let k = tkey.clone();
-                                    move |e| {
-                                        let tr = tr.clone();
-                                        let k = k.clone();
-                                        let val = e.value();
-                                        spawn(async move {
-                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "milestone_id": if val.is_empty() { Value::Null } else { json!(val) } }))).await;
-                                            on_refresh.call(());
-                                        });
-                                    }
-                                },
-                                option { value: "", "(None)" }
-                                for m in milestones {
-                                    option { value: "{m.milestone.id}", "{m.milestone.name}" }
-                                }
-                            }
-                        }
-
-                        div { class: "desk-prop",
-                            label { "Assignee" }
-                            input { placeholder: "username", value: "{edit_assignee}", oninput: move |e| edit_assignee.set(e.value()) }
-                        }
-                        div { class: "desk-prop",
-                            label { "Labels" }
-                            input { placeholder: "comma separated", value: "{edit_labels}", oninput: move |e| edit_labels.set(e.value()) }
-                        }
-                        div { class: "desk-form-row",
-                            div { class: "desk-prop",
-                                label { "Points" }
-                                input { placeholder: "pts", value: "{edit_pts}", oninput: move |e| edit_pts.set(e.value()) }
-                            }
-                            div { class: "desk-prop",
-                                label { "Est. Mins" }
-                                input { placeholder: "mins", value: "{edit_orig_mins}", oninput: move |e| edit_orig_mins.set(e.value()) }
-                            }
-                        }
-                        div { class: "desk-form-row",
-                            div { class: "desk-prop",
-                                label { "Start" }
-                                input { placeholder: "YYYY-MM-DD", value: "{edit_start}", oninput: move |e| edit_start.set(e.value()) }
-                            }
-                            div { class: "desk-prop",
-                                label { "Due" }
-                                input { placeholder: "YYYY-MM-DD", value: "{edit_due}", oninput: move |e| edit_due.set(e.value()) }
-                            }
-                        }
-                        div { class: "desk-prop",
-                            label { "Resolution" }
-                            input { placeholder: "fixed / wont_fix / duplicate", value: "{edit_res}", oninput: move |e| edit_res.set(e.value()) }
-                        }
-                        div { class: "desk-prop",
-                            label { "Parent Key" }
-                            input { placeholder: "e.g. DESK-1", value: "{edit_parent}", oninput: move |e| edit_parent.set(e.value()) }
-                        }
-
-                        button {
-                            r#type: "button",
-                            class: "btn primary sm",
-                            onclick: {
-                                let tr = transport.clone();
-                                let k = tkey.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let k = k.clone();
-                                    let a = edit_assignee();
-                                    let r = edit_res();
-                                    let pts: Option<f64> = edit_pts().trim().parse().ok();
-                                    let mins: Option<i64> = edit_orig_mins().trim().parse().ok();
-                                    let sd = edit_start();
-                                    let dd = edit_due();
-                                    let par = edit_parent();
-                                    let lbls: Vec<String> = edit_labels()
-                                        .split(',')
-                                        .map(|s| s.trim().to_owned())
-                                        .filter(|s| !s.is_empty())
-                                        .collect();
-                                    spawn(async move {
-                                        let mut patch = serde_json::Map::new();
-                                        patch.insert("assignee".into(), if a.trim().is_empty() { Value::Null } else { json!(a.trim()) });
-                                        patch.insert("resolution".into(), if r.trim().is_empty() { Value::Null } else { json!(r.trim()) });
-                                        patch.insert("estimate_points".into(), json!(pts));
-                                        patch.insert("original_estimate_minutes".into(), json!(mins));
-                                        patch.insert("start_date".into(), if sd.trim().is_empty() { Value::Null } else { json!(sd.trim()) });
-                                        patch.insert("due_at".into(), if dd.trim().is_empty() { Value::Null } else { json!(dd.trim()) });
-                                        patch.insert("labels".into(), json!(lbls));
-                                        if !par.trim().is_empty() {
-                                            patch.insert("parent".into(), json!(par.trim()));
-                                        }
-                                        match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(Value::Object(patch))).await {
-                                            Ok(_) => {
-                                                on_refresh.call(());
-                                                on_flash.call(Flash::success("Updated fields"));
-                                            }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
-                                }
-                            },
-                            "Save Fields"
-                        }
-
-                        if !project_components.is_empty() {
-                            div { class: "desk-prop",
-                                label { "Components" }
-                                div { class: "tb",
-                                    for comp in project_components {
-                                        {
-                                            let has = t.components.iter().any(|c| c.id == comp.id);
-                                            let cur_names: Vec<String> = t.components.iter().map(|c| c.name.clone()).collect();
-                                            let cname = comp.name.clone();
-                                            let tr = transport.clone();
-                                            let k = tkey.clone();
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    class: if has { "fpill on" } else { "fpill" },
-                                                    onclick: move |_| {
-                                                        let tr = tr.clone();
-                                                        let k = k.clone();
-                                                        let mut next = cur_names.clone();
-                                                        if has {
-                                                            next.retain(|n| n != &cname);
-                                                        } else {
-                                                            next.push(cname.clone());
-                                                        }
-                                                        spawn(async move {
-                                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "components": next }))).await;
-                                                            on_refresh.call(());
-                                                        });
-                                                    },
-                                                    "{comp.name}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if !project_fields.is_empty() {
-                            for cf in project_fields {
-                                {
-                                    let cur_val = detail
-                                        .custom_fields
-                                        .iter()
-                                        .find(|v| v.field_id == cf.id)
-                                        .map(|v| match &v.value {
-                                            Value::String(s) => s.clone(),
-                                            other => other.to_string(),
-                                        })
-                                        .unwrap_or_default();
-                                    let opts: Vec<String> = serde_json::from_str(&cf.options_json).unwrap_or_default();
-                                    let slug = cf.slug.clone();
-                                    let ft = cf.field_type.clone();
-                                    let tr = transport.clone();
-                                    let k = tkey.clone();
-                                    rsx! {
-                                        div { class: "desk-prop",
-                                            label { "{cf.name}" }
-                                            if cf.field_type == "select" && !opts.is_empty() {
-                                                select {
-                                                    value: "{cur_val}",
-                                                    onchange: move |e| {
-                                                        let tr = tr.clone();
-                                                        let k = k.clone();
-                                                        let slug = slug.clone();
-                                                        let val = e.value();
-                                                        spawn(async move {
-                                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "custom_fields": { slug: val } }))).await;
-                                                            on_refresh.call(());
-                                                        });
-                                                    },
-                                                    option { value: "", "(unset)" }
-                                                    for o in opts {
-                                                        option { value: "{o}", "{o}" }
-                                                    }
-                                                }
-                                            } else {
-                                                input {
-                                                    value: "{cur_val}",
-                                                    placeholder: "{cf.field_type}",
-                                                    onchange: move |e| {
-                                                        let tr = tr.clone();
-                                                        let k = k.clone();
-                                                        let slug = slug.clone();
-                                                        let raw = e.value();
-                                                        let parsed = if ft == "number" {
-                                                            raw.parse::<f64>().map(Value::from).unwrap_or(Value::String(raw))
-                                                        } else if ft == "bool" {
-                                                            Value::Bool(raw == "true")
-                                                        } else {
-                                                            Value::String(raw)
-                                                        };
-                                                        spawn(async move {
-                                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "custom_fields": { slug: parsed } }))).await;
-                                                            on_refresh.call(());
-                                                        });
-                                                    },
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        div { class: "desk-prop",
-                            label { "Security" }
-                            select {
-                                value: "{t.security_level}",
-                                onchange: {
-                                    let tr = transport.clone();
-                                    let k = tkey.clone();
-                                    move |e| {
-                                        let tr = tr.clone();
-                                        let k = k.clone();
-                                        let val = e.value();
-                                        spawn(async move {
-                                            let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "security_level": val }))).await;
-                                            on_refresh.call(());
-                                        });
-                                    }
-                                },
-                                option { value: "default", "Default (Project Members)" }
-                                option { value: "restricted", "Restricted (ACL Only)" }
-                            }
-                        }
-
+                    // Footer metadata + Move Project + Delete
+                    div { class: "jira-side-foot",
+                        span { class: "mute", "Created {t.created_at}" }
+                        span { class: "mute", "Updated {t.updated_at}" }
                         if all_projects.len() > 1 {
-                            div { class: "desk-prop",
-                                label { "Move Project" }
-                                div { style: "display: flex; gap: 6px;",
-                                    select {
-                                        value: "{move_proj_target}",
-                                        onchange: move |e| move_proj_target.set(e.value()),
-                                        option { value: "", "Select…" }
-                                        for p in all_projects {
-                                            if p.key != t.project_key {
-                                                option { value: "{p.key}", "{p.key}" }
-                                            }
+                            div { style: "display: flex; gap: 6px; margin-top: 6px;",
+                                select {
+                                    style: "flex: 1;",
+                                    value: "{move_proj_target}",
+                                    onchange: move |e| move_proj_target.set(e.value()),
+                                    option { value: "", "Move to project…" }
+                                    for p in all_projects {
+                                        if p.key != t.project_key {
+                                            option { value: "{p.key}", "{p.key} — {p.name}" }
                                         }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "btn ghost sm",
-                                        onclick: {
-                                            let tr = transport.clone();
-                                            let k = tkey.clone();
-                                            move |_| {
-                                                let tr = tr.clone();
-                                                let k = k.clone();
-                                                let tgt = move_proj_target();
-                                                if tgt.is_empty() { return; }
-                                                spawn(async move {
-                                                    match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/move-project"), Some(json!({ "target_project": tgt }))).await {
-                                                        Ok(v) => {
-                                                            let nk = v["key_text"].as_str().unwrap_or("").to_owned();
-                                                            on_refresh.call(());
-                                                            on_flash.call(Flash::success(format!("Moved to {nk}")));
-                                                            if !nk.is_empty() { on_open_key.call(nk); }
-                                                        }
-                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "btn ghost sm",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let k = tkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let k = k.clone();
+                                            let tgt = move_proj_target();
+                                            if tgt.is_empty() { return; }
+                                            spawn(async move {
+                                                match tr.request_json("POST", &format!("/bff/v1/desk/tickets/{k}/move-project"), Some(json!({ "target_project": tgt }))).await {
+                                                    Ok(v) => {
+                                                        let nk = v["key_text"].as_str().unwrap_or("").to_owned();
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success(format!("Moved to {nk}")));
+                                                        if !nk.is_empty() { on_open_key.call(nk); }
                                                     }
-                                                });
-                                            }
-                                        },
-                                        "Move"
-                                    }
-                                }
-                            }
-                        }
-
-                        // Development panel (branch command + veco/cast/bank links)
-                        div { class: "desk-prop",
-                            label { "Git Branch" }
-                            div { style: "display: flex; align-items: center; gap: 6px;",
-                                code { style: "font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;", "{git_cmd}" }
-                                CopyButton { text: git_cmd.clone(), title: "Copy branch command".to_owned() }
-                            }
-                        }
-
-                        div { class: "desk-prop",
-                            label { "Development Links ({detail.dev_links.len()})" }
-                            if detail.dev_links.is_empty() {
-                                span { class: "mute", style: "font-size: var(--site-font-tiny);", "Reference {t.key_text} in a commit or PR to link automatically." }
-                            } else {
-                                div { style: "display: flex; flex-direction: column; gap: 6px;",
-                                    for dl in detail.dev_links {
-                                        if !dl.url.is_empty() {
-                                            a { class: dev_link_class(&dl.status), href: "{dl.url}", target: "_blank",
-                                                strong { "{dl.provider}/{dl.kind}" }
-                                                span { "{dl.status}" }
-                                                span { style: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{dl.title}" }
-                                            }
-                                        } else {
-                                            span { class: dev_link_class(&dl.status),
-                                                strong { "{dl.provider}/{dl.kind}" }
-                                                span { "{dl.status}" }
-                                                span { "{dl.title}" }
-                                            }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
                                         }
-                                    }
+                                    },
+                                    "Move"
                                 }
                             }
                         }
-
-                        div { style: "margin-top: auto; padding-top: var(--s3); border-top: 1px solid var(--line);",
+                        div { style: "margin-top: 8px;",
                             ConfirmButton {
-                                label: "Delete Ticket".to_owned(),
+                                label: "Delete issue".to_owned(),
                                 class: "danger small".to_owned(),
                                 on_confirm: {
                                     let tr = transport.clone();
@@ -1296,5 +1452,17 @@ pub fn TicketDrawer(
                 }
             }
         }
+    };
+
+    if mode == IssueViewMode::Modal {
+        rsx! {
+            div {
+                class: "jira-modal-backdrop",
+                onclick: move |_| on_close.call(()),
+                {inner}
+            }
+        }
+    } else {
+        inner
     }
 }

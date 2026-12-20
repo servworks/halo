@@ -429,7 +429,9 @@
          .site-search-btn, .iconbtn, .id-avatar, .id-app-ico, .split-btn, .md-code-wrap, .hash-pill, .id-chip,
          .tag-chip, .ns-tree-cnt, .tab-count, .scope-chip, .sha-pill, .sm-count, .repo-label-pill,
          .desk-repo-badge, .desk-key-badge, .desk-col-count, .desk-col-dot, .desk-avatar, .desk-prio,
-         .desk-dev-pill, .desk-gantt-bar, .desk-card-move button, .prio-seg, .prio-seg .prio-btn) { border-radius: 0; }
+         .desk-dev-pill, .desk-gantt-bar, .desk-card-move button, .prio-seg, .prio-seg .prio-btn,
+         .jira-st, .jira-epic-pill, .jira-label-chip, .jira-pts-pill, .jira-dev-pill, .jira-qfilter,
+         .jira-strip-btn, .jira-cnt-pill, .jira-col-count, .jira-sb-item, .jira-repo-chip) { border-radius: 0; }
 
   & :is(.card, section.set, .box, .tile, .kpi, .gbox, .sidebar-section, .cache-card, .code-wrap, .repo-stats-bar,
          .mesh-card, .id-self-card, .id-app-card, .profile-card, .topo-wrap, .topo-inspector, .symbol-outline,
@@ -438,7 +440,11 @@
          .issue-box, .readme-box, .checks-box, .tcard, .ns-drawer, .site-palette, .modal-card, .drop-zone, .code-viewer,
          .token-banner, .alert-banner, .cred-banner, .warn-note, .bulk-bar, .preview-box, .sim-result, .health-item,
          .quick-pin-box, .repo-book-sidebar, .desk-project-card, .desk-col, .desk-card, .desk-choice, .desk-repo-picker,
-         .desk-drawer, .desk-comment, .desk-cal-day, .desk-code, .desk-gantt-track) {
+         .desk-drawer, .desk-comment, .desk-cal-day, .desk-code, .desk-gantt-track,
+         .jira-sidebar, .jira-col, .jira-card, .jira-sprint-box, .jira-epics-panel,
+         .jira-issue-modal, .jira-issue-split, .jira-side-card, .jira-create-modal,
+         .jira-sum-kpi, .jira-sum-card, .jira-timeline-box, .jira-list-box,
+         .jira-nav-filters, .jira-nav-list, .jira-proj-tile, .jira-sprint-strip) {
     border-radius: 0;
     border-color: var(--line);
     background-color: var(--raised);
@@ -447,7 +453,8 @@
          .box, .file-box, .readme-box, .issue-box, .checks-box, .profile-card, .cast-list, .probe-card,
          .id-self-card, .id-app-card, .cache-card, .mesh-card, .kpi, .id-kpi, .tile, .sidebar-section,
          .topo-wrap, .topo-inspector, .acl-matrix-wrap, .channel-card, .closure-panel, .id-drawer,
-         .desk-project-card, .desk-col, .desk-card, .desk-drawer) {
+         .desk-project-card, .desk-col, .desk-card, .desk-drawer,
+         .jira-sidebar, .jira-sum-card, .jira-issue-modal, .jira-create-modal) {
     position: relative;
     &::after {
       content: "";
@@ -826,11 +833,26 @@
          .org-header, .ns-tree-panel, .cast-tree, .settings-menu, .ns-subcard, .global-search-bar, .quick-pin-box, .bulk-bar,
          .preview-box, .sim-result, .health-item, .token-banner, .alert-banner, .cred-banner, .warn-note,
          .desk-project-card, .desk-col, .desk-card, .desk-choice, .desk-repo-picker, .desk-drawer, .desk-comment,
-         .desk-cal-day, .desk-code, .desk-gantt-track) {
+         .desk-cal-day, .desk-code, .desk-gantt-track,
+         .jira-sidebar, .jira-col, .jira-card, .jira-sprint-box, .jira-epics-panel,
+         .jira-issue-modal, .jira-issue-split, .jira-side-card, .jira-create-modal,
+         .jira-sum-kpi, .jira-sum-card, .jira-timeline-box, .jira-list-box,
+         .jira-nav-filters, .jira-nav-list, .jira-proj-tile, .jira-sprint-strip) {
     border-color: transparent;
     border-radius: var(--site-radius-large);
     background-color: var(--raised);
     background-clip: padding-box;
+  }
+  & .jira-col { background-color: light-dark(var(--panel), color-mix(in srgb, var(--page) 56%, var(--raised))); }
+  & .jira-card {
+    border-radius: var(--site-radius);
+    background-color: light-dark(var(--raised), var(--panel));
+    border-color: var(--line);
+    box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 26%));
+  }
+  & .jira-card:hover {
+    background-color: light-dark(color-mix(in srgb, var(--primary) 5%, var(--raised)), var(--surface-high));
+    border-color: var(--line-strong);
   }
   & .desk-drawer { border-radius: var(--site-radius-large) 0 0 var(--site-radius-large); }
   & .profile-avatar { color: var(--on-container); background: var(--primary-container); border-color: transparent; border-radius: 28%; }
@@ -1030,7 +1052,7 @@
     transition: var(--m3-interaction);
     &:active:not(:disabled) { scale: .97; border-radius: 6px; }
   }
-  & :is(.pick .pick-button, .goto-file-box, select, textarea,
+  & :is(.pick .pick-button, .goto-file-box, select:not(.jira-st-select), textarea,
         input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],.site-palette-input,.goto-file-input)):not(.side-search input, .source-find input) {
     --indicator: var(--primary);
     background-color: var(--field);

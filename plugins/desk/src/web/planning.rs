@@ -1,28 +1,116 @@
-//! Scrum Backlog split view, Cycles, Gantt Timeline Roadmap, and Calendar schedule.
+//! Jira Software Backlog (Epics panel + Sprint accordions + inline create), Timeline, Releases, Code, and Calendar views.
 
-use crate::protocol::{CycleWithMetrics, MilestoneWithMetrics, TicketSummary};
+use crate::{
+    protocol::{CycleWithMetrics, MilestoneWithMetrics, Project, TicketSummary, WorkflowState},
+    web::jira::{
+        EpicPill, IssueTypeIcon, PriorityIcon, StatusDropdown, StatusLozenge, UserAvatar,
+        dev_link_class,
+    },
+};
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, EmptyState},
+    kit::{Badge, ConfirmButton, EmptyState, Icon},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn sprint_counts(tickets: &[TicketSummary]) -> (usize, usize, usize) {
+    let mut todo = 0;
+    let mut prog = 0;
+    let mut done = 0;
+    for t in tickets {
+        match t.state_category.as_str() {
+            "completed" => done += 1,
+            "started" => prog += 1,
+            _ => todo += 1,
+        }
+    }
+    (todo, prog, done)
+}
+
+fn epic_label_for(ticket: &TicketSummary, all: &[TicketSummary]) -> Option<String> {
+    let pid = ticket.parent_id.as_deref()?;
+    all.iter()
+        .find(|x| x.id == pid)
+        .map(|e| e.title.clone())
+        .or_else(|| Some(pid.to_owned()))
+}
 
 #[component]
 pub fn BacklogView(
     transport: BrowserTransport,
     project: String,
+    states: Vec<WorkflowState>,
     cycles: Vec<CycleWithMetrics>,
     tickets: Vec<TicketSummary>,
+    selected_key: Option<String>,
     on_open: EventHandler<String>,
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut search = use_signal(String::new);
+    let mut show_epics = use_signal(|| false);
+    let mut filter_epic = use_signal(|| Option::<String>::None);
+    let mut filter_assignee = use_signal(|| Option::<String>::None);
+    let mut collapsed_sprints = use_signal(BTreeSet::<String>::new);
     let mut dragging_key = use_signal(|| Option::<String>::None);
+    let mut quick_target = use_signal(|| Option::<String>::None);
     let mut quick_title = use_signal(String::new);
+    let mut quick_kind = use_signal(|| "task".to_owned());
+
+    // Inline Create Sprint form inside Backlog header
+    let mut show_create_sprint = use_signal(|| false);
+    let mut sp_name = use_signal(String::new);
+    let mut sp_start = use_signal(|| "2026-12-20".to_owned());
+    let mut sp_end = use_signal(|| "2027-01-03".to_owned());
+    let mut sp_goal = use_signal(String::new);
+
+    let assignees: Vec<String> = {
+        let mut s = BTreeSet::new();
+        for t in &tickets {
+            if let Some(ref a) = t.assignee
+                && !a.trim().is_empty()
+            {
+                s.insert(a.clone());
+            }
+        }
+        s.into_iter().collect()
+    };
+
+    let epics: Vec<TicketSummary> = tickets
+        .iter()
+        .filter(|t| t.kind == "epic")
+        .cloned()
+        .collect();
+
+    let q_lc = search().trim().to_ascii_lowercase();
+    let visible_tickets: Vec<TicketSummary> = tickets
+        .iter()
+        .filter(|t| {
+            if !q_lc.is_empty()
+                && !t.title.to_ascii_lowercase().contains(&q_lc)
+                && !t.key_text.to_ascii_lowercase().contains(&q_lc)
+            {
+                return false;
+            }
+            if let Some(ref ep) = filter_epic()
+                && t.parent_id.as_deref() != Some(ep.as_str())
+                && t.id != *ep
+            {
+                return false;
+            }
+            if let Some(ref a) = filter_assignee()
+                && t.assignee.as_deref() != Some(a.as_str())
+            {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
 
     let tr_assign = transport.clone();
     let assign_cycle = move |ticket_key: String, cycle_id: Option<String>| {
@@ -46,283 +134,549 @@ pub fn BacklogView(
         .into_iter()
         .filter(|c| c.cycle.status != "completed")
         .collect();
-    let backlog_tickets: Vec<TicketSummary> = tickets
+    let backlog_tickets: Vec<TicketSummary> = visible_tickets
         .iter()
         .filter(|t| t.cycle_id.is_none())
         .cloned()
         .collect();
+    let (bl_todo, bl_prog, bl_done) = sprint_counts(&backlog_tickets);
 
     rsx! {
-        div { class: "desk-stack",
-            for c in active_and_upcoming {
-                {
-                    let cid = c.cycle.id.clone();
-                    let cid_drop = c.cycle.id.clone();
-                    let c_tickets: Vec<TicketSummary> = tickets
-                        .iter()
-                        .filter(|t| t.cycle_id.as_deref() == Some(cid.as_str()))
-                        .cloned()
-                        .collect();
-                    let assign_drop = assign_cycle.clone();
-                    let assign_rm = assign_cycle.clone();
-                    let tone = if c.cycle.status == "active" { StatusTone::Ok } else { StatusTone::None };
-                    rsx! {
-                        section {
-                            class: "set",
-                            ondragover: move |e| e.prevent_default(),
-                            ondrop: move |_| {
-                                let dk = dragging_key.peek().clone();
-                                if let Some(dk) = dk {
-                                    dragging_key.set(None);
-                                    assign_drop(dk, Some(cid_drop.clone()));
-                                }
-                            },
-                            h3 {
-                                "#{c.cycle.number} {c.cycle.name}"
-                                span { class: "note", "{c.cycle.starts_at} → {c.cycle.ends_at} · {c_tickets.len()} issues · {c.total_points:.1} pts" }
-                                span { style: "margin-left: 8px;", Badge { label: c.cycle.status.clone(), tone } }
+        // Jira Backlog Filter Bar
+        div { class: "jira-filter-bar",
+            label { class: "jira-search-box",
+                Icon { name: "search".to_owned(), size: 14 }
+                input {
+                    r#type: "search",
+                    placeholder: "Search backlog",
+                    value: "{search}",
+                    oninput: move |e| search.set(e.value()),
+                }
+            }
+            div { class: "jira-avatar-stack",
+                for a in assignees.iter().take(6) {
+                    {
+                        let a_click = a.clone();
+                        let active = filter_assignee().as_deref() == Some(a.as_str());
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: if active { "jira-av-btn on" } else { "jira-av-btn" },
+                                title: "Filter by @{a}",
+                                onclick: move |_| {
+                                    if filter_assignee().as_deref() == Some(a_click.as_str()) {
+                                        filter_assignee.set(None);
+                                    } else {
+                                        filter_assignee.set(Some(a_click.clone()));
+                                    }
+                                },
+                                UserAvatar { name: a.clone(), size: 28, active }
                             }
-                            if c_tickets.is_empty() {
-                                div { class: "empty", "Drag issues here to plan this cycle." }
-                            } else {
-                                div { style: "padding: 0;",
-                                    for t in c_tickets {
-                                        {
-                                            let kd = t.key_text.clone();
-                                            let ko = t.key_text.clone();
-                                            let kr = t.key_text.clone();
-                                            let rm = assign_rm.clone();
-                                            rsx! {
-                                                div {
-                                                    class: "desk-backlog-row",
-                                                    draggable: true,
-                                                    ondragstart: move |_| dragging_key.set(Some(kd.clone())),
-                                                    button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
-                                                    span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{t.title}" }
-                                                    span { class: "chip", "{t.state_name}" }
-                                                    if t.priority != "none" {
-                                                        span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
+                        }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                class: if show_epics() { "jira-qfilter on" } else { "jira-qfilter" },
+                onclick: move |_| show_epics.set(!show_epics()),
+                IssueTypeIcon { kind: "epic".to_owned(), size: 14 }
+                span { "Epic ({epics.len()})" }
+            }
+            if filter_epic().is_some() || filter_assignee().is_some() || !search().is_empty() {
+                button {
+                    r#type: "button",
+                    class: "jira-clear-btn",
+                    onclick: move |_| {
+                        search.set(String::new());
+                        filter_epic.set(None);
+                        filter_assignee.set(None);
+                    },
+                    "Clear filters"
+                }
+            }
+        }
+
+        div { class: if show_epics() { "jira-backlog-wrap with-epics" } else { "jira-backlog-wrap" },
+            // Optional Jira Left Epics Panel
+            if show_epics() {
+                aside { class: "jira-epics-panel",
+                    div { class: "jira-epics-head",
+                        strong { "Epic" }
+                        button {
+                            r#type: "button",
+                            class: "iconbtn",
+                            title: "Close Epics panel",
+                            onclick: move |_| show_epics.set(false),
+                            "×"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if filter_epic().is_none() { "jira-epic-item on" } else { "jira-epic-item" },
+                        onclick: move |_| filter_epic.set(None),
+                        span { "All issues" }
+                        span { class: "jira-col-count", "{tickets.len()}" }
+                    }
+                    if epics.is_empty() {
+                        p { class: "mute", style: "padding: 12px; font-size: var(--site-font-tiny);",
+                            "No Epics yet. Create an issue with Type = Epic."
+                        }
+                    } else {
+                        for ep in &epics {
+                            {
+                                let eid = ep.id.clone();
+                                let active = filter_epic().as_deref() == Some(ep.id.as_str());
+                                let kids: Vec<&TicketSummary> = tickets
+                                    .iter()
+                                    .filter(|x| x.parent_id.as_deref() == Some(ep.id.as_str()))
+                                    .collect();
+                                let done_k = kids.iter().filter(|x| x.state_category == "completed").count();
+                                let pct = (done_k * 100).checked_div(kids.len()).unwrap_or(0);
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: if active { "jira-epic-item on" } else { "jira-epic-item" },
+                                        onclick: move |_| {
+                                            if filter_epic().as_deref() == Some(eid.as_str()) {
+                                                filter_epic.set(None);
+                                            } else {
+                                                filter_epic.set(Some(eid.clone()));
+                                            }
+                                        },
+                                        div { class: "jira-epic-item-top",
+                                            IssueTypeIcon { kind: "epic".to_owned(), size: 14 }
+                                            span { class: "jira-epic-item-name", "{ep.title}" }
+                                        }
+                                        div { class: "jira-epic-item-bar",
+                                            div { class: "meter", style: "flex: 1;", i { style: "width: {pct}%;" } }
+                                            span { class: "mute", "{done_k}/{kids.len()}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Sprints + Backlog Stack
+            div { class: "jira-backlog-main",
+                for c in active_and_upcoming {
+                    {
+                        let cid = c.cycle.id.clone();
+                        let cid_toggle = c.cycle.id.clone();
+                        let cid_drop = c.cycle.id.clone();
+                        let cid_add = c.cycle.id.clone();
+                        let cid_submit = c.cycle.id.clone();
+                        let cid_roll = c.cycle.id.clone();
+                        let is_collapsed = collapsed_sprints().contains(&cid);
+                        let c_tickets: Vec<TicketSummary> = visible_tickets
+                            .iter()
+                            .filter(|t| t.cycle_id.as_deref() == Some(cid.as_str()))
+                            .cloned()
+                            .collect();
+                        let (todo_n, prog_n, done_n) = sprint_counts(&c_tickets);
+                        let assign_drop = assign_cycle.clone();
+                        let assign_rm = assign_cycle.clone();
+                        let is_adding = quick_target().as_deref() == Some(cid.as_str());
+                        let tr_add = transport.clone();
+                        let tr_roll = transport.clone();
+                        let proj_add = project.clone();
+                        let proj_roll = project.clone();
+                        rsx! {
+                            div {
+                                class: "jira-sprint-box",
+                                ondragover: move |e| e.prevent_default(),
+                                ondrop: move |_| {
+                                    let dk = dragging_key.peek().clone();
+                                    if let Some(dk) = dk {
+                                        dragging_key.set(None);
+                                        assign_drop(dk, Some(cid_drop.clone()));
+                                    }
+                                },
+                                div { class: "jira-sprint-head",
+                                    button {
+                                        r#type: "button",
+                                        class: "jira-sprint-toggle",
+                                        onclick: move |_| {
+                                            let mut set = collapsed_sprints();
+                                            if set.contains(&cid_toggle) {
+                                                set.remove(&cid_toggle);
+                                            } else {
+                                                set.insert(cid_toggle.clone());
+                                            }
+                                            collapsed_sprints.set(set);
+                                        },
+                                        span { class: if is_collapsed { "jira-chev" } else { "jira-chev open" }, "▸" }
+                                        strong { "{c.cycle.name}" }
+                                        span { class: "jira-sprint-dates", "{c.cycle.starts_at} – {c.cycle.ends_at}" }
+                                        span { class: "jira-sprint-count", "({c_tickets.len()} issues)" }
+                                    }
+                                    div { class: "jira-sprint-right",
+                                        span { class: "jira-cnt-pill todo", title: "To Do", "{todo_n}" }
+                                        span { class: "jira-cnt-pill prog", title: "In Progress", "{prog_n}" }
+                                        span { class: "jira-cnt-pill done", title: "Done", "{done_n}" }
+                                        ConfirmButton {
+                                            label: if c.cycle.status == "active" { "Complete sprint".to_owned() } else { "Close sprint".to_owned() },
+                                            class: "ghost small".to_owned(),
+                                            on_confirm: move |_| {
+                                                let tr = tr_roll.clone();
+                                                let proj = proj_roll.clone();
+                                                let cid = cid_roll.clone();
+                                                spawn(async move {
+                                                    match tr
+                                                        .request_json(
+                                                            "POST",
+                                                            &format!("/bff/v1/desk/projects/{proj}/cycles/{cid}/rollover"),
+                                                            Some(json!({})),
+                                                        )
+                                                        .await
+                                                    {
+                                                        Ok(_) => {
+                                                            on_refresh.call(());
+                                                            on_flash.call(Flash::success("Sprint completed and unfinished issues rolled over"));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
                                                     }
-                                                    if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "btn ghost sm",
-                                                        onclick: move |_| rm(kr.clone(), None),
-                                                        "→ Backlog"
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+
+                                if !is_collapsed {
+                                    div { class: "jira-sprint-rows",
+                                        if c_tickets.is_empty() {
+                                            div { class: "jira-sprint-empty",
+                                                "Plan a sprint by dragging issues here from the backlog."
+                                            }
+                                        } else {
+                                            for t in c_tickets {
+                                                {
+                                                    let kd = t.key_text.clone();
+                                                    let ko = t.key_text.clone();
+                                                    let kr = t.key_text.clone();
+                                                    let rm = assign_rm.clone();
+                                                    let ep_lbl = epic_label_for(&t, &tickets);
+                                                    let is_sel = selected_key.as_deref() == Some(t.key_text.as_str());
+                                                    let is_done = t.state_category == "completed";
+                                                    rsx! {
+                                                        div {
+                                                            class: if is_sel { "jira-backlog-row on" } else { "jira-backlog-row" },
+                                                            draggable: true,
+                                                            ondragstart: move |_| dragging_key.set(Some(kd.clone())),
+                                                            onclick: move |_| on_open.call(ko.clone()),
+                                                            IssueTypeIcon { kind: t.kind.clone(), size: 16 }
+                                                            span { class: if is_done { "jira-row-key done" } else { "jira-row-key" }, "{t.key_text}" }
+                                                            span { class: "jira-row-title", "{t.title}" }
+                                                            if let Some(ep) = ep_lbl {
+                                                                EpicPill { label: ep }
+                                                            }
+                                                            StatusDropdown {
+                                                                transport: transport.clone(),
+                                                                ticket_key: t.key_text.clone(),
+                                                                state_slug: t.state_slug.clone(),
+                                                                state_category: t.state_category.clone(),
+                                                                states: states.clone(),
+                                                                on_refresh,
+                                                                on_flash,
+                                                            }
+                                                            if let Some(pts) = t.estimate_points {
+                                                                span { class: "jira-pts-pill", "{pts}" }
+                                                            }
+                                                            PriorityIcon { priority: t.priority.clone(), size: 15 }
+                                                            if let Some(ref a) = t.assignee {
+                                                                UserAvatar { name: a.clone(), size: 22 }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "jira-row-move-btn",
+                                                                title: "Move to Backlog",
+                                                                onclick: move |ev| {
+                                                                    ev.stop_propagation();
+                                                                    rm(kr.clone(), None);
+                                                                },
+                                                                "↓"
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            section {
-                class: "set",
-                ondragover: move |e| e.prevent_default(),
-                ondrop: move |_| {
-                    let dk = dragging_key.peek().clone();
-                    if let Some(dk) = dk {
-                        dragging_key.set(None);
-                        assign_cycle(dk, None);
-                    }
-                },
-                h3 {
-                    "Unscheduled Backlog"
-                    span { class: "note", "{backlog_tickets.len()} issues" }
-                }
-                if backlog_tickets.is_empty() {
-                    div { class: "empty", "Backlog is empty." }
-                } else {
-                    div { style: "padding: 0;",
-                        for t in backlog_tickets {
-                            {
-                                let kd = t.key_text.clone();
-                                let ko = t.key_text.clone();
-                                rsx! {
-                                    div {
-                                        class: "desk-backlog-row",
-                                        draggable: true,
-                                        ondragstart: move |_| dragging_key.set(Some(kd.clone())),
-                                        button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ko.clone()), "{t.key_text}" }
-                                        span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{t.title}" }
-                                        span { class: "chip", "{t.state_name}" }
-                                        if t.priority != "none" {
-                                            span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                                        }
-                                        if let Some(pts) = t.estimate_points { span { class: "chip", "{pts}pt" } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                div {
-                    div { class: "tb", style: "margin: 0;",
-                        input {
-                            style: "flex: 1 1 240px;",
-                            placeholder: "Quick-add issue to backlog…",
-                            value: "{quick_title}",
-                            oninput: move |e| quick_title.set(e.value()),
-                        }
-                        button {
-                            r#type: "button",
-                            class: "btn primary sm",
-                            onclick: {
-                                let tr = transport.clone();
-                                let proj = project.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let proj = proj.clone();
-                                    let title = quick_title();
-                                    if title.trim().is_empty() { return; }
-                                    spawn(async move {
-                                        match tr.request_json("POST", "/bff/v1/desk/tickets", Some(json!({ "project": proj, "title": title, "state": "backlog" }))).await {
-                                            Ok(_) => {
-                                                quick_title.set(String::new());
-                                                on_refresh.call(());
+                                    // Inline "+ Create issue" inside Sprint
+                                    if is_adding {
+                                        div { class: "jira-backlog-create-form",
+                                            IssueTypeIcon { kind: quick_kind(), size: 16 }
+                                            select {
+                                                value: "{quick_kind}",
+                                                onchange: move |e| quick_kind.set(e.value()),
+                                                option { value: "task", "Task" }
+                                                option { value: "story", "Story" }
+                                                option { value: "bug", "Bug" }
                                             }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
-                                }
-                            },
-                            "Add Issue"
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn CyclesView(
-    transport: BrowserTransport,
-    project: String,
-    cycles: Vec<CycleWithMetrics>,
-    on_refresh: EventHandler<()>,
-    on_flash: EventHandler<Flash>,
-) -> Element {
-    let mut name = use_signal(String::new);
-    let mut starts = use_signal(|| "2026-12-20".to_owned());
-    let mut ends = use_signal(|| "2027-01-03".to_owned());
-    let mut goal = use_signal(String::new);
-
-    rsx! {
-        div { class: "desk-stack",
-            section { class: "set",
-                h3 { "Create Cycle" span { class: "note", "Project {project}" } }
-                div {
-                    div { class: "tb", style: "margin: 0;",
-                        input { placeholder: "Cycle name (e.g. Sprint 12)", value: "{name}", oninput: move |e| name.set(e.value()) }
-                        input { style: "width: 140px;", placeholder: "Start YYYY-MM-DD", value: "{starts}", oninput: move |e| starts.set(e.value()) }
-                        input { style: "width: 140px;", placeholder: "End YYYY-MM-DD", value: "{ends}", oninput: move |e| ends.set(e.value()) }
-                        input { style: "flex: 1 1 200px;", placeholder: "Cycle goal", value: "{goal}", oninput: move |e| goal.set(e.value()) }
-                        button {
-                            r#type: "button",
-                            class: "btn primary sm",
-                            disabled: name().trim().is_empty(),
-                            onclick: {
-                                let tr = transport.clone();
-                                let proj = project.clone();
-                                move |_| {
-                                    let tr = tr.clone();
-                                    let proj = proj.clone();
-                                    let n = name();
-                                    let s = starts();
-                                    let en = ends();
-                                    let g = goal();
-                                    spawn(async move {
-                                        match tr.request_json(
-                                            "POST",
-                                            &format!("/bff/v1/desk/projects/{proj}/cycles"),
-                                            Some(json!({ "name": n, "starts_at": s, "ends_at": en, "goal": g, "status": "active" })),
-                                        ).await {
-                                            Ok(_) => {
-                                                name.set(String::new());
-                                                goal.set(String::new());
-                                                on_refresh.call(());
-                                                on_flash.call(Flash::success("Cycle created"));
+                                            input {
+                                                autofocus: true,
+                                                placeholder: "What needs to be done?",
+                                                value: "{quick_title}",
+                                                oninput: move |e| quick_title.set(e.value()),
                                             }
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                    });
-                                }
-                            },
-                            "Create Cycle"
-                        }
-                    }
-                }
-            }
-
-            if cycles.is_empty() {
-                section { class: "set",
-                    div {
-                        EmptyState {
-                            icon: "clock".to_owned(),
-                            title: "No cycles yet".to_owned(),
-                            hint: "Create a time-boxed cycle above to track velocity and sprint progress.".to_owned(),
-                        }
-                    }
-                }
-            } else {
-                for c in cycles {
-                    {
-                        let pct = if c.total_count > 0 { (c.done_count * 100) / c.total_count } else { 0 };
-                        let cid = c.cycle.id.clone();
-                        let proj = project.clone();
-                        let tr = transport.clone();
-                        let tone = match c.cycle.status.as_str() {
-                            "active" => StatusTone::Ok,
-                            "completed" => StatusTone::None,
-                            _ => StatusTone::Warn,
-                        };
-                        rsx! {
-                            section { class: "set",
-                                h3 {
-                                    "#{c.cycle.number} {c.cycle.name}"
-                                    span { class: "note", "{c.cycle.starts_at} → {c.cycle.ends_at}" }
-                                    span { style: "margin-left: 8px;", Badge { label: c.cycle.status.clone(), tone } }
-                                }
-                                div {
-                                    if !c.cycle.goal.is_empty() {
-                                        p { class: "mute", "{c.cycle.goal}" }
-                                    }
-                                    div { class: "desk-progress-row",
-                                        div { class: "bar", style: "flex: 1;", i { style: "width: {pct}%;" } }
-                                        span { "{c.done_count}/{c.total_count} issues ({pct}%) · {c.done_points:.1}/{c.total_points:.1} pts" }
-                                        if c.cycle.status != "completed" {
-                                            ConfirmButton {
-                                                label: "Close & Rollover".to_owned(),
-                                                class: "ghost small".to_owned(),
-                                                on_confirm: move |_| {
-                                                    let tr = tr.clone();
-                                                    let proj = proj.clone();
-                                                    let cid = cid.clone();
+                                            button {
+                                                r#type: "button",
+                                                class: "btn primary sm",
+                                                onclick: move |_| {
+                                                    let title = quick_title().trim().to_owned();
+                                                    if title.is_empty() { return; }
+                                                    let tr = tr_add.clone();
+                                                    let proj = proj_add.clone();
+                                                    let cid = cid_submit.clone();
+                                                    let kd = quick_kind();
                                                     spawn(async move {
                                                         match tr.request_json(
                                                             "POST",
-                                                            &format!("/bff/v1/desk/projects/{proj}/cycles/{cid}/rollover"),
-                                                            Some(json!({})),
+                                                            "/bff/v1/desk/tickets",
+                                                            Some(json!({ "project": proj, "title": title, "kind": kd, "cycle_id": cid })),
                                                         ).await {
                                                             Ok(_) => {
+                                                                quick_title.set(String::new());
+                                                                quick_target.set(None);
                                                                 on_refresh.call(());
-                                                                on_flash.call(Flash::success("Cycle closed and unfinished issues rolled over"));
                                                             }
                                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
                                                     });
                                                 },
+                                                "Create"
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "btn ghost sm",
+                                                onclick: move |_| quick_target.set(None),
+                                                "Cancel"
+                                            }
+                                        }
+                                    } else {
+                                        button {
+                                            r#type: "button",
+                                            class: "jira-sprint-create-btn",
+                                            onclick: move |_| {
+                                                quick_target.set(Some(cid_add.clone()));
+                                                quick_title.set(String::new());
+                                            },
+                                            Icon { name: "plus".to_owned(), size: 14 }
+                                            span { "Create issue" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Backlog Section
+                div {
+                    class: "jira-sprint-box jira-backlog-box",
+                    ondragover: move |e| e.prevent_default(),
+                    ondrop: move |_| {
+                        let dk = dragging_key.peek().clone();
+                        if let Some(dk) = dk {
+                            dragging_key.set(None);
+                            assign_cycle(dk, None);
+                        }
+                    },
+                    div { class: "jira-sprint-head",
+                        div { class: "jira-sprint-toggle",
+                            strong { "Backlog" }
+                            span { class: "jira-sprint-count", "({backlog_tickets.len()} issues)" }
+                        }
+                        div { class: "jira-sprint-right",
+                            span { class: "jira-cnt-pill todo", title: "To Do", "{bl_todo}" }
+                            span { class: "jira-cnt-pill prog", title: "In Progress", "{bl_prog}" }
+                            span { class: "jira-cnt-pill done", title: "Done", "{bl_done}" }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                onclick: move |_| show_create_sprint.set(!show_create_sprint()),
+                                "Create sprint"
+                            }
+                        }
+                    }
+
+                    if show_create_sprint() {
+                        div { class: "jira-create-sprint-bar",
+                            input {
+                                placeholder: "Sprint name (e.g. Sprint 14)",
+                                value: "{sp_name}",
+                                oninput: move |e| sp_name.set(e.value()),
+                            }
+                            input {
+                                style: "width: 132px;",
+                                placeholder: "Start YYYY-MM-DD",
+                                value: "{sp_start}",
+                                oninput: move |e| sp_start.set(e.value()),
+                            }
+                            input {
+                                style: "width: 132px;",
+                                placeholder: "End YYYY-MM-DD",
+                                value: "{sp_end}",
+                                oninput: move |e| sp_end.set(e.value()),
+                            }
+                            input {
+                                style: "flex: 1 1 160px;",
+                                placeholder: "Sprint goal",
+                                value: "{sp_goal}",
+                                oninput: move |e| sp_goal.set(e.value()),
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn primary sm",
+                                disabled: sp_name().trim().is_empty(),
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let proj = project.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let proj = proj.clone();
+                                        let n = sp_name();
+                                        let s = sp_start();
+                                        let en = sp_end();
+                                        let g = sp_goal();
+                                        spawn(async move {
+                                            match tr.request_json(
+                                                "POST",
+                                                &format!("/bff/v1/desk/projects/{proj}/cycles"),
+                                                Some(json!({ "name": n, "starts_at": s, "ends_at": en, "goal": g, "status": "active" })),
+                                            ).await {
+                                                Ok(_) => {
+                                                    sp_name.set(String::new());
+                                                    sp_goal.set(String::new());
+                                                    show_create_sprint.set(false);
+                                                    on_refresh.call(());
+                                                    on_flash.call(Flash::success("Sprint created"));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "Create"
+                            }
+                        }
+                    }
+
+                    div { class: "jira-sprint-rows",
+                        if backlog_tickets.is_empty() {
+                            div { class: "jira-sprint-empty", "Your backlog is empty." }
+                        } else {
+                            for t in backlog_tickets {
+                                {
+                                    let kd = t.key_text.clone();
+                                    let ko = t.key_text.clone();
+                                    let ep_lbl = epic_label_for(&t, &tickets);
+                                    let is_sel = selected_key.as_deref() == Some(t.key_text.as_str());
+                                    let is_done = t.state_category == "completed";
+                                    rsx! {
+                                        div {
+                                            class: if is_sel { "jira-backlog-row on" } else { "jira-backlog-row" },
+                                            draggable: true,
+                                            ondragstart: move |_| dragging_key.set(Some(kd.clone())),
+                                            onclick: move |_| on_open.call(ko.clone()),
+                                            IssueTypeIcon { kind: t.kind.clone(), size: 16 }
+                                            span { class: if is_done { "jira-row-key done" } else { "jira-row-key" }, "{t.key_text}" }
+                                            span { class: "jira-row-title", "{t.title}" }
+                                            if let Some(ep) = ep_lbl {
+                                                EpicPill { label: ep }
+                                            }
+                                            StatusDropdown {
+                                                transport: transport.clone(),
+                                                ticket_key: t.key_text.clone(),
+                                                state_slug: t.state_slug.clone(),
+                                                state_category: t.state_category.clone(),
+                                                states: states.clone(),
+                                                on_refresh,
+                                                on_flash,
+                                            }
+                                            if let Some(pts) = t.estimate_points {
+                                                span { class: "jira-pts-pill", "{pts}" }
+                                            }
+                                            PriorityIcon { priority: t.priority.clone(), size: 15 }
+                                            if let Some(ref a) = t.assignee {
+                                                UserAvatar { name: a.clone(), size: 22 }
                                             }
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Inline "+ Create issue" inside Backlog
+                    if quick_target().as_deref() == Some("__backlog__") {
+                        div { class: "jira-backlog-create-form",
+                            IssueTypeIcon { kind: quick_kind(), size: 16 }
+                            select {
+                                value: "{quick_kind}",
+                                onchange: move |e| quick_kind.set(e.value()),
+                                option { value: "task", "Task" }
+                                option { value: "story", "Story" }
+                                option { value: "bug", "Bug" }
+                                option { value: "epic", "Epic" }
+                            }
+                            input {
+                                autofocus: true,
+                                placeholder: "What needs to be done?",
+                                value: "{quick_title}",
+                                oninput: move |e| quick_title.set(e.value()),
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn primary sm",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let proj = project.clone();
+                                    move |_| {
+                                        let title = quick_title().trim().to_owned();
+                                        if title.is_empty() { return; }
+                                        let tr = tr.clone();
+                                        let proj = proj.clone();
+                                        let kd = quick_kind();
+                                        spawn(async move {
+                                            match tr.request_json(
+                                                "POST",
+                                                "/bff/v1/desk/tickets",
+                                                Some(json!({ "project": proj, "title": title, "kind": kd, "state": "backlog" })),
+                                            ).await {
+                                                Ok(_) => {
+                                                    quick_title.set(String::new());
+                                                    quick_target.set(None);
+                                                    on_refresh.call(());
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "Create"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                onclick: move |_| quick_target.set(None),
+                                "Cancel"
+                            }
+                        }
+                    } else {
+                        button {
+                            r#type: "button",
+                            class: "jira-sprint-create-btn",
+                            onclick: move |_| {
+                                quick_target.set(Some("__backlog__".to_owned()));
+                                quick_title.set(String::new());
+                            },
+                            Icon { name: "plus".to_owned(), size: 14 }
+                            span { "Create issue" }
                         }
                     }
                 }
@@ -352,16 +706,14 @@ pub fn RoadmapView(
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut name = use_signal(String::new);
-    let mut start_date = use_signal(String::new);
-    let mut target_date = use_signal(String::new);
-    let mut bank_cache = use_signal(|| "bresilla".to_owned());
-    let mut bank_version = use_signal(String::new);
     let mut zoom = use_signal(|| "quarter".to_owned());
+    let mut expanded_epics = use_signal(BTreeSet::<String>::new);
+    let mut new_epic_title = use_signal(String::new);
 
     let epics: Vec<TicketSummary> = tickets
-        .into_iter()
+        .iter()
         .filter(|t| t.kind == "epic" || t.start_date.is_some() || t.due_at.is_some())
+        .cloned()
         .collect();
 
     let mut all_ords: Vec<i64> = Vec::new();
@@ -381,7 +733,7 @@ pub fn RoadmapView(
             all_ords.push(o);
         }
     }
-    let min_ord = all_ords.iter().copied().min().unwrap_or(2026 * 365 + 360);
+    let min_ord = all_ords.iter().copied().min().unwrap_or(2026 * 365 + 350);
     let span_days = match zoom().as_str() {
         "week" => 14,
         "month" => 45,
@@ -396,109 +748,181 @@ pub fn RoadmapView(
     let total_span = (max_ord - min_ord).max(1) as f64;
 
     rsx! {
-        div { class: "desk-stack",
-            section { class: "set",
-                h3 {
-                    "Roadmap Timeline"
-                    span { class: "note", "{milestones.len()} milestones · {epics.len()} scheduled epics/issues" }
+        div { class: "jira-filter-bar",
+            span { class: "mute", style: "font-size: var(--site-font-small);", "{epics.len()} timeline items · {milestones.len()} releases" }
+            div { class: "jira-filter-end",
+                div { class: "seg",
+                    for (z, lbl) in [("week", "Weeks"), ("month", "Months"), ("quarter", "Quarters")] {
+                        button {
+                            r#type: "button",
+                            class: if zoom() == z { "on" } else { "" },
+                            onclick: move |_| zoom.set(z.to_owned()),
+                            "{lbl}"
+                        }
+                    }
                 }
-                div {
-                    div { class: "tb",
-                        div { class: "seg",
-                            for (z, lbl) in [("week", "Week"), ("month", "Month"), ("quarter", "Quarter")] {
-                                button {
-                                    r#type: "button",
-                                    class: if zoom() == z { "on" } else { "" },
-                                    onclick: move |_| zoom.set(z.to_owned()),
-                                    "{lbl}"
+            }
+        }
+
+        div { class: "jira-timeline-box",
+            div { class: "jira-timeline-head",
+                div { class: "jira-timeline-col-left", "Epics & Releases" }
+                div { class: "jira-timeline-col-right",
+                    span { "Start" }
+                    span { "Midpoint" }
+                    span { "Horizon" }
+                }
+            }
+
+            if milestones.is_empty() && epics.is_empty() {
+                div { style: "padding: var(--s5);",
+                    EmptyState {
+                        icon: "milestone".to_owned(),
+                        title: "Nothing on the timeline yet".to_owned(),
+                        hint: "Create an Epic below or add start/due dates to issues and releases.".to_owned(),
+                    }
+                }
+            } else {
+                for m in &milestones {
+                    {
+                        let s = day_ordinal(m.milestone.start_date.as_deref())
+                            .or_else(|| day_ordinal(m.milestone.target_date.as_deref()).map(|d| d - 14))
+                            .unwrap_or(min_ord);
+                        let e = day_ordinal(m.milestone.target_date.as_deref())
+                            .unwrap_or(s + 14)
+                            .max(s + 3);
+                        let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 90.0);
+                        let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(8.0, 100.0 - left_pct);
+                        let pct = if m.total_tickets > 0 { (m.done_tickets * 100) / m.total_tickets } else { 0 };
+                        let mid = m.milestone.id.clone();
+                        let proj = project.clone();
+                        let tr = transport.clone();
+                        rsx! {
+                            div { class: "jira-timeline-row",
+                                div { class: "jira-timeline-label",
+                                    Icon { name: "tag".to_owned(), size: 14 }
+                                    strong { "{m.milestone.name}" }
+                                    if let Some(ref bv) = m.milestone.bank_version {
+                                        span { class: "jira-dev-pill jira-dev-ok", "bank:{bv}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "jira-row-move-btn",
+                                        style: "margin-left: auto;",
+                                        title: "Release notes",
+                                        onclick: move |_| {
+                                            let tr = tr.clone();
+                                            let proj = proj.clone();
+                                            let mid = mid.clone();
+                                            spawn(async move {
+                                                match tr.request_json(
+                                                    "GET",
+                                                    &format!("/bff/v1/desk/projects/{proj}/milestones/{mid}/changelog"),
+                                                    None,
+                                                ).await {
+                                                    Ok(v) => on_changelog.call(v["markdown"].as_str().unwrap_or("").to_owned()),
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        },
+                                        "Notes"
+                                    }
+                                }
+                                div { class: "jira-timeline-track",
+                                    div {
+                                        class: "jira-timeline-bar release",
+                                        style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
+                                        span { "{m.milestone.name} ({pct}%)" }
+                                    }
                                 }
                             }
                         }
                     }
-                    if milestones.is_empty() && epics.is_empty() {
-                        EmptyState {
-                            icon: "milestone".to_owned(),
-                            title: "Nothing scheduled yet".to_owned(),
-                            hint: "Create a milestone below or set start/due dates on epics to populate the timeline.".to_owned(),
-                        }
-                    } else {
-                        div { class: "desk-gantt",
-                            for m in &milestones {
-                                {
-                                    let s = day_ordinal(m.milestone.start_date.as_deref())
-                                        .or_else(|| day_ordinal(m.milestone.target_date.as_deref()).map(|d| d - 14))
-                                        .unwrap_or(min_ord);
-                                    let e = day_ordinal(m.milestone.target_date.as_deref())
-                                        .unwrap_or(s + 14)
-                                        .max(s + 3);
-                                    let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
-                                    let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(8.0, 100.0 - left_pct);
-                                    let pct = if m.total_tickets > 0 { (m.done_tickets * 100) / m.total_tickets } else { 0 };
-                                    let mid = m.milestone.id.clone();
-                                    let proj = project.clone();
-                                    let tr = transport.clone();
-                                    rsx! {
-                                        div { class: "desk-gantt-row",
-                                            div { class: "desk-gantt-label",
-                                                strong { "{m.milestone.name}" }
-                                                if let Some(ref bv) = m.milestone.bank_version {
-                                                    span { class: "desk-dev-pill desk-dev-ok", "bank:{bv}" }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "btn ghost sm",
-                                                    style: "margin-left: auto;",
-                                                    onclick: move |_| {
-                                                        let tr = tr.clone();
-                                                        let proj = proj.clone();
-                                                        let mid = mid.clone();
-                                                        spawn(async move {
-                                                            match tr.request_json(
-                                                                "GET",
-                                                                &format!("/bff/v1/desk/projects/{proj}/milestones/{mid}/changelog"),
-                                                                None,
-                                                            ).await {
-                                                                Ok(v) => on_changelog.call(v["markdown"].as_str().unwrap_or("").to_owned()),
-                                                                Err(e) => on_flash.call(Flash::error(e.message)),
-                                                            }
-                                                        });
-                                                    },
-                                                    "Notes"
-                                                }
-                                            }
-                                            div { class: "desk-gantt-track",
-                                                div {
-                                                    class: "desk-gantt-bar",
-                                                    style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
-                                                    span { "{m.milestone.start_date.clone().unwrap_or_default()} → {m.milestone.target_date.clone().unwrap_or_default()} ({pct}%)" }
-                                                }
-                                            }
+                }
+
+                for ep in &epics {
+                    {
+                        let eid = ep.id.clone();
+                        let eid_btn = ep.id.clone();
+                        let ek = ep.key_text.clone();
+                        let children: Vec<TicketSummary> = tickets
+                            .iter()
+                            .filter(|c| c.parent_id.as_deref() == Some(ep.id.as_str()))
+                            .cloned()
+                            .collect();
+                        let is_exp = expanded_epics().contains(&eid);
+                        let s = day_ordinal(ep.start_date.as_deref())
+                            .or_else(|| day_ordinal(ep.due_at.as_deref()).map(|d| d - 7))
+                            .unwrap_or(min_ord);
+                        let e = day_ordinal(ep.due_at.as_deref())
+                            .unwrap_or(s + 10)
+                            .max(s + 3);
+                        let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 90.0);
+                        let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(7.0, 100.0 - left_pct);
+                        rsx! {
+                            div { class: "jira-timeline-row",
+                                div { class: "jira-timeline-label",
+                                    if !children.is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "jira-row-move-btn",
+                                            onclick: move |_| {
+                                                let mut set = expanded_epics();
+                                                if set.contains(&eid_btn) { set.remove(&eid_btn); } else { set.insert(eid_btn.clone()); }
+                                                expanded_epics.set(set);
+                                            },
+                                            if is_exp { "▾" } else { "▸" }
                                         }
+                                    }
+                                    IssueTypeIcon { kind: ep.kind.clone(), size: 15 }
+                                    button {
+                                        r#type: "button",
+                                        class: "jira-link-btn",
+                                        onclick: move |_| on_open.call(ek.clone()),
+                                        "{ep.key_text}"
+                                    }
+                                    span { class: "jira-timeline-name", "{ep.title}" }
+                                }
+                                div { class: "jira-timeline-track",
+                                    div {
+                                        class: if ep.kind == "epic" { "jira-timeline-bar epic" } else { "jira-timeline-bar" },
+                                        style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
+                                        onclick: {
+                                            let k2 = ep.key_text.clone();
+                                            move |_| on_open.call(k2.clone())
+                                        },
+                                        span { "{ep.state_name}" }
                                     }
                                 }
                             }
-                            for ep in epics {
-                                {
-                                    let s = day_ordinal(ep.start_date.as_deref())
-                                        .or_else(|| day_ordinal(ep.due_at.as_deref()).map(|d| d - 7))
-                                        .unwrap_or(min_ord);
-                                    let e = day_ordinal(ep.due_at.as_deref())
-                                        .unwrap_or(s + 7)
-                                        .max(s + 2);
-                                    let left_pct = (((s - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
-                                    let width_pct = (((e - s) as f64 / total_span) * 100.0).clamp(6.0, 100.0 - left_pct);
-                                    let ek = ep.key_text.clone();
-                                    rsx! {
-                                        div { class: "desk-gantt-row",
-                                            div { class: "desk-gantt-label",
-                                                button { r#type: "button", class: "btn ghost sm", onclick: move |_| on_open.call(ek.clone()), "{ep.key_text}" }
-                                                span { "{ep.title}" }
-                                            }
-                                            div { class: "desk-gantt-track",
-                                                div {
-                                                    class: "desk-gantt-bar desk-gantt-epic",
-                                                    style: "left: {left_pct:.1}%; width: {width_pct:.1}%;",
-                                                    span { "{ep.state_name}" }
+                            if is_exp {
+                                for ch in children {
+                                    {
+                                        let ck = ch.key_text.clone();
+                                        let cs = day_ordinal(ch.start_date.as_deref())
+                                            .or_else(|| day_ordinal(ch.due_at.as_deref()).map(|d| d - 4))
+                                            .unwrap_or(s);
+                                        let ce = day_ordinal(ch.due_at.as_deref()).unwrap_or(cs + 5).max(cs + 2);
+                                        let cl = (((cs - min_ord) as f64 / total_span) * 100.0).clamp(0.0, 92.0);
+                                        let cw = (((ce - cs) as f64 / total_span) * 100.0).clamp(5.0, 100.0 - cl);
+                                        rsx! {
+                                            div { class: "jira-timeline-row child",
+                                                div { class: "jira-timeline-label",
+                                                    IssueTypeIcon { kind: ch.kind.clone(), size: 14 }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "jira-link-btn",
+                                                        onclick: move |_| on_open.call(ck.clone()),
+                                                        "{ch.key_text}"
+                                                    }
+                                                    span { class: "jira-timeline-name", "{ch.title}" }
+                                                }
+                                                div { class: "jira-timeline-track",
+                                                    div {
+                                                        class: "jira-timeline-bar",
+                                                        style: "left: {cl:.1}%; width: {cw:.1}%;",
+                                                        span { "{ch.state_name}" }
+                                                    }
                                                 }
                                             }
                                         }
@@ -510,13 +934,86 @@ pub fn RoadmapView(
                 }
             }
 
+            // Inline "+ Create Epic" footer
+            div { class: "jira-backlog-create-form",
+                IssueTypeIcon { kind: "epic".to_owned(), size: 16 }
+                input {
+                    placeholder: "+ Create Epic on timeline…",
+                    value: "{new_epic_title}",
+                    oninput: move |e| new_epic_title.set(e.value()),
+                }
+                button {
+                    r#type: "button",
+                    class: "btn primary sm",
+                    disabled: new_epic_title().trim().is_empty(),
+                    onclick: {
+                        let tr = transport.clone();
+                        let proj = project.clone();
+                        move |_| {
+                            let title = new_epic_title().trim().to_owned();
+                            if title.is_empty() { return; }
+                            let tr = tr.clone();
+                            let proj = proj.clone();
+                            spawn(async move {
+                                match tr.request_json(
+                                    "POST",
+                                    "/bff/v1/desk/tickets",
+                                    Some(json!({ "project": proj, "title": title, "kind": "epic" })),
+                                ).await {
+                                    Ok(_) => {
+                                        new_epic_title.set(String::new());
+                                        on_refresh.call(());
+                                    }
+                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                }
+                            });
+                        }
+                    },
+                    "Create Epic"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ReleasesView(
+    transport: BrowserTransport,
+    project: String,
+    milestones: Vec<MilestoneWithMetrics>,
+    on_changelog: EventHandler<String>,
+    on_refresh: EventHandler<()>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut name = use_signal(String::new);
+    let mut start_date = use_signal(String::new);
+    let mut target_date = use_signal(String::new);
+    let mut bank_cache = use_signal(|| "bresilla".to_owned());
+    let mut bank_version = use_signal(String::new);
+    let mut show_form = use_signal(|| false);
+
+    rsx! {
+        div { class: "jira-filter-bar",
+            span { class: "mute", "{milestones.len()} versions" }
+            div { class: "jira-filter-end",
+                button {
+                    r#type: "button",
+                    class: "btn primary sm",
+                    onclick: move |_| show_form.set(!show_form()),
+                    Icon { name: "plus".to_owned(), size: 13 }
+                    "Create version"
+                }
+            }
+        }
+
+        if show_form() {
             section { class: "set",
-                h3 { "New Milestone / Bank Release" }
+                h3 { "Create Release Version" }
                 div {
                     div { class: "tb", style: "margin: 0;",
-                        input { placeholder: "Milestone (e.g. v0.3.0)", value: "{name}", oninput: move |e| name.set(e.value()) }
+                        input { placeholder: "Version (e.g. v0.9.0)", value: "{name}", oninput: move |e| name.set(e.value()) }
                         input { style: "width: 140px;", placeholder: "Start YYYY-MM-DD", value: "{start_date}", oninput: move |e| start_date.set(e.value()) }
-                        input { style: "width: 140px;", placeholder: "Target YYYY-MM-DD", value: "{target_date}", oninput: move |e| target_date.set(e.value()) }
+                        input { style: "width: 140px;", placeholder: "Release YYYY-MM-DD", value: "{target_date}", oninput: move |e| target_date.set(e.value()) }
                         input { style: "width: 120px;", placeholder: "Bank cache", value: "{bank_cache}", oninput: move |e| bank_cache.set(e.value()) }
                         input { style: "width: 120px;", placeholder: "Bank version", value: "{bank_version}", oninput: move |e| bank_version.set(e.value()) }
                         button {
@@ -549,15 +1046,251 @@ pub fn RoadmapView(
                                             Ok(_) => {
                                                 name.set(String::new());
                                                 bank_version.set(String::new());
+                                                show_form.set(false);
                                                 on_refresh.call(());
-                                                on_flash.call(Flash::success("Milestone created"));
+                                                on_flash.call(Flash::success("Release version created"));
                                             }
                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                         }
                                     });
                                 }
                             },
-                            "Create Milestone"
+                            "Save"
+                        }
+                    }
+                }
+            }
+        }
+
+        section { class: "set",
+            if milestones.is_empty() {
+                div {
+                    EmptyState {
+                        icon: "tag".to_owned(),
+                        title: "No releases yet".to_owned(),
+                        hint: "Create a version to group issues, track completion progress, and generate release notes.".to_owned(),
+                    }
+                }
+            } else {
+                div { style: "padding: 0; overflow-x: auto;",
+                    table { class: "record-table",
+                        thead {
+                            tr {
+                                th { "Version" }
+                                th { "Status" }
+                                th { "Progress" }
+                                th { "Start date" }
+                                th { "Release date" }
+                                th { "Bank package" }
+                                th { "" }
+                            }
+                        }
+                        tbody {
+                            for m in milestones {
+                                {
+                                    let pct = if m.total_tickets > 0 { (m.done_tickets * 100) / m.total_tickets } else { 0 };
+                                    let st_cat = if pct == 100 && m.total_tickets > 0 { "completed" } else { "started" };
+                                    let st_lbl = if st_cat == "completed" { "RELEASED" } else { "UNRELEASED" };
+                                    let mid = m.milestone.id.clone();
+                                    let proj = project.clone();
+                                    let tr = transport.clone();
+                                    rsx! {
+                                        tr {
+                                            td { "data-label": "Version", strong { "{m.milestone.name}" } }
+                                            td { "data-label": "Status", StatusLozenge { name: st_lbl.to_owned(), category: st_cat.to_owned() } }
+                                            td { "data-label": "Progress",
+                                                div { class: "jira-rel-prog",
+                                                    div { class: "meter", style: "width: 110px;", i { style: "width: {pct}%;" } }
+                                                    span { class: "mute", "{m.done_tickets}/{m.total_tickets} ({pct}%)" }
+                                                }
+                                            }
+                                            td { "data-label": "Start date", span { class: "mute", "{m.milestone.start_date.clone().unwrap_or_else(|| \"—\".into())}" } }
+                                            td { "data-label": "Release date", span { class: "mute", "{m.milestone.target_date.clone().unwrap_or_else(|| \"—\".into())}" } }
+                                            td { "data-label": "Bank",
+                                                if let Some(ref bv) = m.milestone.bank_version {
+                                                    span { class: "jira-dev-pill jira-dev-ok", "{m.milestone.bank_cache.clone().unwrap_or_else(|| \"bresilla\".into())}:{bv}" }
+                                                } else {
+                                                    span { class: "mute", "—" }
+                                                }
+                                            }
+                                            td { "data-label": "",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "btn ghost sm",
+                                                    onclick: move |_| {
+                                                        let tr = tr.clone();
+                                                        let proj = proj.clone();
+                                                        let mid = mid.clone();
+                                                        spawn(async move {
+                                                            match tr.request_json(
+                                                                "GET",
+                                                                &format!("/bff/v1/desk/projects/{proj}/milestones/{mid}/changelog"),
+                                                                None,
+                                                            ).await {
+                                                                Ok(v) => on_changelog.call(v["markdown"].as_str().unwrap_or("").to_owned()),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Release notes"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn CodeView(
+    transport: BrowserTransport,
+    project: Option<Project>,
+    tickets: Vec<TicketSummary>,
+    on_open: EventHandler<String>,
+    on_settings: EventHandler<()>,
+    on_refresh: EventHandler<()>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let linked: Vec<(TicketSummary, crate::protocol::DevLink)> = tickets
+        .into_iter()
+        .flat_map(|t| {
+            let dls = t.dev_links.clone();
+            dls.into_iter().map(move |dl| (t.clone(), dl))
+        })
+        .collect();
+
+    rsx! {
+        div { class: "desk-stack",
+            if let Some(p) = project {
+                section { class: "set",
+                    h3 {
+                        "Connected Repository"
+                        span { class: "note", "{p.git_provider}" }
+                        div { class: "actions",
+                            if p.effective_storage_mode() == "git" {
+                                button {
+                                    r#type: "button",
+                                    class: "btn ghost sm",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let pk = p.key.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let pk = pk.clone();
+                                            spawn(async move {
+                                                match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/git/sync"), Some(json!({}))).await {
+                                                    Ok(_) => {
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success("Synced .git state"));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Sync .git now"
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                onclick: move |_| on_settings.call(()),
+                                "Repository settings"
+                            }
+                        }
+                    }
+                    div {
+                        div { class: "jira-code-meta",
+                            div {
+                                span { class: "mute", "Repository" }
+                                strong { style: "font-family: var(--site-code-font);",
+                                    "{p.repo_binding.clone().unwrap_or_else(|| \"Unbound\".into())}"
+                                }
+                            }
+                            div {
+                                span { class: "mute", "Storage mode" }
+                                Badge {
+                                    label: if p.effective_storage_mode() == "git" { p.git_ref.clone() } else { "Local SQLite".to_owned() },
+                                    tone: if p.effective_storage_mode() == "git" { StatusTone::Ok } else { StatusTone::None },
+                                }
+                            }
+                            if let Some(ref sha) = p.last_git_sync_sha {
+                                div {
+                                    span { class: "mute", "Last synced commit" }
+                                    code { "{sha}" }
+                                }
+                            }
+                            if let Some(ref url) = p.repo_url {
+                                div {
+                                    span { class: "mute", "Clone URL" }
+                                    code { "{url}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            section { class: "set",
+                h3 {
+                    "Linked Commits, Pull Requests & CI Builds"
+                    span { class: "note", "{linked.len()} links" }
+                }
+                if linked.is_empty() {
+                    div {
+                        EmptyState {
+                            icon: "branch".to_owned(),
+                            title: "No development links yet".to_owned(),
+                            hint: "Mention an issue key (e.g. DESK-12) in a Veco commit message, PR title, or Cast build to link it automatically.".to_owned(),
+                        }
+                    }
+                } else {
+                    div { style: "padding: 0; overflow-x: auto;",
+                        table { class: "record-table",
+                            thead {
+                                tr {
+                                    th { "Issue" }
+                                    th { "Provider" }
+                                    th { "Status" }
+                                    th { "Title" }
+                                    th { "Updated" }
+                                }
+                            }
+                            tbody {
+                                for (t, dl) in linked {
+                                    {
+                                        let ko = t.key_text.clone();
+                                        rsx! {
+                                            tr {
+                                                class: "open-row",
+                                                onclick: move |_| on_open.call(ko.clone()),
+                                                td { "data-label": "Issue",
+                                                    span { style: "display: inline-flex; align-items: center; gap: 6px;",
+                                                        IssueTypeIcon { kind: t.kind.clone(), size: 15 }
+                                                        span { class: "jira-row-key", "{t.key_text}" }
+                                                    }
+                                                }
+                                                td { "data-label": "Provider", span { class: "chip", "{dl.provider}/{dl.kind}" } }
+                                                td { "data-label": "Status", span { class: dev_link_class(&dl.status), "{dl.status}" } }
+                                                td { "data-label": "Title",
+                                                    if !dl.url.is_empty() {
+                                                        a { href: "{dl.url}", target: "_blank", onclick: move |e| e.stop_propagation(), "{dl.title}" }
+                                                    } else {
+                                                        span { "{dl.title}" }
+                                                    }
+                                                }
+                                                td { "data-label": "Updated", span { class: "mute", "{dl.updated_at}" } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -572,13 +1305,14 @@ pub fn CalendarView(
     milestones: Vec<MilestoneWithMetrics>,
     on_open: EventHandler<String>,
 ) -> Element {
-    let mut by_date: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
+    let mut by_date: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
     for m in milestones {
         if let Some(td) = m.milestone.target_date {
             let day = td.chars().take(10).collect::<String>();
             by_date.entry(day).or_default().push((
-                format!("Milestone: {}", m.milestone.name),
+                m.milestone.name,
                 String::new(),
+                "release".to_owned(),
                 true,
             ));
         }
@@ -586,39 +1320,39 @@ pub fn CalendarView(
     for t in tickets {
         if let Some(dd) = t.due_at {
             let day = dd.chars().take(10).collect::<String>();
-            by_date.entry(day).or_default().push((
-                format!("{} — {}", t.key_text, t.title),
-                t.key_text,
-                false,
-            ));
+            by_date
+                .entry(day)
+                .or_default()
+                .push((t.title, t.key_text, t.kind, false));
         }
     }
 
     rsx! {
         section { class: "set",
-            h3 { "Due-Date & Milestone Schedule" span { class: "note", "{by_date.len()} dates" } }
+            h3 { "Schedule" span { class: "note", "{by_date.len()} dates" } }
             div {
                 if by_date.is_empty() {
                     EmptyState {
                         icon: "clock".to_owned(),
                         title: "No scheduled dates".to_owned(),
-                        hint: "Assign due dates to tickets or target dates to milestones to populate the calendar.".to_owned(),
+                        hint: "Set due dates on issues or release dates on versions to populate the calendar.".to_owned(),
                     }
                 } else {
                     div { class: "desk-cal-grid",
                         for (date, items) in by_date {
                             div { class: "desk-cal-day",
                                 div { class: "desk-cal-date", "{date}" }
-                                for (label, key, is_ms) in items {
+                                for (label, key, kind, is_ms) in items {
                                     if is_ms {
-                                        span { class: "pill ok", "{label}" }
+                                        span { class: "jira-st jira-st-done", "Release: {label}" }
                                     } else {
                                         button {
                                             r#type: "button",
-                                            class: "btn ghost sm",
-                                            style: "justify-content: flex-start; text-align: left;",
+                                            class: "jira-cal-item",
                                             onclick: move |_| on_open.call(key.clone()),
-                                            "{label}"
+                                            IssueTypeIcon { kind: kind.clone(), size: 14 }
+                                            span { class: "jira-row-key", "{key}" }
+                                            span { class: "jira-cal-title", "{label}" }
                                         }
                                     }
                                 }

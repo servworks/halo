@@ -1,7 +1,10 @@
 //! List (bulk actions), Triage, Inbox, and Project Settings (Git accounts, storage, workflow, automation, RBAC).
 
-use crate::protocol::{
-    GitAccount, NotificationItem, ProjectDetail, ServerSshKeyInfo, TicketSummary, WorkflowState,
+use crate::{
+    protocol::{
+        GitAccount, NotificationItem, ProjectDetail, ServerSshKeyInfo, TicketSummary, WorkflowState,
+    },
+    web::jira::{IssueTypeIcon, PriorityIcon, StatusDropdown, UserAvatar, dev_link_class},
 };
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
@@ -13,18 +16,10 @@ use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn dev_link_class(status: &str) -> &'static str {
-    match status.to_ascii_lowercase().as_str() {
-        "succeeded" | "success" | "merged" | "passed" | "ok" => "desk-dev-pill desk-dev-ok",
-        "failed" | "failure" | "error" | "closed" => "desk-dev-pill desk-dev-bad",
-        "running" | "pending" | "open" | "queued" => "desk-dev-pill desk-dev-warn",
-        _ => "desk-dev-pill",
-    }
-}
-
 #[component]
 pub fn ListView(
     transport: BrowserTransport,
+    project: String,
     tickets: Vec<TicketSummary>,
     states: Vec<WorkflowState>,
     mut selected_keys: Signal<BTreeSet<String>>,
@@ -34,29 +29,29 @@ pub fn ListView(
 ) -> Element {
     let mut bulk_state = use_signal(String::new);
     let mut bulk_prio = use_signal(String::new);
+    let mut quick_title = use_signal(String::new);
+    let mut quick_kind = use_signal(|| "task".to_owned());
     let sel_count = selected_keys().len();
     let total = tickets.len();
 
     rsx! {
-        section { class: "set",
-            h3 {
-                "Issues"
-                span { class: "note", "{total} matching" }
-            }
+        div { class: "jira-list-box",
             if sel_count > 0 {
-                div { class: "tb", style: "padding: 10px var(--s4); border-bottom: 1px solid var(--line); background: var(--panel);",
+                div { class: "jira-bulk-bar",
                     strong { "{sel_count} selected" }
                     select {
                         value: "{bulk_state}",
                         onchange: move |e| bulk_state.set(e.value()),
-                        option { value: "", "Set state…" }
+                        option { value: "", "Change status…" }
                         for s in &states { option { value: "{s.slug}", "{s.name}" } }
                     }
                     select {
                         value: "{bulk_prio}",
                         onchange: move |e| bulk_prio.set(e.value()),
-                        option { value: "", "Set priority…" }
-                        for p in ["urgent", "high", "medium", "low", "none"] { option { value: "{p}", "{p}" } }
+                        option { value: "", "Change priority…" }
+                        for (p, lbl) in [("urgent", "Highest"), ("high", "High"), ("medium", "Medium"), ("low", "Low"), ("none", "None")] {
+                            option { value: "{p}", "{lbl}" }
+                        }
                     }
                     button {
                         r#type: "button",
@@ -98,27 +93,28 @@ pub fn ListView(
                 }
             }
             if tickets.is_empty() {
-                div {
+                div { style: "padding: var(--s5);",
                     EmptyState {
                         icon: "filter".to_owned(),
                         title: "No issues match the current filter".to_owned(),
-                        hint: "Adjust your DQL query or create a new ticket.".to_owned(),
+                        hint: "Adjust your query or create an issue below.".to_owned(),
                     }
                 }
             } else {
-                div { style: "padding: 0; overflow-x: auto;",
-                    table { class: "record-table",
+                div { style: "overflow-x: auto;",
+                    table { class: "record-table jira-table",
                         thead {
                             tr {
-                                th { style: "width: 32px;", "" }
-                                th { "Key" }
-                                th { "Title" }
-                                th { "State" }
-                                th { "Priority" }
-                                th { "Type" }
-                                th { "Assignee" }
-                                th { "Due" }
-                                th { "Dev" }
+                                th { style: "width: 34px;", "" }
+                                th { style: "width: 38px;", "Type" }
+                                th { style: "width: 96px;", "Key" }
+                                th { "Summary" }
+                                th { style: "width: 146px;", "Status" }
+                                th { style: "width: 44px;", "P" }
+                                th { style: "width: 130px;", "Assignee" }
+                                th { style: "width: 68px;", "Pts" }
+                                th { style: "width: 108px;", "Due date" }
+                                th { "Development" }
                             }
                         }
                         tbody {
@@ -127,12 +123,7 @@ pub fn ListView(
                                     let k_chk = t.key_text.clone();
                                     let k_row = t.key_text.clone();
                                     let checked = selected_keys().contains(&t.key_text);
-                                    let state_tone = match t.state_category.as_str() {
-                                        "completed" => StatusTone::Ok,
-                                        "started" => StatusTone::Warn,
-                                        "canceled" => StatusTone::Fail,
-                                        _ => StatusTone::None,
-                                    };
+                                    let is_done = t.state_category == "completed";
                                     rsx! {
                                         tr {
                                             class: "open-row",
@@ -149,23 +140,46 @@ pub fn ListView(
                                                     },
                                                 }
                                             }
-                                            td { "data-label": "Key",
-                                                span { class: "desk-card-key", "{t.key_text}" }
+                                            td { "data-label": "Type",
+                                                IssueTypeIcon { kind: t.kind.clone(), size: 16 }
                                             }
-                                            td { "data-label": "Title",
+                                            td { "data-label": "Key",
+                                                span { class: if is_done { "jira-row-key done" } else { "jira-row-key" }, "{t.key_text}" }
+                                            }
+                                            td { "data-label": "Summary",
                                                 strong { style: "font-weight: 500;", "{t.title}" }
                                             }
-                                            td { "data-label": "State",
-                                                Badge { label: t.state_name.clone(), tone: state_tone }
+                                            td { "data-label": "Status",
+                                                onclick: move |e| e.stop_propagation(),
+                                                StatusDropdown {
+                                                    transport: transport.clone(),
+                                                    ticket_key: t.key_text.clone(),
+                                                    state_slug: t.state_slug.clone(),
+                                                    state_category: t.state_category.clone(),
+                                                    states: states.clone(),
+                                                    on_refresh,
+                                                    on_flash,
+                                                }
                                             }
                                             td { "data-label": "Priority",
-                                                span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
-                                            }
-                                            td { "data-label": "Type",
-                                                span { class: "chip", "{t.kind}" }
+                                                PriorityIcon { priority: t.priority.clone(), size: 15 }
                                             }
                                             td { "data-label": "Assignee",
-                                                span { class: "mute", "{t.assignee.clone().unwrap_or_else(|| \"—\".into())}" }
+                                                if let Some(ref a) = t.assignee {
+                                                    span { class: "jira-inline-field",
+                                                        UserAvatar { name: a.clone(), size: 22 }
+                                                        span { "{a}" }
+                                                    }
+                                                } else {
+                                                    span { class: "mute", "Unassigned" }
+                                                }
+                                            }
+                                            td { "data-label": "Points",
+                                                if let Some(pts) = t.estimate_points {
+                                                    span { class: "jira-pts-pill", "{pts}" }
+                                                } else {
+                                                    span { class: "mute", "—" }
+                                                }
                                             }
                                             td { "data-label": "Due",
                                                 span { class: "mute", "{t.due_at.clone().unwrap_or_else(|| \"—\".into())}" }
@@ -183,6 +197,54 @@ pub fn ListView(
                             }
                         }
                     }
+                }
+            }
+
+            // Jira bottom "+ Create" inline spreadsheet row
+            div { class: "jira-backlog-create-form",
+                IssueTypeIcon { kind: quick_kind(), size: 16 }
+                select {
+                    value: "{quick_kind}",
+                    onchange: move |e| quick_kind.set(e.value()),
+                    option { value: "task", "Task" }
+                    option { value: "story", "Story" }
+                    option { value: "bug", "Bug" }
+                    option { value: "epic", "Epic" }
+                }
+                input {
+                    placeholder: "+ Create issue ({total} total)…",
+                    value: "{quick_title}",
+                    oninput: move |e| quick_title.set(e.value()),
+                }
+                button {
+                    r#type: "button",
+                    class: "btn primary sm",
+                    disabled: quick_title().trim().is_empty(),
+                    onclick: {
+                        let tr = transport.clone();
+                        let proj = project.clone();
+                        move |_| {
+                            let title = quick_title().trim().to_owned();
+                            if title.is_empty() { return; }
+                            let tr = tr.clone();
+                            let proj = proj.clone();
+                            let kd = quick_kind();
+                            spawn(async move {
+                                match tr.request_json(
+                                    "POST",
+                                    "/bff/v1/desk/tickets",
+                                    Some(json!({ "project": proj, "title": title, "kind": kd })),
+                                ).await {
+                                    Ok(_) => {
+                                        quick_title.set(String::new());
+                                        on_refresh.call(());
+                                    }
+                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                }
+                            });
+                        }
+                    },
+                    "Create"
                 }
             }
         }
