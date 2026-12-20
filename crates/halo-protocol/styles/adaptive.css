@@ -5,6 +5,7 @@
     --control-compact: 40px;
     --site-tab-height: 46px;
     --site-nav-height: 44px;
+    --site-sidebar-item-height: 44px;
     --site-header-height: 56px;
     --site-account-gap: 4px;
     --site-nav-pad: 10px;
@@ -34,14 +35,14 @@
   :is(.site-palette-backdrop, dialog.modal-backdrop) {
     top: var(--keyboard-top, 0px);
     bottom: auto;
-    height: var(--keyboard-height, 100dvh);
+    height: var(--keyboard-height, calc(100dvh / var(--site-zoom, 1)));
   }
   dialog.modal-backdrop .modal-card { max-height: 100%; }
   .site-palette-backdrop { padding: 0 10px; grid-template-rows: 3% 94% 1fr; }
   .site-palette { min-height: 0; }
   .site-palette-head { flex-shrink: 0; }
   .site-palette-list { min-height: 0; }
-  .pick-menu { max-height: min(320px, 50dvh); overscroll-behavior: contain; }
+  .pick-menu { max-height: min(320px, calc(50dvh / var(--site-zoom, 1))); overscroll-behavior: contain; }
   .tabs, .seg { overscroll-behavior-inline: contain; scrollbar-width: none; }
   .seg > :is(button, a) { min-width: 42px; justify-content: center; }
   .band .head { padding-block: 8px; gap: 8px var(--s3); }
@@ -71,7 +72,7 @@
 @media (max-width: 720px) {
   main { width: calc(100% - 20px); padding-bottom: calc(var(--s7) + env(safe-area-inset-bottom)); }
   .modal-backdrop { padding: 8px; }
-  .modal-card { padding: var(--s3); max-height: calc(100dvh - 16px); }
+  .modal-card { padding: var(--s3); max-height: calc(100dvh / var(--site-zoom, 1) - 16px); }
   .toast-stack { inset-inline: 8px; max-width: none; }
   .band .head .summary { gap: 6px; }
   .tb > .filter-field, .toolbar > .filter-field { flex-basis: 100%; }
@@ -97,24 +98,24 @@
 @media (max-height: 480px) {
   .site-palette-backdrop { grid-template-rows: 8px minmax(0, 1fr) 8px; }
   .modal-backdrop { padding-block: 8px; }
-  .modal-card { max-height: calc(100dvh - 16px); }
+  .modal-card { max-height: calc(100dvh / var(--site-zoom, 1) - 16px); }
 }
 
 @container site-header (max-width: 350px) {
-  header > .site-logo { margin-right: 0; }
-  header > a { margin-right: 0; padding-right: 0; }
-  header .who > a.item { padding-inline: 5px; font-size: var(--site-font-small); }
+  header:not(.site-rail) > .site-logo { margin-right: 0; }
+  header:not(.site-rail) > a { margin-right: 0; padding-right: 0; }
+  header:not(.site-rail) .who > a.item { padding-inline: 5px; font-size: var(--site-font-small); }
 }
 @container site-header (max-width: 290px) {
-  header .who { gap: 0; }
-  header > .site-logo, header .site-search-btn, header .site-account > summary, header .site-nav-toggle {
+  header:not(.site-rail) .who { gap: 0; }
+  header:not(.site-rail) > .site-logo, header:not(.site-rail) .site-search-btn, header:not(.site-rail) .site-account > summary, header:not(.site-rail) .site-nav-toggle {
     min-width: 36px;
     padding-inline: 3px;
   }
-  header .site-account > summary::after { display: none; }
-  header .who > a.item { padding-inline: 4px; }
+  header:not(.site-rail) .site-account > summary::after { display: none; }
+  header:not(.site-rail) .who > a.item { padding-inline: 4px; }
 }
 @container site-header (max-width: 235px) {
-  header > a { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  header .who > a.item { font-size: var(--site-font-tiny); }
+  header:not(.site-rail) > a { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  header:not(.site-rail) .who > a.item { font-size: var(--site-font-tiny); }
 }

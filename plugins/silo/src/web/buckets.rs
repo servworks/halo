@@ -15,13 +15,13 @@ use halo_plugin::{
 use halo_protocol::{Flash, StatusTone};
 
 const SEGMENT_COLORS: &[&str] = &[
-    "var(--accent)",
-    "var(--ok)",
-    "var(--warn)",
-    "#8b5cf6",
-    "#ec4899",
-    "#06b6d4",
-    "var(--mute)",
+    "var(--chart-1)",
+    "var(--chart-2)",
+    "var(--chart-3)",
+    "var(--chart-4)",
+    "var(--chart-5)",
+    "var(--chart-6)",
+    "var(--chart-8)",
 ];
 
 #[component]

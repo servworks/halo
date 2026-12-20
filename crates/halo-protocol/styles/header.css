@@ -125,9 +125,9 @@ header:not(.site-rail) .who > a.item {
   border: 1px solid color-mix(in srgb, var(--site-accent) 40%, transparent);
 }
 header:not(.site-rail) .who > a.item:hover { border-color: var(--site-accent); }
-header:not(.site-rail) .site-search-btn { height: 28px; padding: 0 9px; font-size: var(--site-font-tiny); }
-header:not(.site-rail) .site-account summary { height: auto; padding: 6px; gap: 4px; border-radius: var(--site-radius); }
-header:not(.site-rail) .site-account summary svg { width: 18px; height: 18px; }
+header:not(.site-rail) .site-search-btn { height: var(--site-nav-height); min-height: 0; padding: 0 10px; font-size: var(--site-font-tiny); }
+header:not(.site-rail) .site-account summary { height: var(--site-nav-height); padding: 0 7px; gap: 4px; border-radius: var(--site-nav-radius); }
+header:not(.site-rail) .site-account summary svg { width: 17px; height: 17px; }
 header:not(.site-rail):has(> nav > :nth-child(5)) { flex-wrap: wrap; }
 @container site-header (min-width: 728px) and (max-width: 990px) {
   header:not(.site-rail) nav:has(> :nth-child(5)) {
@@ -155,7 +155,7 @@ header:not(.site-rail):has(> nav > :nth-child(5)) { flex-wrap: wrap; }
   .site-navigation-ready header:not(.site-rail):has(> nav:empty) .site-nav-toggle,
   .site-navigation-ready header:not(.site-rail):has(> .site-nav-toggle) > nav { display: none; }
   .site-navigation-ready header:not(.site-rail):has(> .site-nav-toggle[aria-expanded="true"]) > nav:not(:empty) {
-    display: flex; position: absolute; inset: 100% 0 auto; max-height: 70dvh; overflow-y: auto; box-shadow: var(--popup-shadow); flex-direction: column; align-items: stretch;
+    display: flex; position: absolute; inset: 100% 0 auto; max-height: calc(70dvh / var(--site-zoom, 1)); overflow-y: auto; box-shadow: var(--popup-shadow); flex-direction: column; align-items: stretch;
     padding: 6px var(--site-header-padding); background: var(--site-header-bg); border-bottom: 1px solid var(--line); }
 }
 @container site-header (max-width: 520px) {
@@ -170,6 +170,7 @@ header:not(.site-rail):has(> nav > :nth-child(5)) { flex-wrap: wrap; }
 
 /* Desktop left navigation rail locked to viewport canvas height. */
 header.site-rail {
+  container: site-rail / inline-size;
   position: fixed;
   top: 0;
   bottom: 0;
@@ -197,8 +198,10 @@ header.site-rail .rail-head {
 }
 
 header.site-rail .rail-brand {
-  flex: 1;
+  flex: 0 1 auto;
+  margin-right: auto;
   min-width: 0;
+  padding-right: 12px;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -215,6 +218,8 @@ header.site-rail .rail-collapse-btn {
   justify-content: center;
   width: 28px;
   height: 28px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: var(--site-radius-small);
@@ -256,7 +261,7 @@ header.site-rail nav button {
   width: 100%;
   height: var(--site-sidebar-item-height, 36px);
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 26px 0 10px;
   border-radius: var(--site-nav-radius);
   color: var(--mute);
   white-space: nowrap;
@@ -453,11 +458,11 @@ header .site-account > div {
   z-index: 160;
   inset: calc(100% + 4px) 0 auto auto;
   min-width: 248px;
-  max-width: min(300px, 92vw);
+  max-width: min(300px, calc(92vw / var(--site-zoom, 1)));
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: var(--site-radius);
-  background: var(--raised);
+  background: var(--menu-surface);
   box-shadow: var(--popup-shadow);
   box-sizing: border-box;
 }
@@ -468,7 +473,7 @@ header.site-rail .nav-create > div {
   inset: 0 auto auto calc(100% + 10px);
 }
 header .site-account > div:has(.account-appearance) {
-  min-width: min(286px, 92vw);
+  min-width: min(286px, calc(92vw / var(--site-zoom, 1)));
 }
 header .site-account > div hr.acct-sep {
   border: 0;
@@ -545,6 +550,8 @@ header.site-rail .rail-signin:hover {
   justify-content: center;
   width: 28px;
   height: 28px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: var(--site-radius-small);
@@ -630,6 +637,9 @@ header.site-rail .rail-signin:hover {
 .account-hue-dot {
   width: 22px;
   height: 22px;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: 1;
   padding: 0;
   border-radius: 999px;
   border: 2px solid transparent;
@@ -643,13 +653,13 @@ header.site-rail .rail-signin:hover {
 }
 .account-hue-dot[aria-pressed="true"] {
   border-color: var(--fg);
-  box-shadow: 0 0 0 2px var(--raised);
+  box-shadow: 0 0 0 2px var(--menu-surface);
 }
-.account-shuffle {
+.account-appearance .account-shuffle {
   margin-left: auto;
-  padding: 0 8px !important;
-  min-height: 24px !important;
-  border: 1px solid var(--line) !important;
+  padding: 0 8px;
+  min-height: 26px;
+  border-color: var(--line);
 }
 
 /* Skin preview thumbnails */
@@ -762,15 +772,23 @@ header.site-rail .rail-signin:hover {
     display: block;
     padding-left: 0;
   }
+  #main:has(> header.site-rail) :is(h1, h2, h3, h4, h5, h6, [id]) {
+    scroll-margin-top: calc(var(--site-header-height) + var(--s3));
+  }
   .rail-backdrop {
     display: block;
     position: fixed;
     inset: var(--site-header-height) 0 0 0;
-    z-index: 140;
-    background: rgb(0 0 0 / 45%);
-    backdrop-filter: blur(2px);
+    z-index: 110;
+    background: var(--scrim);
+  }
+  @supports (backdrop-filter: blur(1px)) {
+    @media not (prefers-reduced-transparency: reduce) {
+      .rail-backdrop { backdrop-filter: blur(var(--scrim-blur)); }
+    }
   }
   header.site-rail {
+    container: site-header / inline-size;
     position: sticky;
     top: 0;
     bottom: auto;
@@ -784,6 +802,9 @@ header.site-rail .rail-signin:hover {
     padding: 0 10px;
     border-right: 0;
     border-bottom: var(--site-header-border) solid var(--site-accent);
+  }
+  header.site-rail:has(> nav:empty) .site-nav-toggle {
+    display: none;
   }
   header.site-rail .rail-head {
     border-bottom: 0;
@@ -838,7 +859,7 @@ header.site-rail .rail-signin:hover {
     top: var(--site-header-height);
     bottom: 0;
     left: 0;
-    width: min(264px, 82vw);
+    width: min(264px, calc(82vw / var(--site-zoom, 1)));
     z-index: 150;
     padding: 12px 10px;
     background: var(--site-header-bg);
@@ -883,5 +904,19 @@ header.site-rail .rail-signin:hover {
   header.site-rail .nav-create > div {
     inset: calc(100% + 6px) 0 auto auto;
     max-height: calc(100dvh / var(--site-zoom, 1) - var(--site-header-height) - 16px);
+    transform-origin: top right;
+  }
+}
+@media (max-width: 520px) {
+  header.site-rail .site-account {
+    position: static;
+  }
+  header.site-rail .rail-account > div,
+  header.site-rail .nav-create > div,
+  header.site-rail .site-account > div:has(.account-appearance) {
+    inset: 100% 0 auto;
+    min-width: 0;
+    max-width: none;
+    overflow-wrap: anywhere;
   }
 }

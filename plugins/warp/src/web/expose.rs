@@ -993,7 +993,7 @@ pub fn ExposeView(
                                             if raw_mode { "Transcript" } else { "Raw" }
                                         }
                                         a {
-                                            class: "button ghost small",
+                                            class: "btn ghost small",
                                             href: "{dl_href}",
                                             download: "{rec.session_id}.cast",
                                             "Download .cast"

@@ -25,9 +25,9 @@ use dioxus::prelude::*;
 use halo_core::{HaloTransport, PaletteItem, PaletteKind};
 use halo_plugin::{
     kit::{
-        Badge, BandTab, EmptyState, FilterField, Icon, LiveStatusPill, PageBand, ShortcutHint,
-        SkeletonRows, SseHandle, SshKeysPanel, bind_window_keydown, open_sse, set_palette_items,
-        set_plugin_shortcuts,
+        Badge, BandTab, EmptyState, FilterField, Icon, LiveStatusPill, ModalLayer, PageBand,
+        ShortcutHint, SkeletonRows, SseHandle, SshKeysPanel, bind_window_keydown, open_sse,
+        set_palette_items, set_plugin_shortcuts,
     },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
@@ -71,7 +71,7 @@ impl HaloWebPlugin for DeskWebPlugin {
         crate::nav_tabs_for_session(session)
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, _is_admin: bool) -> Vec<(String, String, String)> {
         vec![
             (
                 "new-ticket".to_owned(),
@@ -315,7 +315,7 @@ fn DeskView(
                                     .unwrap_or_else(|| "Unbound project".into()),
                                 icon: "kanban".into(),
                                 kind: PaletteKind::Entity,
-                                target: "tab:work:board".into(),
+                                target: format!("tab:project:{}", p.key),
                                 is_current: false,
                             })
                             .collect();
@@ -517,6 +517,17 @@ fn DeskView(
         "settings:access" => ("settings", "access"),
         _ => ("work", "board"),
     };
+
+    let raw_tab = active_tab.clone();
+    use_effect(use_reactive((&raw_tab,), move |(tab,)| {
+        if let Some(proj_key) = tab.strip_prefix("project:")
+            && !proj_key.is_empty()
+            && *active_project.peek() != proj_key
+        {
+            active_project.set(proj_key.to_owned());
+            on_section.call("work:board".to_owned());
+        }
+    }));
 
     let active_proj_obj = projects().into_iter().find(|p| p.key == active_project());
     let (band_title, band_icon, band_crumbs) = match group {
@@ -1371,9 +1382,9 @@ fn DeskView(
         }
 
         if let Some(md) = changelog_md() {
-            div {
-                class: "modal-backdrop",
-                onclick: move |_| changelog_md.set(None),
+            ModalLayer {
+                label: "Release Changelog".to_owned(),
+                on_close: move |_| changelog_md.set(None),
                 div {
                     class: "modal-card modal-wide",
                     onclick: move |e| e.stop_propagation(),

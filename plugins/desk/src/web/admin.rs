@@ -225,12 +225,12 @@ pub fn TriageView(
                             rsx! {
                                 div { class: "it",
                                     div { class: "main", style: "cursor: pointer;", onclick: move |_| on_open.call(k_open.clone()),
-                                        div { class: "h",
+                                        div { class: "ttl row",
                                             span { class: "desk-card-key", "{t.key_text}" }
                                             strong { "{t.title}" }
                                             span { class: "desk-prio desk-prio-{t.priority}", "{t.priority}" }
                                         }
-                                        div { class: "meta",
+                                        div { class: "sub",
                                             span { "Reported by {t.reporter}" }
                                             span { "· {t.kind}" }
                                         }
@@ -349,7 +349,7 @@ pub fn InboxView(
                             rsx! {
                                 div { class: "it",
                                     div { class: "main",
-                                        div { class: "h",
+                                        div { class: "ttl row",
                                             Badge {
                                                 label: n.kind.clone(),
                                                 tone: if unread { StatusTone::Ok } else { StatusTone::None },
@@ -357,9 +357,9 @@ pub fn InboxView(
                                             strong { "{n.title}" }
                                         }
                                         if !n.body.is_empty() {
-                                            div { class: "desc", "{n.body}" }
+                                            div { class: "sub", "{n.body}" }
                                         }
-                                        div { class: "meta",
+                                        div { class: "sub",
                                             span { "{n.actor}" }
                                             span { "· {n.created_at}" }
                                         }

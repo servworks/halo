@@ -85,8 +85,8 @@
     document.addEventListener("keydown", function(e) {
       if(e.defaultPrevented || e.isComposing || !(e.ctrlKey || e.metaKey) || document.querySelector("dialog[open]"))return;
       var zoom=validZoom(root.style.zoom)||1;
-      if(e.key==="="||e.key==="+"){e.preventDefault();setZoom(zoom+0.1);}
-      else if(e.key==="-"){e.preventDefault();setZoom(zoom-0.1);}
+      if(e.key==="="||e.key==="+"){e.preventDefault();setZoom(zoom+0.05);}
+      else if(e.key==="-"){e.preventDefault();setZoom(zoom-0.05);}
       else if(e.key==="0"){e.preventDefault();setZoom(1);}
     });
   }

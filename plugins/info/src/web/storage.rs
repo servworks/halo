@@ -456,7 +456,7 @@ pub fn SharesView(
             label: "Pinned by snapshots".to_owned(),
             value: total_snap_excl as f64,
             display: format_bytes(total_snap_excl),
-            color: "#d29922".to_owned(),
+            color: "var(--chart-3)".to_owned(),
         },
     ];
 

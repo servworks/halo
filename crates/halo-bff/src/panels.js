@@ -4,7 +4,7 @@
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const panels = new Map(), exits = new Map();
   const transient = ".site-palette, .modal-card, .site-account > div, details.menu > div, " +
-    ".site-nav-toggle + nav, .id-drawer, .ns-drawer, .addfile-drawer, details.reveal > .panel, " +
+    ".site-nav-toggle + nav, .id-drawer, .ns-drawer, .addfile-drawer, .desk-drawer, .ws-pop, details.reveal > .panel, " +
     ".pick-menu, .branch-menu, .clone-menu, .goto-file-menu, .addfile-menu, .topo-inspector, .symbol-outline";
 
   function close(panel, last) {

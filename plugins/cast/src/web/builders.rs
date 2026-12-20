@@ -678,47 +678,52 @@ fn MachineTile(
                     },
                     if inspecting() { "Inspecting…" } else { "Inspect" }
                 }
-                button {
-                    r#type: "button",
-                    class: "ghost small",
-                    onclick: move |_| {
-                        let client = c_jprobe.clone();
-                        let name = bn_jprobe.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            match st.job_probe_builder(&client, &name).await {
-                                Ok(res) => {
-                                    store.set(st);
-                                    on_flash.call(Flash::success(res.message));
-                                }
-                                Err(err) => on_flash.call(Flash::error(err.message)),
-                            }
-                        });
-                    },
-                    "Probe CI jobs"
-                }
-                button {
-                    r#type: "button",
-                    class: "ghost small",
-                    onclick: move |_| {
-                        let client = c_key.clone();
-                        let name = bn_key.clone();
-                        spawn(async move {
-                            let mut st = store.read().clone();
-                            match st.refresh_hostkey(&client, &name).await {
-                                Ok(res) => {
-                                    store.set(st);
-                                    if res.saved {
-                                        on_flash.call(Flash::success(res.message));
-                                    } else {
-                                        on_flash.call(Flash::warn(res.message));
+                details { class: "menu",
+                    summary { "Tools ▾" }
+                    div {
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| {
+                                let client = c_jprobe.clone();
+                                let name = bn_jprobe.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.job_probe_builder(&client, &name).await {
+                                        Ok(res) => {
+                                            store.set(st);
+                                            on_flash.call(Flash::success(res.message));
+                                        }
+                                        Err(err) => on_flash.call(Flash::error(err.message)),
                                     }
-                                }
-                                Err(err) => on_flash.call(Flash::error(err.message)),
-                            }
-                        });
-                    },
-                    "Fetch host key"
+                                });
+                            },
+                            "Probe CI jobs"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "ghost small",
+                            onclick: move |_| {
+                                let client = c_key.clone();
+                                let name = bn_key.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    match st.refresh_hostkey(&client, &name).await {
+                                        Ok(res) => {
+                                            store.set(st);
+                                            if res.saved {
+                                                on_flash.call(Flash::success(res.message));
+                                            } else {
+                                                on_flash.call(Flash::warn(res.message));
+                                            }
+                                        }
+                                        Err(err) => on_flash.call(Flash::error(err.message)),
+                                    }
+                                });
+                            },
+                            "Fetch host key"
+                        }
+                    }
                 }
                 details {
                     class: "reveal ghost",

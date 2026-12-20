@@ -18,8 +18,8 @@ use dioxus::prelude::*;
 use halo_core::{PaletteItem, PaletteKind};
 use halo_plugin::{
     kit::{
-        Badge, CopyButton, LiveStatusPill, PageBand, ShortcutHint, SshKeysPanel, StatusDot,
-        set_palette_items, set_plugin_shortcuts,
+        Badge, CopyButton, LiveStatusPill, PageBand, ShortcutHint, SkeletonRows, SkeletonTiles,
+        SshKeysPanel, StatusDot, set_palette_items, set_plugin_shortcuts,
     },
     web::{BrowserTransport, HaloWebPlugin, WebHost},
 };
@@ -74,21 +74,24 @@ impl HaloWebPlugin for WarpWebPlugin {
         }
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, is_admin: bool) -> Vec<(String, String, String)> {
+        if !is_admin {
+            return Vec::new();
+        }
         vec![
             (
                 "create-enroll".to_owned(),
-                "Quick Enroll Device".to_owned(),
+                "Enroll device".to_owned(),
                 "key".to_owned(),
             ),
             (
                 "create-tunnel".to_owned(),
-                "Open Public Tunnel".to_owned(),
-                "public".to_owned(),
+                "Open tunnel".to_owned(),
+                "broadcast".to_owned(),
             ),
             (
                 "create-mesh".to_owned(),
-                "New Managed Mesh".to_owned(),
+                "New mesh".to_owned(),
                 "globe".to_owned(),
             ),
         ]
@@ -790,7 +793,8 @@ pub fn WarpView(
     match &current.snapshot {
         LoadState::Idle | LoadState::Loading => rsx! {
             PageBand { title: "Meshes".to_owned(), icon: "globe".to_owned() }
-            div { class: "card empty", "Loading warp mesh snapshot…" }
+            SkeletonTiles { count: 3 }
+            SkeletonRows { count: 4 }
         },
         LoadState::Error(e) => rsx! {
             PageBand { title: "Warp".to_owned(), icon: "globe".to_owned() }

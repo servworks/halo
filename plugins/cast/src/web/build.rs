@@ -1730,7 +1730,7 @@ pub fn LogView(
                     "Save view"
                 }
                 a {
-                    class: "button ghost small",
+                    class: "btn ghost small",
                     href: "{full_download_url}",
                     download: "{dl_filename}",
                     "Full log"

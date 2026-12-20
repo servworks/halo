@@ -102,6 +102,13 @@
     border-color: transparent;
     color: var(--on-primary);
   }
+  & :is(.btn, .gbtn, .id-btn, button).primary:hover:not(:disabled),
+  & details.reveal:not(.danger,.ghost) > summary:hover {
+    background-color: color-mix(in srgb, var(--primary) 90%, var(--fg));
+    border-color: transparent;
+    color: var(--on-primary);
+    filter: none;
+  }
   & :is(.btn, .gbtn, .id-btn, button).danger {
     color: var(--bad);
     border-color: color-mix(in srgb, var(--bad) 50%, transparent);
@@ -207,7 +214,7 @@
   &:has(meta[name=halo-app][content=silo]) { --ts-site: "格納"; }
   &:has(meta[name=halo-app][content=desk]) { --ts-site: "課題"; }
 
-  & :where(header > a, .band > .head > .title, .repo-title-name, .id-head > .id-title, .org-band-title) {
+  & :where(header > a, header.site-rail .rail-brand, .band > .head > .title, .repo-title-name, .id-head > .id-title, .org-band-title) {
     position: relative;
     &::before {
       content: "";
@@ -272,6 +279,7 @@
   & .site-account .account-choice[aria-pressed=true] {
     color: var(--on-primary);
     background-color: var(--primary);
+    outline-color: var(--on-primary);
     & .account-sample { border-color: transparent; }
   }
 
@@ -290,6 +298,16 @@
     background-position: right top;
     background-repeat: repeat-y;
     background-size: 7px 100%, 3px 100%;
+  }
+  @media (max-width: 860px) {
+    & header.site-rail {
+      border-bottom-color: var(--line);
+      background-image: repeating-linear-gradient(90deg, var(--line-strong) 0 1px, transparent 1px 100px),
+        repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 10px);
+      background-position: left top;
+      background-repeat: repeat-x;
+      background-size: 100% 7px, 100% 3px;
+    }
   }
   & header > a, & header.site-rail .rail-brand, & .band .title, & .site-palette-group {
     color: var(--primary);
@@ -361,14 +379,18 @@
   & header.site-rail nav > :is(a, button)::before {
     content: counter(slot, decimal-leading-zero) / "";
     position: absolute;
-    right: 10px;
+    right: 8px;
     top: 50%;
     transform: translateY(-50%);
     font-size: 9px;
     line-height: 1;
     opacity: .6;
   }
-  & header.site-rail.collapsed nav > :is(a, button)::before { display: none; }
+  @media (min-width: 861px) {
+    & :is(:root[data-rail="collapsed"] header.site-rail, header.site-rail.collapsed) nav > :is(a, button)::before {
+      display: none;
+    }
+  }
   & header.site-rail nav > :is(a, button).on svg { color: var(--on-primary); }
   & header nav > :is(a, button):hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
   & header nav .label { white-space: nowrap; --caption-ink: var(--fg); }
@@ -390,24 +412,30 @@
     text-shadow: 0 0 12px var(--ts-mark);
   }
   & .tabs .on :is(svg, .count:not(.fail,.warn)) { color: inherit; }
-  & :is(.pill, .chip, .fpill, .live-pill, .key, .topic-pill, .st, .tabs .count,
-         .site-palette-here, .site-palette-kbd, .seg-dot, .hue-swatch, .step span, .repo-rss-btn,
+  & :is(.pill, .chip, .fpill, .live-pill, .key, .topic-pill, .st, .tabs .count, .cast-tag, .obs-chip, .holder,
+         .site-palette-here, .site-palette-kbd, .seg-dot, .hue-swatch, .account-hue-dot, .step span, .repo-rss-btn,
          .site-search-btn, .iconbtn, .id-avatar, .id-app-ico, .split-btn, .md-code-wrap, .hash-pill, .id-chip,
-         .tag-chip, .ns-tree-cnt, .tab-count, .id-cnt, .scope-chip, .sha-pill, .sm-count, .repo-label-pill) { border-radius: 0; }
+         .tag-chip, .ns-tree-cnt, .tab-count, .scope-chip, .sha-pill, .sm-count, .repo-label-pill,
+         .desk-repo-badge, .desk-key-badge, .desk-col-count, .desk-col-dot, .desk-avatar, .desk-prio,
+         .desk-dev-pill, .desk-gantt-bar, .desk-card-move button, .prio-seg, .prio-seg .prio-btn) { border-radius: 0; }
 
-  & :is(.card, section.set, .box, .tile, .kpi, .gbox, .sidebar-section, .cache-card,
-         .mesh-card, .id-self-card, .id-app-card, .profile-card, .topo-wrap, .topo-inspector,
-         .cmd-card, .diff-card, .acl-matrix-wrap, .jj-stack-card, .probe-card, .theme-card,
-         .id-kpi, .id-box, .id-drawer, .channel-card, .closure-panel, .telemetry-box, .file-box,
-         .issue-box, .readme-box, .checks-box, .tcard, .ns-drawer, .site-palette, .modal-card,
-         .repo-book-sidebar) {
+  & :is(.card, section.set, .box, .tile, .kpi, .gbox, .sidebar-section, .cache-card, .code-wrap, .repo-stats-bar,
+         .mesh-card, .id-self-card, .id-app-card, .profile-card, .topo-wrap, .topo-inspector, .symbol-outline,
+         .cmd-card, .diff-card, .acl-matrix-wrap, .jj-stack-card, .probe-card, .theme-card, .tofu-box,
+         .id-kpi, .id-box, .id-drawer, .channel-card, .closure-panel, .telemetry-box, .file-box, .log-bar, .log-view,
+         .issue-box, .readme-box, .checks-box, .tcard, .ns-drawer, .site-palette, .modal-card, .drop-zone, .code-viewer,
+         .token-banner, .alert-banner, .cred-banner, .warn-note, .bulk-bar, .preview-box, .sim-result, .health-item,
+         .repo-book-sidebar, .desk-project-card, .desk-col, .desk-card, .desk-choice, .desk-repo-picker,
+         .desk-drawer, .desk-comment, .desk-cal-day, .desk-code, .desk-gantt-track) {
     border-radius: 0;
     border-color: var(--line);
     background-color: var(--raised);
   }
   & :is(.gate-identity > section, section.set, .gbox, .id-box, .site-palette, .modal-card, .theme-card.on,
-         .box, .file-box, .readme-box, .issue-box, .checks-box, .profile-card, .cast-list,
-         .id-self-card, .cache-card, .mesh-card, .kpi, .id-kpi, .tile, .sidebar-section) {
+         .box, .file-box, .readme-box, .issue-box, .checks-box, .profile-card, .cast-list, .probe-card,
+         .id-self-card, .id-app-card, .cache-card, .mesh-card, .kpi, .id-kpi, .tile, .sidebar-section,
+         .topo-wrap, .topo-inspector, .acl-matrix-wrap, .channel-card, .closure-panel, .id-drawer,
+         .desk-project-card, .desk-col, .desk-card, .desk-drawer) {
     position: relative;
     &::after {
       content: "";
@@ -426,7 +454,7 @@
     background-size: 9px 1px, 1px 9px;
     background-repeat: no-repeat;
   }
-  & :is(section.set > h3, .bh, .gbox-head, .sidebar-head, .cmd-card .ch, .id-box-head, .readme-head, .site-palette-group) {
+  & :is(section.set > h3, .bh, .gbox-head, .sidebar-head, .cmd-card .ch, .id-box-head, .readme-head, .site-palette-group, .desk-col-head, .desk-drawer-head) {
     font-weight: 600;
     text-transform: uppercase;
     color: var(--primary);
@@ -482,18 +510,18 @@
   }
   --lit-line: linear-gradient(var(--primary) 0 0);
   --ts-spill: radial-gradient(ellipse 100% 50% at left, var(--hover), transparent);
-  & :is(.cast-row, .id-row, .it, .flex-item, .gbox-row, .issue-row, .site-account .item, .pick-item):is(:hover, :focus-within) {
+  & :is(.cast-row, .id-row, .it, .flex-item, .gbox-row, .issue-row, .site-account .item, .pick-item, .desk-backlog-row, .desk-repo-opt, .desk-check-row):is(:hover, :focus-within) {
     background-image: var(--lit-line), var(--ts-spill);
     background-size: 2px 100%, min(155px, 60%) 100%;
     background-repeat: no-repeat;
   }
   & :is(.band .title, .repo-title-name, .id-title, .site-palette-head, .cast-tree h3) > svg,
   & :is(.site-account .item, .btn, .gbtn, .id-btn, .iconbtn, .site-search-btn, .pick-item):is(:hover, :focus-visible):not(.primary, :disabled) > svg,
-  & :is(.cast-folder.on, .ns-tree-row.on, .id-side-link.on, .sm-item.active, .repo-book-row.on) > svg {
+  & :is(.cast-folder.on, .ns-tree-row.on, .sm-item.active, .repo-book-row.on, .tree-file.active, .tree-dir.active > summary) > svg {
     filter: drop-shadow(0 0 4px var(--line-strong));
   }
   & :is(.account-caption, .site-palette-group, .cast-tree h3, .tree-head, .ns-tree-title)::after,
-  & :is(.seg .on, .fpill.on, .gbtn.on, .cast-folder.on, .id-side-link.on, .sm-item.active) {
+  & :is(.seg .on, .fpill.on, .gbtn.on, .cast-folder.on, .sm-item.active, .tree-file.active) {
     text-shadow: 0 0 9px var(--line-strong);
   }
   & .site-palette-head:focus-within {
@@ -503,15 +531,17 @@
     background-position: bottom;
     background-repeat: no-repeat;
   }
-  & :is(input:not([type=checkbox],[type=radio],[type=range]), textarea, select):focus-visible {
+  & :is(input:not([type=checkbox],[type=radio],[type=range]), textarea, select):is(:focus, :focus-visible) {
+    border-color: var(--primary);
     caret-color: var(--primary);
     box-shadow: inset 0 -2px var(--primary), 0 0 12px var(--line);
   }
-  & :is(.tile, .cache-card, .mesh-card, .kpi, .id-app-card, .theme-card, .probe-card):hover {
+  & :is(.tile, .cache-card, .mesh-card, .kpi, .id-app-card, .theme-card, .probe-card, .desk-project-card, .desk-card):hover {
     border-color: var(--line-strong);
   }
   & :is(.theme-card.on, .fpill.on, .seg .on, .gbtn.on, .repo-book-row.on, .ns-tree-row.on,
-         .id-side-link.on, .site-palette-item.active, .cast-folder.on, .sm-item.active) {
+         .tree-file.active, .tree-dir.active > summary, .site-palette-item.active, .cast-folder.on,
+         .sm-item.active, .desk-choice.on, .desk-repo-opt.on, .prio-seg .prio-btn.on:not(.prio-high, .prio-urgent)) {
     color: var(--primary);
     background: var(--lit-line) left / 3px 100% no-repeat, var(--secondary-container);
     border-color: var(--primary);
@@ -589,8 +619,8 @@
   & :is(.bar, .meter, .rad-seeds-bar) {
     mask-image: repeating-linear-gradient(90deg, black 0 7px, transparent 7px 9px);
   }
-  & :is(.site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu, .cli-panel) {
-    background: var(--raised);
+  & :is(.site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu, .cli-panel, .ws-pop) {
+    background: var(--menu-surface);
     border-color: var(--line-strong);
     border-top-color: var(--primary);
     border-radius: 0;
@@ -648,7 +678,9 @@
     background-color 200ms var(--m3-standard), color 200ms var(--m3-standard), box-shadow 230ms var(--m3-standard);
 
   & :is(.card, .theme-card, .set, .box, .tile, .gbox, .kpi, .id-kpi, .site-palette, .modal-card,
-         .profile-card, .id-box, .cast-tree, .cast-list, .ns-tree-panel, .file-box, .readme-box) {
+         .profile-card, .id-box, .cast-tree, .cast-list, .ns-tree-panel, .file-box, .readme-box,
+         .cache-card, .mesh-card, .probe-card, .id-self-card, .id-app-card, .topo-wrap, .topo-inspector,
+         .desk-project-card, .desk-col, .desk-card, .desk-drawer) {
     corner-shape: superellipse(1.35);
   }
   & header { border-bottom-color: transparent; }
@@ -732,11 +764,13 @@
     background-color: var(--primary-container);
     color: var(--on-container);
   }
-  & header.site-rail .site-account[open] summary {
+  & header.site-rail .site-account:is([open], :has([aria-current=page])) summary {
     background: var(--primary);
     color: var(--on-primary);
+    outline-color: var(--on-primary);
   }
-  & header.site-rail .site-account[open] summary svg { color: var(--on-primary); }
+  & header.site-rail .site-account:is([open], :has([aria-current=page])) summary svg { color: var(--on-primary); }
+  & header.site-rail .rail-collapse-btn { border-radius: var(--button-radius); }
   & header nav .on:focus-visible { outline-color: var(--on-primary); }
   & header .site-switch-btn:hover { background: var(--panel); }
   & :is(header .site-account summary, .iconbtn, .id-app-ico, .id-avatar, .repo-rss-btn, .ns-icon-btn) {
@@ -771,12 +805,15 @@
   }
   & .tabs .on::after, & .cast-switch button[aria-pressed=true]::after { transform: none; }
   & .cast-switch button::after { inset-inline: 0; }
-  & :is(.card, section.set, .box, .tile, .kpi, .gbox, .sidebar-section, .cache-card,
-         .mesh-card, .id-self-card, .id-app-card, .profile-card, .topo-wrap, .topo-inspector,
-         .cmd-card, .diff-card, .repo-book-sidebar, .acl-matrix-wrap, .jj-stack-card,
+  & :is(.card, section.set, .box, .tile, .kpi, .gbox, .sidebar-section, .cache-card, .code-wrap, .repo-stats-bar,
+         .mesh-card, .id-self-card, .id-app-card, .profile-card, .topo-wrap, .topo-inspector, .symbol-outline,
+         .cmd-card, .diff-card, .repo-book-sidebar, .acl-matrix-wrap, .jj-stack-card, .tofu-box, .log-bar, .log-view,
          .probe-card, .md-code-wrap, .id-kpi, .id-box, .id-drawer, .channel-card, .closure-panel, .telemetry-box,
-         .file-box, .issue-box, .readme-box, .checks-box, .tcard, .ns-drawer, .cast-list,
-         .cachecard, .org-header, .ns-tree-panel, .cast-tree, .settings-menu, .ns-subcard) {
+         .file-box, .issue-box, .readme-box, .checks-box, .tcard, .ns-drawer, .cast-list, .drop-zone, .code-viewer,
+         .org-header, .ns-tree-panel, .cast-tree, .settings-menu, .ns-subcard, .global-search-bar, .bulk-bar,
+         .preview-box, .sim-result, .health-item, .token-banner, .alert-banner, .cred-banner, .warn-note,
+         .desk-project-card, .desk-col, .desk-card, .desk-choice, .desk-repo-picker, .desk-drawer, .desk-comment,
+         .desk-cal-day, .desk-code, .desk-gantt-track) {
     border-color: transparent;
     border-radius: var(--site-radius-large);
     background-color: var(--raised);
@@ -786,7 +823,7 @@
   & .profile-identity { border-color: transparent; }
   & :is(.modal-card, .site-palette, .theme-card) { border-radius: var(--site-radius-large); }
   & :is(section.set > h3, .bh, .gbox-head, .sidebar-head, .cmd-card .ch, .id-box-head, .readme-head,
-         .issue-box-head, .file-box-head, .cast-switch, .ns-drawer-head, .cli-head) {
+         .issue-box-head, .file-box-head, .cast-switch, .ns-drawer-head, .desk-col-head, .desk-drawer-head) {
     background: var(--panel);
     border-color: transparent;
     border-start-start-radius: inherit;
@@ -862,16 +899,16 @@
   }
   & :is(.box, .set, .gbox) :is(.tile, .probe-card, .box) { background-color: var(--panel); }
   & .theme-card { background: var(--panel); border-color: transparent; }
-  & :is(a.tile, a.card, .ns-subcard, .id-app-card, .probe-card, .theme-card):hover {
+  & :is(a.tile, a.card, .ns-subcard, .id-app-card, .probe-card, .theme-card, .desk-project-card, .desk-card):hover {
     background-color: var(--secondary-container);
     border-color: transparent;
     box-shadow: var(--m3-lift);
   }
-  & :is(.it, .id-row, .gbox-row, .cast-row, .flex-item, .profile-card, .profile-rail,
-         .ns-tree-panel, .cast-subtree, .repo-book-index, .ns-tree-row, .id-side-link, .tree-head, .profile-meta) {
+  & :is(.it, .id-row, .gbox-row, .cast-row, .flex-item, .profile-card, .profile-rail, .desk-backlog-row, .desk-repo-opt,
+         .ns-tree-panel, .cast-subtree, .repo-book-index, .ns-tree-row, .tree-head, .profile-meta) {
     border-color: transparent;
   }
-  & :is(.it, .id-row, .gbox-row, .cast-row, .flex-item, .cast-folder, .ns-tree-row, .id-side-link) {
+  & :is(.it, .id-row, .gbox-row, .cast-row, .flex-item, .cast-folder, .ns-tree-row, .tree-file, .desk-backlog-row, .desk-repo-opt) {
     transition: background-color 180ms var(--m3-standard), color 180ms var(--m3-standard);
     &:hover { background-color: var(--hover); }
   }
@@ -893,7 +930,7 @@
     color: var(--on-container);
   }
   & :is(.btn, .gbtn, .id-btn, button).ghost, & .repo-rss-btn, & .split-btn-act,
-  & :is(.pill, .chip, .key, .topic-pill, .hash-pill, .id-chip, .repo-label-pill, .scope-chip, .id-cnt),
+  & :is(.pill, .chip, .key, .topic-pill, .hash-pill, .id-chip, .repo-label-pill, .scope-chip, .cast-tag, .obs-chip, .holder, .desk-repo-badge, .desk-key-badge, .desk-dev-pill),
   & :is(details.reveal, details.menu) > summary, & details.reveal > .panel, & label.choice {
     border-color: transparent;
   }
@@ -945,8 +982,8 @@
     box-shadow: none;
     border-radius: var(--button-radius);
   }
-  & :is(.theme-card.on, .repo-book-row.on, .id-side-link.on, .ns-tree-row.on, .cast-folder.on,
-         .sm-item.active, .pick-item[aria-selected=true], .account-choice[aria-pressed=true]) {
+  & :is(.theme-card.on, .repo-book-row.on, .ns-tree-row.on, .tree-file.active, .tree-dir.active > summary, .cast-folder.on,
+         .sm-item.active, .pick-item[aria-selected=true], .account-choice[aria-pressed=true], .desk-choice.on, .desk-repo-opt.on) {
     background: var(--primary-container);
     color: var(--on-container);
     border-color: transparent;
@@ -960,7 +997,7 @@
     background-color: var(--secondary-container); color: var(--on-secondary); border-color: transparent;
   }
   & :is(.account-appearance .account-choice, .theme-card) { border-color: transparent; }
-  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-sample, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
+  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-sample, .account-appearance .account-shuffle, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
   & :is(.account-modes, .account-nav-mode, .account-zoom, .account-choice) { border-radius: var(--site-radius); }
   & :is(.account-modes, .account-nav-mode) [aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
   & .account-styles .account-choice[aria-pressed=true] .account-sample { background-color: var(--raised); }
@@ -968,7 +1005,7 @@
   & .site-account > div hr.acct-sep { border-color: transparent; }
   & .theme-card.on:hover { background-color: var(--primary-container); }
   & .theme-card.on :is(.theme-card-head b, .theme-card-desc) { color: inherit; }
-  & :is(.repo-book-row, .id-side-link, .pick-item, .ns-tree-row, .cast-folder, .sm-item) { border-radius: var(--button-radius); }
+  & :is(.repo-book-row, .pick-item, .ns-tree-row, .tree-file, .cast-folder, .sm-item) { border-radius: var(--button-radius); }
   & :is(.btn, .gbtn, .id-btn, button.primary, button.ghost, button.danger, button.small, button[type=submit], .fpill, .seg > *,
          header nav > *, .site-switch-btn, .site-search-btn, .theme-card, .account-choice, .id-app-card, a.tile, .iconbtn,
          .branch-btn, .addfile-btn, .clone-pop > summary, details.reveal > summary, details.menu > summary) {
@@ -1034,14 +1071,18 @@
     border-radius: var(--button-radius);
     & > :is(i, span) { border-radius: inherit; }
   }
-  & :is(.site-palette, .modal-card, .site-account > div, .pick-menu, details.menu > div, .cli-panel,
+  & :is(.site-palette, .modal-card, .site-account > div, .pick-menu, details.menu > div, .cli-panel, .ws-pop,
          .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu) {
     border-color: transparent;
     background-color: var(--menu-surface);
     box-shadow: var(--popup-shadow);
   }
-  & :is(.site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu) {
+  & :is(.site-account > div, .pick-menu, details.menu > div, .branch-menu, .goto-file-menu, .addfile-menu, .clone-menu, .ws-pop) {
     border-radius: var(--site-radius-large);
+  }
+  & .desk-proj-select, & .copy-row, & .url-row, & .cidr-row, & .detail-path-bar, & .id-secret-line {
+    background-color: var(--field);
+    border-color: transparent;
   }
   & .site-palette-head { background: var(--field); border-color: transparent; }
   & .site-palette-item.active :is(svg, .site-palette-desc, .site-palette-meta) { color: var(--on-secondary); }
@@ -1125,7 +1166,7 @@
     &:is(:hover, :focus-visible) { color: var(--fg); background-color: var(--px-select); }
     &.on { background-color: var(--px-ink); color: var(--px-paper); }
   }
-  & :is(.site-search-btn, .site-nav-toggle, .site-account > summary, .site-switch-btn):is(:hover, :focus-visible),
+  & :is(.site-search-btn, .site-nav-toggle, .site-account > summary, .site-switch-btn, .rail-collapse-btn, .acct-back-btn, .rail-signin):is(:hover, :focus-visible),
   & .site-account[open] > summary {
     background-color: var(--px-select);
     color: var(--px-ink);
@@ -1176,7 +1217,7 @@
     outline-offset: 2px;
   }
   & :is(header nav, .seg, .tabs, .cast-switch, .site-account, .site-palette-list) :focus-visible { outline-offset: -3px; }
-  & :is(header nav .on, .account-choice[aria-pressed=true]):focus-visible {
+  & :is(header:not(.site-rail) nav .on, .account-choice[aria-pressed=true]):focus-visible {
     outline-color: var(--px-paper);
     outline-offset: -4px;
   }
@@ -1189,7 +1230,7 @@
   }
   & .site-palette-item mark { border-radius: 2px; }
   & :is(.site-palette-item.active, .site-account .item:is(:hover, :focus-visible)) > svg { color: var(--px-ink); }
-  & :is(.gate-identity > section, .id-self-card, .tile, .kpi, .id-kpi, .cache-card, a.cachecard,
+  & :is(.gate-identity > section, .id-self-card, .tile, .kpi, .id-kpi, .cache-card, .probe-card, .desk-project-card,
          .mesh-card, .theme-card.on, .profile-avatar, .ns-subcard, .id-app-card, .site-palette-group, .account-caption) {
     --px-block: linear-gradient(var(--px-tile) 0 0);
     background-image: var(--px-block), var(--px-block), var(--px-block), var(--px-block),
@@ -1198,23 +1239,23 @@
     background-size: 4px 4px, 2px 2px, 2px 2px, 2px 2px, min(48%, 100px) 48px;
     background-repeat: no-repeat;
   }
-  & :is(a.tile, .ns-subcard, a.cachecard, .cache-card, .mesh-card, .id-app-card, .theme-card):is(:hover, :focus-within) {
+  & :is(a.tile, .ns-subcard, .cache-card, .mesh-card, .probe-card, .id-app-card, .theme-card, .desk-project-card, .desk-card):is(:hover, :focus-within) {
     --px-block: linear-gradient(var(--px-ink) 0 0);
     background-position: right 5px top 9px, right 13px top 15px, right 5px top 20px, right 17px top 24px, top right;
     background-color: var(--px-select);
     border-color: var(--px-ink);
   }
   & .empty-state > svg { color: var(--px-ink); opacity: 1; }
-  & :is(.cast-folder, .ns-tree-row, .id-side-link, .sm-item, .repo-book-row):is(.on,.active) {
+  & :is(.cast-folder, .ns-tree-row, .sm-item, .repo-book-row, .tree-file, .tree-dir.active > summary, .desk-choice, .desk-repo-opt):is(.on,.active) {
     background-color: var(--px-select);
     color: var(--px-ink);
     box-shadow: none;
   }
   --px-rail: linear-gradient(var(--px-tile) 0 12%, transparent 12% 20%, var(--px-ink) 20% 80%, transparent 80% 88%, var(--px-tile) 88%);
   & :is(.cast-row, .id-row, .it, .flex-item, .gbox-row, .dash-repo-item, .issue-row, .file-row, tr.open-row,
-         .site-account .item, .pick-item, .branch-item, .goto-file-item):is(:hover, :focus-within),
+         .site-account .item, .pick-item, .branch-item, .goto-file-item, .desk-backlog-row, .desk-repo-opt):is(:hover, :focus-within),
   & .site-palette-item.active, & .pick-item[aria-selected=true],
-  & :is(.cast-folder, .ns-tree-row, .id-side-link, .sm-item, .repo-book-row):is(.on,.active) {
+  & :is(.cast-folder, .ns-tree-row, .sm-item, .repo-book-row, .tree-file, .tree-dir.active > summary):is(.on,.active) {
     background-image: var(--px-rail), radial-gradient(ellipse 100% 50% at left, var(--px-wash), transparent);
     background-size: 3px 22px, min(160px, 65%) 100%;
     background-position: left center;
@@ -1233,7 +1274,7 @@
     color: var(--px-ink);
     font-weight: 700;
   }
-  & header > a::after {
+  & header > a::after, & header.site-rail .rail-brand::after {
     content: "";
     position: absolute;
     right: 4px;
@@ -1253,10 +1294,10 @@
   & header.site-rail nav > :is(a, button).on svg { color: var(--px-ink); }
   @media (max-width: 640px) { & header > a::after { display: none; } }
   & :is(.fpill, .live-pill) { border-radius: var(--site-radius); }
-  & :is(.pill, .chip, .tag-chip, .key, .topic-pill, .tabs .count, .id-chip, .ns-tree-cnt, .ns-tree-badge, .id-cnt, .site-palette-here) {
+  & :is(.pill, .chip, .tag-chip, .key, .topic-pill, .tabs .count, .id-chip, .ns-tree-cnt, .ns-tree-badge, .site-palette-here, .cast-tag, .obs-chip, .holder, .desk-repo-badge, .desk-key-badge, .desk-col-count, .desk-prio, .desk-dev-pill) {
     border-radius: var(--site-radius-small);
   }
-  & :is(section.set > h3, .bh, .gbox-head, .id-box-head, .cast-switch, .cmd-card .ch, .file-box-head, .issue-box-head) {
+  & :is(section.set > h3, .bh, .gbox-head, .id-box-head, .cast-switch, .cmd-card .ch, .file-box-head, .issue-box-head, .desk-col-head, .desk-drawer-head) {
     background-image: repeating-linear-gradient(var(--px-tile) 0 4px, transparent 4px 8px),
       linear-gradient(90deg, transparent, var(--px-wash));
     background-size: 4px 100%, min(40%, 140px) 100%;
@@ -1273,7 +1314,7 @@
     mask-image: var(--px-grid);
   }
   & :is(.site-account > div, .site-palette, .modal-card, .pick-menu, details.menu > div, .branch-menu,
-         .goto-file-menu, .addfile-menu, .clone-menu, .cli-panel) {
+         .goto-file-menu, .addfile-menu, .clone-menu, .cli-panel, .ws-pop, .desk-drawer) {
     border-color: var(--line-strong);
   }
   & :is(.site-palette, .ns-depth-seg .on) { box-shadow: none; }
@@ -1309,12 +1350,11 @@
 
 /* Frost only the transient surfaces. Opaque colors remain the fallback. */
 :root {
-  --glass-base: var(--raised);
+  --glass-base: var(--menu-surface);
   --glass-shine: radial-gradient(ellipse 50% 30px at top, var(--light-wash), transparent);
   --glass-rim: linear-gradient(90deg, transparent, var(--light-rim), transparent);
-  &[data-style="material"] { --glass-base: var(--menu-surface); }
   & :is(.site-account[open] > div, .pick-menu, details.menu[open] > div, .branch-menu,
-         .goto-file-menu, .addfile-menu, .clone-menu) {
+         .goto-file-menu, .addfile-menu, .clone-menu, .ws-pop) {
     background-image: var(--glass-rim), var(--glass-shine);
     background-size: 100% 1px, 100% 100%;
     background-repeat: no-repeat;
@@ -1339,7 +1379,7 @@
         backdrop-filter: blur(3px);
       }
       & :is(.site-account[open] > div, .pick-menu, details.menu[open] > div, .branch-menu,
-             .goto-file-menu, .addfile-menu, .clone-menu) {
+             .goto-file-menu, .addfile-menu, .clone-menu, .ws-pop) {
         background-color: color-mix(in srgb, var(--glass-base) 92%, transparent);
         backdrop-filter: blur(12px);
       }
@@ -1383,7 +1423,7 @@
   .site-account summary::after { transition: rotate 180ms ease-out; }
   .site-account[open] summary::after { rotate: 180deg; }
   @container site-header (max-width: 727px) {
-    header > nav { animation: var(--popup); transform-origin: top; }
+    header:not(.site-rail) > nav { animation: var(--popup); transform-origin: top; }
   }
   .iconbtn.done svg { animation: checked 320ms cubic-bezier(.25, 1.6, .5, 1); }
   .iconbtn.failed svg { animation: copy-denied 260ms ease-out; }
@@ -1430,7 +1470,7 @@
       animation: ts-decode 240ms var(--ts-ease) backwards;
       animation-delay: min(160ms, calc(var(--i, 0) * 18ms));
     }
-    & :is(.kpi .val, .id-kpi-val, header > a) { animation: ts-register 380ms var(--ts-ease); }
+    & :is(.kpi .val, .id-kpi-val, header > a, header.site-rail .rail-brand) { animation: ts-register 380ms var(--ts-ease); }
     & :is([data-ts-light], [data-ts-swap])::before { animation: ts-pulse 460ms linear; }
     & :is([data-ts-frame], [data-ts-swap]) {
       position: relative;
@@ -1448,7 +1488,7 @@
     }
     & [data-ts-light] [data-ts-frame]::after,
     & [data-ts-light][data-ts-frame]::after { animation: none; }
-    & header > a[data-ts-swap]::after {
+    & :is(header > a, header.site-rail .rail-brand)[data-ts-swap]::after {
       content: var(--ts-site, "案内") / "";
       font: 500 11px/24px var(--ts-jp);
       letter-spacing: 1px;
@@ -1491,8 +1531,8 @@
       & details.cli-popover > .cli-panel { position: relative; inset: auto; }
     }
     & :is(.site-palette, .modal-card, .panel-exit, .site-account[open] > div, details.menu[open] > div,
-           .pick-menu, .branch-menu, .clone-menu, .goto-file-menu, .addfile-menu,
-           .site-nav-toggle[aria-expanded=true] + nav, .id-drawer, .ns-drawer,
+           .pick-menu, .branch-menu, .clone-menu, .goto-file-menu, .addfile-menu, .ws-pop,
+           .site-nav-toggle[aria-expanded=true] + nav, .id-drawer, .ns-drawer, .desk-drawer,
            .settings-menu, .repo-home-sidebar-top, .tree-sidebar, .ns-tree-panel,
            .repo-book-index, .addfile-drawer, .theme-card.on > .sw-tsugumori,
            .topo-inspector, .symbol-outline, .cast-tree, details.reveal[open] > .panel) {
@@ -1636,7 +1676,7 @@
     & :is(.pick-menu, .branch-menu, .goto-file-menu, .addfile-menu) {
       transform-origin: top;
     }
-    & :is(.site-account[open] > div, details.menu[open] > div, .clone-menu) { transform-origin: top right; }
+    & :is(header:not(.site-rail) .site-account[open] > div, details.menu[open] > div, .clone-menu) { transform-origin: top right; }
     & .panel-exit {
       background: var(--menu-surface);
       border-radius: var(--site-radius-large);
@@ -1660,7 +1700,7 @@
       animation-play-state: running, paused;
     }
     & .site-palette-backdrop[open]::before, & .modal-backdrop[open] { animation: m3-scrim 200ms ease-out; }
-    & :is(.id-drawer, .ns-drawer) { --enter: m3-drawer 380ms var(--m3-out); }
+    & :is(.id-drawer, .ns-drawer, .desk-drawer) { --enter: m3-drawer 380ms var(--m3-out); }
     & :is(.cast-row, .flex-item, .id-row, .site-palette-item, .site-account[open] .account-styles .account-choice,
            .site-account[open] .item, .pick-item, details.reveal[open] > .panel .choice):nth-child(-n+6) {
       animation: m3-rise 320ms var(--m3-out) backwards;
@@ -1668,8 +1708,8 @@
       &:nth-child(3) { animation-delay: 48ms; }
       &:nth-child(n+4) { animation-delay: 72ms; }
     }
-    & .hue-swatch { transition: var(--m3-interaction); }
-    & .hue-swatch:is(:hover, .on) { scale: 1.1; border-radius: 9px; }
+    & :is(.hue-swatch, .account-hue-dot) { transition: var(--m3-interaction); }
+    & :is(.hue-swatch, .account-hue-dot):is(:hover, .on, [aria-pressed=true]) { scale: 1.1; border-radius: 9px; }
     & .hue-slider::-webkit-slider-thumb { transition: scale 260ms var(--m3-spatial); }
     & .hue-slider::-moz-range-thumb { transition: scale 260ms var(--m3-spatial); }
     & .hue-slider:active::-webkit-slider-thumb { scale: 1.6 1.1; }
@@ -1683,7 +1723,7 @@
     }
   }
   /* Keep the moving fill behind every label in the group. */
-  :root[data-style="material"] :is(header nav, .seg, .filter-pills, .account-modes, .account-nav-mode) {
+  :root[data-style="material"] :is(header:not(.site-rail) nav, .seg, .filter-pills, .account-modes, .account-nav-mode) {
     isolation: isolate;
     & > :is(button, a) {
       position: relative;
@@ -1776,11 +1816,11 @@
     }
     & :is(.empty-state, .site-palette-empty):hover > svg,
     & :is(.kpi, .id-kpi):hover :is(.val, .id-kpi-val) { animation: pixel-tap 320ms steps(3); }
-    & header > a::after { animation: pixel-blink 3400ms steps(1) infinite; }
+    & :is(header > a, header.site-rail .rail-brand)::after { animation: pixel-blink 3400ms steps(1) infinite; }
     & :is(.bar, .meter, .rad-seeds-bar, .seg-bar, .lang-bar) > i { animation: pixel-form 330ms steps(12); }
     & :is(.btn, .id-btn, .gbtn, button.primary, button.ghost, button.small, button.danger, .iconbtn, .fpill,
            button[type=submit], .branch-btn, .addfile-btn, .clone-pop > summary, .site-account > summary, .repo-rss-btn,
-           .site-search-btn, .site-switch-btn, .account-choice, details.reveal > summary, header nav button) {
+           .site-search-btn, .site-switch-btn, .rail-collapse-btn, .acct-back-btn, .rail-signin, .account-choice, details.reveal > summary, header nav :is(a, button)) {
       transition: background-color 140ms steps(3), color 140ms steps(3), translate 100ms steps(2);
       &:active:not(:disabled) { translate: 0 2px; }
     }

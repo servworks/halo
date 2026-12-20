@@ -45,7 +45,7 @@ impl HaloWebPlugin for VecoWebPlugin {
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
-            "new-repo" | "new-org" => "profile",
+            "new-repo" | "new-org" => "explore",
             section => section,
         }
     }
@@ -61,16 +61,16 @@ impl HaloWebPlugin for VecoWebPlugin {
         }
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, _is_admin: bool) -> Vec<(String, String, String)> {
         vec![
             (
                 "new-repo".to_owned(),
-                "New Repository".to_owned(),
+                "New repository".to_owned(),
                 "repo".to_owned(),
             ),
             (
                 "new-org".to_owned(),
-                "New Organization".to_owned(),
+                "New organization".to_owned(),
                 "org".to_owned(),
             ),
         ]

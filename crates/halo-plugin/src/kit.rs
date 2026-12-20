@@ -1131,7 +1131,7 @@ pub fn FlashBanner(flash: Option<Flash>, on_dismiss: EventHandler<()>) -> Elemen
     rsx! {
         div { class: "{cls}",
             span { "{f.message}" }
-            button { class: "ghost small", onclick: move |_| on_dismiss.call(()), "dismiss" }
+            button { r#type: "button", class: "ghost small", onclick: move |_| on_dismiss.call(()), "Dismiss" }
         }
     }
 }
@@ -1201,21 +1201,6 @@ pub fn ConfirmButton(
     }
 }
 
-fn close_account_menus() {
-    use wasm_bindgen::JsCast;
-    if let Some(doc) = web_sys::window().and_then(|w| w.document())
-        && let Ok(list) = doc.query_selector_all("details.site-account[open]")
-    {
-        for i in 0..list.length() {
-            if let Some(node) = list.item(i)
-                && let Ok(el) = node.dyn_into::<web_sys::Element>()
-            {
-                let _ = el.remove_attribute("open");
-            }
-        }
-    }
-}
-
 fn nav_icon_for(tab_id: &str) -> &'static str {
     match tab_id {
         "hive" | "devices" | "cluster" => "server",
@@ -1233,11 +1218,13 @@ fn nav_icon_for(tab_id: &str) -> &'static str {
         "edges" => "branch",
         "posture" => "shield",
         "topology" => "fork",
-        "persons" | "groups" => "users",
-        "oauth2" | "ssh" | "keys" | "tokens" => "key",
+        "persons" | "profile" => "user",
+        "groups" => "users",
+        "oauth2" => "shield",
+        "ssh" | "keys" | "tokens" => "key",
+        "artifacts" => "activity",
         "service_accounts" => "bot",
         "system" | "settings" => "settings",
-        "profile" => "user",
         "issues" => "issue",
         "patches" => "pr",
         "explore" => "globe",
@@ -1457,6 +1444,9 @@ pub fn Header(
                     class: "acct-back-btn",
                     "data-keep-open": "1",
                     aria_label: "Back to account menu",
+                    onmounted: move |ev| async move {
+                        let _ = ev.set_focus(true).await;
+                    },
                     onclick: move |e| {
                         e.stop_propagation();
                         acct_sub.set(false);
@@ -1494,9 +1484,8 @@ pub fn Header(
                             button {
                                 r#type: "button",
                                 class: "item",
-                                aria_current: if active_tab == k { "page" },
+                                aria_current: if active_tab == k || active_section == k { "page" },
                                 onclick: move |_| {
-                                    close_account_menus();
                                     mobile_open.set(false);
                                     on_tab.call(k.clone());
                                 },
@@ -1504,6 +1493,7 @@ pub fn Header(
                                     "ssh" | "sshkeys" | "tokens" | "keys" => "key",
                                     "stars" => "star",
                                     "search" => "search",
+                                    "artifacts" => "activity",
                                     "admin" | "ops" | "inspector" => "shield",
                                     "mirrors" | "radicle" => "repo",
                                     _ => "settings",
@@ -1537,6 +1527,7 @@ pub fn Header(
                     href: "/",
                     onclick: move |e| {
                         e.prevent_default();
+                        mobile_open.set(false);
                         on_tab.call(first_tab.clone());
                     },
                     "{title}"
@@ -1578,8 +1569,8 @@ pub fn Header(
                         title: "Command palette (Ctrl+K or /)",
                         aria_label: "Open command palette",
                         onclick: move |_| on_open_palette.call(()),
-                        Icon { name: "search".to_owned(), size: 13 }
-                        span { "Search" }
+                        Icon { name: "search".to_owned(), size: 14 }
+                        span { class: "label", "Search" }
                         kbd { "Ctrl K" }
                     }
                     if !user_label.is_empty() {
@@ -1598,7 +1589,7 @@ pub fn Header(
                                                     class: "item",
                                                     aria_current: if active_tab == k { "page" },
                                                     onclick: move |_| {
-                                                        close_account_menus();
+                                                        mobile_open.set(false);
                                                         on_tab.call(k.clone());
                                                     },
                                                     Icon { name: cicon.clone(), size: 14 }
@@ -1613,7 +1604,9 @@ pub fn Header(
                         details {
                             class: "site-account",
                             ontoggle: move |_| {
-                                acct_sub.set(false);
+                                if *acct_sub.peek() {
+                                    acct_sub.set(false);
+                                }
                             },
                             summary { aria_label: "{user_label} account", title: "Account & Looks",
                                 Icon { name: "user".to_owned(), size: 18 }
@@ -1644,7 +1637,10 @@ pub fn Header(
         if mobile_open() {
             div {
                 class: "rail-backdrop",
-                onclick: move |_| mobile_open.set(false),
+                onclick: move |e| {
+                    e.stop_propagation();
+                    mobile_open.set(false);
+                },
             }
         }
         header { class: if rail_collapsed { "site-rail collapsed" } else { "site-rail" },
@@ -1730,7 +1726,6 @@ pub fn Header(
                                             class: "item",
                                             aria_current: if active_tab == k { "page" },
                                             onclick: move |_| {
-                                                close_account_menus();
                                                 mobile_open.set(false);
                                                 on_tab.call(k.clone());
                                             },
@@ -1762,7 +1757,9 @@ pub fn Header(
                     details {
                         class: "site-account rail-account",
                         ontoggle: move |_| {
-                            acct_sub.set(false);
+                            if *acct_sub.peek() {
+                                acct_sub.set(false);
+                            }
                         },
                         summary { aria_label: "{user_label} account", title: "{user_label}",
                             Icon { name: "user".to_owned(), size: 16 }
@@ -2085,6 +2082,8 @@ pub fn SshKeysPanel(transport: BrowserTransport, on_flash: EventHandler<Flash>) 
                 }
                 div { class: "tb", style: "margin-top: 10px;",
                     button {
+                        r#type: "button",
+                        class: "primary",
                         onclick: move |_| {
                             let client = t_add.clone();
                             let req = CreateSshKeyReq {
@@ -2107,37 +2106,43 @@ pub fn SshKeysPanel(transport: BrowserTransport, on_flash: EventHandler<Flash>) 
                     }
                 }
                 if keys().is_empty() {
-                    div { class: "empty", "No SSH keys registered." }
+                    EmptyState {
+                        icon: "key".to_owned(),
+                        title: "No SSH keys registered".to_owned(),
+                        hint: "Add a public SSH key above to authenticate over Git or SSH.".to_owned(),
+                    }
                 } else {
-                    table {
-                        thead {
-                            tr { th { "Title" } th { "Fingerprint" } th { "Type" } th { "" } }
-                        }
-                        tbody {
-                            for k in keys() {
-                                {
-                                    let id = k.id.clone();
-                                    let client = transport.clone();
-                                    rsx! {
-                                        tr {
-                                            td { "{k.title}" }
-                                            td { code { "{k.fingerprint}" } }
-                                            td { "{k.key_type}" }
-                                            td { class: "num",
-                                                ConfirmButton {
-                                                    label: "Delete".to_owned(),
-                                                    on_confirm: move |_| {
-                                                        let del_id = id.clone();
-                                                        let c = client.clone();
-                                                        spawn(async move {
-                                                            match c.delete_ssh_key(&del_id).await {
-                                                                Ok(res) => {
-                                                                    keys.write().retain(|x| x.id != del_id);
-                                                                    on_flash.call(Flash::success(res.message));
+                    div { class: "scroll",
+                        table { class: "record-table",
+                            thead {
+                                tr { th { "Title" } th { "Fingerprint" } th { "Type" } th { "" } }
+                            }
+                            tbody {
+                                for k in keys() {
+                                    {
+                                        let id = k.id.clone();
+                                        let client = transport.clone();
+                                        rsx! {
+                                            tr {
+                                                td { "data-label": "Title", "{k.title}" }
+                                                td { "data-label": "Fingerprint", code { "{k.fingerprint}" } }
+                                                td { "data-label": "Type", "{k.key_type}" }
+                                                td { "data-label": "", class: "num",
+                                                    ConfirmButton {
+                                                        label: "Delete".to_owned(),
+                                                        on_confirm: move |_| {
+                                                            let del_id = id.clone();
+                                                            let c = client.clone();
+                                                            spawn(async move {
+                                                                match c.delete_ssh_key(&del_id).await {
+                                                                    Ok(res) => {
+                                                                        keys.write().retain(|x| x.id != del_id);
+                                                                        on_flash.call(Flash::success(res.message));
+                                                                    }
+                                                                    Err(err) => on_flash.call(Flash::error(err.message)),
                                                                 }
-                                                                Err(err) => on_flash.call(Flash::error(err.message)),
-                                                            }
-                                                        });
+                                                            });
+                                                        }
                                                     }
                                                 }
                                             }

@@ -47,6 +47,8 @@ pub const TOKENS: &[(&str, &str)] = &[
     ("page-gutter", "24px"),
     ("rail-width", "228px"),
     ("rail-collapsed", "58px"),
+    ("tree-width", "244px"),
+    ("side-width", "280px"),
     ("header-height", "52px"),
     ("context-height", "42px"),
     ("tab-height", "40px"),
@@ -181,7 +183,13 @@ pub const ICONS: &[(&str, &str)] = &[
         "push",
         r#"<path d="M7 17a5 5 0 1 1 1-9.9A6 6 0 0 1 19 9a4 4 0 0 1 0 8"/><path d="M12 20v-9M9 14l3-3 3 3"/>"#,
     ),
-    ("pins", r#"<path d="M9 3h6l-1 7 4 4H6l4-4zM12 14v7"/>"#),
+    (
+        "pins",
+        with_sprite!(
+            r#"<path d="M9 3h6l-1 7 4 4H6l4-4zM12 14v7"/>"#,
+            "M3 1h6v2H8v3h1v1h1v2H7v2H5V9H2V7h1V6h1V3H3zM5 3v4h2V3z"
+        ),
+    ),
     (
         "paths",
         with_sprite!(
@@ -306,7 +314,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "cpu",
-        r#"<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>"#,
+        with_sprite!(
+            r#"<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>"#,
+            "M4 1h1v2h2V1h1v2h1v1h2v1H9v2h2v1H9v1H8v2H7V9H5v2H4V9H3V8H1V7h2V5H1V4h2V3h1zM4 4v4h4V4zM5 5h2v2H5z"
+        ),
     ),
     (
         "key",
@@ -325,11 +336,17 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "sign-out",
-        r#"<path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>"#,
+        with_sprite!(
+            r#"<path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>"#,
+            "M1 2h4v1H2v6h3v1H1zM7 3h1v1h1v1h1v2H9v1H8v1H7V8h1V7H4V5h4V4H7z"
+        ),
     ),
     (
         "warning",
-        r#"<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3h.01"/>"#,
+        with_sprite!(
+            r#"<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3h.01"/>"#,
+            "M5 1h2v2h1v2h1v2h1v2h1v1H1V9h1V7h1V5h1V3h1zM5 4v3h2V4zM5 8v1h2V8z"
+        ),
     ),
     (
         "x",
@@ -442,19 +459,40 @@ pub const ICONS: &[(&str, &str)] = &[
         "link",
         r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#,
     ),
-    ("chevron-left", r#"<path d="M15 6l-6 6 6 6"/>"#),
-    ("chevron-right", r#"<path d="M9 6l6 6-6 6"/>"#),
+    (
+        "chevron-left",
+        with_sprite!(
+            r#"<path d="M15 6l-6 6 6 6"/>"#,
+            "M7 2h2v1H8v1H7v1H6v2h1v1h1v1h1v1H7V9H6V8H5V7H4V5h1V4h1V3h1z"
+        ),
+    ),
+    (
+        "chevron-right",
+        with_sprite!(
+            r#"<path d="M9 6l6 6-6 6"/>"#,
+            "M3 2h2v1h1v1h1v1h1v2H7v1H6v1H5v1H3V9h1V8h1V7h1V5H5V4H4V3H3z"
+        ),
+    ),
     (
         "broadcast",
-        r#"<circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13"/>"#,
+            "M2 2h1v1H2v6h1v1H2V9H1V3h1zM9 2h1v1h1v6h-1v1H9V9h1V3H9zM4 4h1v4H4V7H3V5h1zM7 4h1v1h1v2H8v1H7zM5 5h2v2H5z"
+        ),
     ),
     (
         "bot",
-        r#"<rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/>"#,
+            "M5 1h2v3h4v6H1V4h4zM2 5v4h8V5zM3 6h2v2H3zM7 6h2v2H7z"
+        ),
     ),
     (
         "users",
-        r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>"#,
+        with_sprite!(
+            r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>"#,
+            "M3 2h3v3H3zM7 3h3v2H7zM1 7h6v3H1zM2 8v1h4V8zM8 7h3v3H8z"
+        ),
     ),
     (
         "issue",
@@ -532,11 +570,17 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "comment",
-        r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#,
+        with_sprite!(
+            r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#,
+            "M1 2h10v7H4v1H3v1H1zM2 3v5h8V3z"
+        ),
     ),
     (
         "milestone",
-        r#"<path d="M12 3v3M5 6h12l2.5 3L17 12H5zM12 12v9"/>"#,
+        with_sprite!(
+            r#"<path d="M12 3v3M5 6h12l2.5 3L17 12H5zM12 12v9"/>"#,
+            "M5 1h2v2h3v1h1v2h-1v1H7v4H5V7H2V3h3zM3 4v2h6V4z"
+        ),
     ),
     (
         "edit",
@@ -546,7 +590,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ("upload", r#"<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>"#),
     (
         "sidebar",
-        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+            "M1 2h10v8H1zM2 3v6h2V3zM5 3v6h5V3z"
+        ),
     ),
     (
         "split",
@@ -559,7 +606,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     (
         "info",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#,
+            "M3 1h6v1h1v1h1v6h-1v1H9v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v6h1v1h6V9h1V3H9V2zM5 3h2v1H5zM5 5h2v4H5z"
+        ),
     ),
     (
         "release",
@@ -576,11 +626,17 @@ pub const ICONS: &[(&str, &str)] = &[
     ("filter", r#"<path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/>"#),
     (
         "palette",
-        r#"<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="16" cy="11.5" r="1.2" fill="currentColor"/><path d="M12 21a3 3 0 0 1 0-6h2a2 2 0 0 0 2-2"/>"#,
+        with_sprite!(
+            r#"<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="16" cy="11.5" r="1.2" fill="currentColor"/><path d="M12 21a3 3 0 0 1 0-6h2a2 2 0 0 0 2-2"/>"#,
+            "M3 1h6v1h1v1h1v4H9v1H7v2H5v1H3v-1H2V9H1V3h1V2h1zM3 2v1H2v6h1v1h2V8h2V7h2V6h1V3H9V2zM4 4h1v1H4zM6 3h1v1H6zM8 4h1v1H8z"
+        ),
     ),
     (
         "kanban",
-        r#"<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>"#,
+        with_sprite!(
+            r#"<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>"#,
+            "M1 2h3v8H1zM2 3v6h1V3zM5 2h3v5H5zM6 3v3h1V3zM9 2h2v7H9z"
+        ),
     ),
 ];
 
@@ -697,6 +753,16 @@ pub fn generate_tokens_css() -> String {
   --ok: light-dark(#176530, #83d89a);
   --warn: light-dark(#815300, #f1c268);
   --bad: light-dark(#ac2933, #ff9298);
+  --scrim: rgb(0 0 0 / 48%);
+  --scrim-blur: 3px;
+  --chart-1: var(--accent-ink);
+  --chart-2: var(--ok);
+  --chart-3: var(--warn);
+  --chart-4: light-dark(#7c3aed, #a78bfa);
+  --chart-5: light-dark(#0e7c7b, #2dd4bf);
+  --chart-6: light-dark(#c0267d, #f472b6);
+  --chart-7: light-dark(#c2410c, #fb923c);
+  --chart-8: var(--mute);
 }
 "#,
     );

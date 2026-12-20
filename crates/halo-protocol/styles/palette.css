@@ -15,12 +15,12 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 .site-switch-btn:hover {
-  background: color-mix(in srgb, var(--site-accent) var(--site-nav-hover), transparent);
+  background: var(--hover);
   filter: none;
 }
 .site-switch-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--site-accent) 30%, transparent);
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
 }
 .site-switch-btn svg,
 .site-switch-btn img {
@@ -236,7 +236,7 @@
   color: var(--mute);
   font-size: var(--site-font-small);
 }
-.site-palette-empty svg { color: var(--primary); }
+.site-palette-empty svg { color: var(--accent-ink); }
 .site-palette-empty b { color: var(--fg); font-weight: 500; }
 .site-palette-foot {
   display: flex;

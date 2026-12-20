@@ -177,6 +177,9 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                 }
             }
         }
+        if let Ok(ev) = web_sys::Event::new("halo-prefs") {
+            let _ = win.dispatch_event(&ev);
+        }
     }
 }
 
@@ -245,7 +248,7 @@ fn App() -> Element {
     let is_admin = cur_session.as_ref().is_some_and(|s| s.is_admin);
     let create_tabs: Vec<(String, String, String)> = registry
         .get(&app_id)
-        .map(|p| p.create_tabs())
+        .map(|p| p.create_tabs(is_admin))
         .unwrap_or_default();
     let account_tabs: Vec<(String, String)> = registry
         .get(&app_id)
@@ -424,9 +427,9 @@ fn App() -> Element {
                             .as_ref()
                             .and_then(|s| s.identity.user.as_deref())
                             .is_some_and(|u| !u.is_empty());
-                        let account =
-                            plugin.account_tabs(cur_sess.as_ref().is_some_and(|s| s.is_admin));
-                        let create = plugin.create_tabs();
+                        let is_adm = cur_sess.as_ref().is_some_and(|s| s.is_admin);
+                        let account = plugin.account_tabs(is_adm);
+                        let create = plugin.create_tabs(is_adm);
                         meta.commands.retain(|cmd| {
                             let Some(tab) = cmd.target.strip_prefix("tab:") else {
                                 return true;

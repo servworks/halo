@@ -60,21 +60,24 @@ impl HaloWebPlugin for CastWebPlugin {
         crate::nav_tabs_for_session(session)
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, is_admin: bool) -> Vec<(String, String, String)> {
+        if !is_admin {
+            return Vec::new();
+        }
         vec![
             (
                 "new-repo".to_owned(),
-                "Add repository".to_owned(),
+                "New repository".to_owned(),
                 "repo".to_owned(),
             ),
             (
                 "new-builder".to_owned(),
-                "Add builder".to_owned(),
+                "New builder".to_owned(),
                 "cpu".to_owned(),
             ),
             (
                 "new-secret".to_owned(),
-                "Add secret".to_owned(),
+                "New secret".to_owned(),
                 "key".to_owned(),
             ),
         ]

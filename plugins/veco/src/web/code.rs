@@ -1466,23 +1466,15 @@ fn TreeView(
                         {
                             let pref = prefix.clone();
                             rsx! {
-                                details { class: "addfile-pop",
-                                    summary { class: "addfile-btn",
-                                        span { "Add File" }
-                                        Icon { name: "caret-down".to_owned(), size: 12, class: "branch-caret".to_owned() }
-                                    }
-                                    div { class: "addfile-menu",
-                                        button {
-                                            r#type: "button",
-                                            class: "addfile-item",
-                                            onclick: move |_| {
-                                                nf_path.set(pref.clone());
-                                                show_add_file.set(true);
-                                            },
-                                            Icon { name: "plus".to_owned(), size: 14 }
-                                            span { "New File" }
-                                        }
-                                    }
+                                button {
+                                    r#type: "button",
+                                    class: "addfile-btn",
+                                    onclick: move |_| {
+                                        nf_path.set(pref.clone());
+                                        show_add_file.set(true);
+                                    },
+                                    Icon { name: "plus".to_owned(), size: 14 }
+                                    span { "New File" }
                                 }
                             }
                         }

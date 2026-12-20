@@ -1304,7 +1304,11 @@ pub(crate) fn OAuth2DetailView(
         div { class: "id-box",
             div { class: "id-box-head", span { "Scope Maps ({client.scope_maps.len()})" } }
             if client.scope_maps.is_empty() {
-                div { class: "id-empty", "No scope maps configured." }
+                EmptyState {
+                    icon: "shield".to_owned(),
+                    title: "No scope maps configured".to_owned(),
+                    hint: "Map a group to OAuth2 scopes below.".to_owned(),
+                }
             } else {
                 for (grp, scopes) in &client.scope_maps {
                     {
@@ -1422,7 +1426,11 @@ pub(crate) fn OAuth2DetailView(
         div { class: "id-box",
             div { class: "id-box-head", span { "Claim Maps ({client.claim_maps.len()})" } }
             if client.claim_maps.is_empty() {
-                div { class: "id-empty", "No custom claim maps configured." }
+                EmptyState {
+                    icon: "key".to_owned(),
+                    title: "No custom claim maps configured".to_owned(),
+                    hint: "Map group memberships to custom JWT claims below.".to_owned(),
+                }
             } else {
                 for (claim_name, grp_map) in &client.claim_maps {
                     for (grp, vals) in grp_map {

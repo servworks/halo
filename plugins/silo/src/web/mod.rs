@@ -43,6 +43,7 @@ impl HaloWebPlugin for SiloWebPlugin {
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
         match tab.split(':').next().unwrap_or(tab) {
             "new-bucket" | "bucket" => "buckets",
+            "new-key" | "mint-sts" => "keys",
             section => section,
         }
     }
@@ -51,7 +52,10 @@ impl HaloWebPlugin for SiloWebPlugin {
         crate::nav_tabs_for_session(session)
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, is_admin: bool) -> Vec<(String, String, String)> {
+        if !is_admin {
+            return Vec::new();
+        }
         vec![
             (
                 "new-bucket".to_owned(),
@@ -65,7 +69,7 @@ impl HaloWebPlugin for SiloWebPlugin {
             ),
             (
                 "mint-sts".to_owned(),
-                "Mint STS creds".to_owned(),
+                "Mint STS credentials".to_owned(),
                 "key".to_owned(),
             ),
         ]

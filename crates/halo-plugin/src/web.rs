@@ -210,7 +210,7 @@ pub trait HaloWebPlugin: 'static {
     fn nav_tabs_for_session(&self, _session: Option<&SessionInfo>) -> Vec<(String, String)> {
         self.nav_tabs()
     }
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, _is_admin: bool) -> Vec<(String, String, String)> {
         Vec::new()
     }
     fn account_tabs(&self, _is_admin: bool) -> Vec<(String, String)> {

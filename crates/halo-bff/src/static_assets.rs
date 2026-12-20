@@ -349,12 +349,12 @@ const INIT_JS: &str = concat!(
   const root=document.documentElement;
   function dismissNav(target){
     var toggle=document.querySelector('.site-nav-toggle[aria-expanded="true"]');
-    if(toggle&&(!target||!target.closest(".site-nav-toggle,#site-sections"))){
+    if(toggle&&(!target||!target.closest(".site-nav-toggle,#site-sections,.rail-backdrop"))){
       toggle.click();
       if(!target)toggle.focus();
     }
   }
-  const openMenus = "details.site-account[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]";
+  const openMenus = "details.site-account[open], details.menu[open], details.cli-popover[open], .branch-pop[open], .clone-pop[open], .addfile-pop[open]";
   function revealTabs(){
     document.querySelectorAll("main .tabs > .on").forEach(function(tab){
       var strip=tab.parentElement,width=strip.clientWidth;

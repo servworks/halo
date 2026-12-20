@@ -10,7 +10,8 @@ use dioxus::prelude::*;
 use halo_core::format::{format_count, format_duration, parse_ttl};
 use halo_plugin::{
     kit::{
-        Badge, ConfirmButton, CopyButton, EmptyState, Icon, RelativeTime, StatusDot, page_now_secs,
+        Badge, BandTab, ConfirmButton, CopyButton, EmptyState, Icon, PageBand, RelativeTime,
+        StatusDot, page_now_secs,
     },
     web::BrowserTransport,
 };
@@ -33,29 +34,28 @@ pub(crate) fn SystemView(
     let active_toks = snap.tokens.iter().filter(|t| !t.is_revoked()).count();
     let tab = sys_subtab();
 
+    let mut tabs = BandTab::sections(
+        &tab,
+        &[
+            ("domain", "Domain & JWKS", "globe"),
+            ("tokens", "PQ Tokens", "key"),
+            ("inspector", "Token Inspector", "search"),
+            ("revocations", "Revocations", "warning"),
+            ("policies", "Policies", "shield"),
+            ("recycle", "Recycle Bin", "trash"),
+        ],
+    );
+    tabs[1].count = Some(active_toks.to_string());
+    tabs[3].count = Some(snap.revocations.len().to_string());
+    tabs[4].count = Some(snap.policies.len().to_string());
+    tabs[5].count = Some(snap.recycle_bin.len().to_string());
+
     rsx! {
-        div { class: "id-head",
-            div { class: "id-title",
-                Icon { name: "settings".to_owned(), size: 20 }
-                span { "System & PQ Authority" }
-            }
-        }
-        nav { class: "tabs", aria_label: "System sections",
-            for (id, lbl) in [
-                ("domain", "Domain & JWKS".to_owned()),
-                ("tokens", format!("PQ Tokens ({active_toks})")),
-                ("inspector", "Token Inspector".to_owned()),
-                ("revocations", format!("Revocations ({})", snap.revocations.len())),
-                ("policies", format!("Policies ({})", snap.policies.len())),
-                ("recycle", format!("Recycle Bin ({})", snap.recycle_bin.len())),
-            ] {
-                button {
-                    r#type: "button",
-                    class: if tab == id { "on" } else { "" },
-                    onclick: move |_| sys_subtab.set(id.to_owned()),
-                    "{lbl}"
-                }
-            }
+        PageBand {
+            title: "System & PQ Authority".to_owned(),
+            icon: "settings".to_owned(),
+            tabs,
+            on_tab: move |id: String| sys_subtab.set(id),
         }
 
         if tab == "domain" {

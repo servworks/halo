@@ -858,12 +858,12 @@ pub(crate) fn MaintenancePage(
             };
 
             let palette_colors = [
-                "var(--accent)",
-                "var(--ok)",
-                "var(--warn)",
-                "#8b5cf6",
-                "#ec4899",
-                "#14b8a6",
+                "var(--chart-1)",
+                "var(--chart-2)",
+                "var(--chart-3)",
+                "var(--chart-4)",
+                "var(--chart-5)",
+                "var(--chart-6)",
             ];
             let cache_segments: Vec<BarSegment> = ov
                 .caches
@@ -882,15 +882,15 @@ pub(crate) fn MaintenancePage(
                 (
                     "Nix NARs",
                     ov.analytics.uncompressed_nar_bytes,
-                    "var(--accent)",
+                    "var(--chart-1)",
                 ),
-                ("Blobs (raw)", ov.analytics.blob_bytes, "#14b8a6"),
-                ("Artifacts", ov.analytics.artifact_bytes, "var(--ok)"),
-                ("OCI images", ov.analytics.oci_bytes, "#8b5cf6"),
+                ("Blobs (raw)", ov.analytics.blob_bytes, "var(--chart-5)"),
+                ("Artifacts", ov.analytics.artifact_bytes, "var(--chart-2)"),
+                ("OCI images", ov.analytics.oci_bytes, "var(--chart-4)"),
                 (
                     "Git LFS",
                     ov.analytics.lfs_bytes.max(ov.lfs.total_bytes),
-                    "var(--warn)",
+                    "var(--chart-3)",
                 ),
             ]
             .into_iter()

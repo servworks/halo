@@ -7,7 +7,7 @@
   const pending = new WeakMap();
   document.addEventListener("click", event => {
     if (!enabled() || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const tab = event.target.closest(":is(header nav,.seg,.filter-pills,.tabs,.cast-switch,.account-modes) > :is(a,button)");
+    const tab = event.target.closest(":is(header:not(.site-rail) nav,.seg,.filter-pills,.tabs,.cast-switch,.account-modes,.account-nav-mode) > :is(a,button)");
     if (!tab) return;
     const previous = tab.parentElement.querySelector(":scope > :is(.on,[aria-pressed=true])");
     if (!previous || previous === tab || previous.offsetTop !== tab.offsetTop ||

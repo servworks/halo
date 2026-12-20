@@ -7,14 +7,14 @@ use halo_plugin::kit::SparkPoint;
 use halo_protocol::StatusTone;
 
 const SEG_COLORS: [&str; 8] = [
-    "var(--accent)",
-    "#2da44e",
-    "#d29922",
-    "#8250df",
-    "#e16f24",
-    "#0969da",
-    "#bf3989",
-    "#6e7781",
+    "var(--chart-1)",
+    "var(--chart-2)",
+    "var(--chart-3)",
+    "var(--chart-4)",
+    "var(--chart-5)",
+    "var(--chart-6)",
+    "var(--chart-7)",
+    "var(--chart-8)",
 ];
 
 pub fn segment_color(idx: usize) -> &'static str {

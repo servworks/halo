@@ -5,7 +5,9 @@
     if (!vertical && !["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
     if (vertical && target.matches(".site-account > summary, .site-nav-toggle")) {
       event.preventDefault();
-      const menu = target.matches("summary") ? target.parentElement : target.nextElementSibling;
+      const ctrl = target.getAttribute("aria-controls");
+      const menu = target.matches("summary") ? target.parentElement : (ctrl ? document.getElementById(ctrl) : target.nextElementSibling);
+      if (!menu) return;
       if (!menu.open && target.getAttribute("aria-expanded") !== "true") target.click();
       requestAnimationFrame(() => {
         const options = menu.querySelectorAll("button:enabled, a[href]");
@@ -18,25 +20,28 @@
     const account = target.closest("details.site-account[open]");
     const railNav = group.matches("header.site-rail > nav");
     const compact = railNav || group.matches(".site-nav-toggle[aria-expanded=true] + nav");
-    if (vertical && group.matches(".account-styles,.account-modes")) {
-      const peer = key === "ArrowDown" ? group.nextElementSibling : group.previousElementSibling;
-      if (peer?.matches(".account-styles,.account-modes")) {
+    const appearGroups = ".account-styles,.account-modes,.account-nav-mode,.account-hues,.account-zoom";
+    if (vertical && group.matches(appearGroups)) {
+      const appearance = group.closest(".account-appearance");
+      const groups = appearance ? Array.from(appearance.querySelectorAll(appearGroups)) : [];
+      const gi = groups.indexOf(group);
+      const nextGroup = gi >= 0 ? groups[gi + (key === "ArrowDown" ? 1 : -1)] : null;
+      if (nextGroup) {
         event.preventDefault();
-        peer.children[Array.from(group.children).indexOf(target)]?.focus();
+        const col = Math.min(Array.from(group.children).indexOf(target), nextGroup.children.length - 1);
+        nextGroup.children[Math.max(0, col)]?.focus();
         return;
       }
     }
     const stacked = account && (vertical || key === "Home" || key === "End");
     if (vertical && !stacked && !compact) return;
-    if (!stacked && !group.matches("header > nav,.account-styles,.account-modes,.seg,.filter-pills,.tabs,.cast-switch,.branch-tabs,.clone-tabs")) return;
+    if (!stacked && !group.matches("header > nav,.account-styles,.account-modes,.account-nav-mode,.account-hues,.account-zoom,.seg,.prio-seg,.filter-pills,.tabs,.cast-switch,.branch-tabs,.clone-tabs")) return;
     const buttons = Array.from((stacked || group).querySelectorAll(stacked ? "button, a[href]" : ":scope > :is(button,a[href])"))
       .filter(el => el.getClientRects().length && !el.matches(":disabled,[aria-disabled=true]"));
     let index = buttons.indexOf(target);
     if (index < 0 || buttons.length < 2) return;
     if (key === "Home") index = 0;
     else if (key === "End") index = buttons.length - 1;
-    else if (key === "ArrowDown" && group.matches(".account-modes")) index = buttons.findIndex(el => !el.matches(".account-choice"));
-    else if (key === "ArrowUp" && group.matches(".account-styles")) index = -1;
     else index += key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1;
     event.preventDefault();
     buttons[(index + buttons.length) % buttons.length].focus();

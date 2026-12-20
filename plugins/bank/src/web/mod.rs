@@ -53,7 +53,10 @@ impl HaloWebPlugin for BankWebPlugin {
         crate::nav_tabs_for_session(session)
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, is_admin: bool) -> Vec<(String, String, String)> {
+        if !is_admin {
+            return Vec::new();
+        }
         vec![
             (
                 "new-cache".to_owned(),

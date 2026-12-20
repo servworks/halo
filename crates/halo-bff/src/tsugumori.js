@@ -71,7 +71,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   function sync(enter = true) {
-    const name = app.querySelector("header > a");
+    const name = app.querySelector("header:not(.site-rail) > a, header.site-rail .rail-brand");
     if (brand !== name) {
       if (brand) visible.unobserve(brand);
       clearTimeout(swap);

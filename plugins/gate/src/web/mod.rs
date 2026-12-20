@@ -59,14 +59,14 @@ impl HaloWebPlugin for GateWebPlugin {
         if is_admin {
             self.nav_tabs()
         } else {
-            vec![
-                ("overview".to_owned(), "Apps".to_owned()),
-                ("inspector".to_owned(), "Token Inspector".to_owned()),
-            ]
+            vec![("overview".to_owned(), "Apps".to_owned())]
         }
     }
 
-    fn create_tabs(&self) -> Vec<(String, String, String)> {
+    fn create_tabs(&self, is_admin: bool) -> Vec<(String, String, String)> {
+        if !is_admin {
+            return Vec::new();
+        }
         vec![
             (
                 "new:person".to_owned(),

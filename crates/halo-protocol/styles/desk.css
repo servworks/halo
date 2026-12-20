@@ -515,14 +515,18 @@
   position: fixed;
   inset: 0;
   z-index: 900;
-  background: rgb(0 0 0 / 48%);
-  backdrop-filter: blur(2px);
+  background: var(--scrim);
   display: flex;
   justify-content: flex-end;
 }
+@supports (backdrop-filter: blur(1px)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    .desk-drawer-backdrop { backdrop-filter: blur(var(--scrim-blur)); }
+  }
+}
 
 .desk-drawer {
-  width: min(920px, 96vw);
+  width: min(920px, calc(96vw / var(--site-zoom, 1)));
   height: 100%;
   background: var(--page);
   border-left: 1px solid var(--line-strong);
@@ -548,7 +552,7 @@
   min-height: 0;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr) var(--site-side-width, 280px);
 }
 
 .desk-drawer-main {
