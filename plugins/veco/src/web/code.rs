@@ -568,25 +568,71 @@ fn RepoRightSidebar(
                 }
             }
 
-            // Languages section (always open, prominently near top)
+            // Languages and markup groups, capped at 3 entries each
             if !repo.languages.is_empty() {
-                section { class: "sidebar-section",
-                    div { class: "sidebar-head",
-                        Icon { name: "code".to_owned(), size: 15 }
-                        span { class: "sidebar-title", "Languages" }
-                    }
-                    div { class: "sidebar-body",
-                        div { class: "lang-bar",
-                            for l in &repo.languages {
-                                i { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
-                            }
-                        }
-                        div { class: "lang-legend",
-                            for l in &repo.languages {
-                                span {
-                                    span { class: "lang-dot", style: "background:{l.color}" }
-                                    b { "{l.name}" }
-                                    " {l.percent:.1}%"
+                {
+                    let (code_langs, markup_langs) =
+                        crate::protocol::partition_language_shares(&repo.languages, 3);
+                    let has_code = !code_langs.items.is_empty();
+                    let has_markup = !markup_langs.items.is_empty();
+                    let show_subheads = has_code && has_markup;
+                    let card_title = if has_code { "Languages" } else { "Markup" };
+                    rsx! {
+                        if has_code || has_markup {
+                            section { class: "sidebar-section",
+                                div { class: "sidebar-head",
+                                    Icon { name: "code".to_owned(), size: 15 }
+                                    span { class: "sidebar-title", "{card_title}" }
+                                }
+                                div { class: "sidebar-body",
+                                    if has_code {
+                                        div { class: "lang-group",
+                                            if show_subheads {
+                                                div { class: "lang-group-head", "Code" }
+                                            }
+                                            div { class: "lang-bar",
+                                                for l in &code_langs.items {
+                                                    i { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
+                                                }
+                                                if code_langs.other_percent > 0.0 {
+                                                    i { class: "lang-other", style: "width:{code_langs.other_percent}%", title: "Other {code_langs.other_percent:.1}%" }
+                                                }
+                                            }
+                                            div { class: "lang-legend",
+                                                for l in &code_langs.items {
+                                                    span {
+                                                        span { class: "lang-dot", style: "background:{l.color}" }
+                                                        b { "{l.name}" }
+                                                        " {l.percent:.1}%"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if has_markup {
+                                        div { class: "lang-group",
+                                            if show_subheads {
+                                                div { class: "lang-group-head", "Markup" }
+                                            }
+                                            div { class: "lang-bar",
+                                                for l in &markup_langs.items {
+                                                    i { style: "width:{l.percent}%;background:{l.color}", title: "{l.name} {l.percent:.1}%" }
+                                                }
+                                                if markup_langs.other_percent > 0.0 {
+                                                    i { class: "lang-other", style: "width:{markup_langs.other_percent}%", title: "Other {markup_langs.other_percent:.1}%" }
+                                                }
+                                            }
+                                            div { class: "lang-legend",
+                                                for l in &markup_langs.items {
+                                                    span {
+                                                        span { class: "lang-dot", style: "background:{l.color}" }
+                                                        b { "{l.name}" }
+                                                        " {l.percent:.1}%"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

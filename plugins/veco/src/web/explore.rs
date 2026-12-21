@@ -236,7 +236,7 @@ fn render_repo_flex_row(
     transport: BrowserTransport,
     store: Signal<VecoStore>,
 ) -> Element {
-    let primary_lang = r.languages.first();
+    let primary_lang = crate::protocol::primary_language_share(&r.languages);
     let sub = folder_subpath_of(&r.owner);
     let rel_sub = if strip_prefix.is_empty() {
         sub.to_owned()

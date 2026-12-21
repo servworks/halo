@@ -1662,6 +1662,100 @@ pub struct SetRadicleReq {
     pub scope: Option<String>,
 }
 
+/// Returns true for markup, documentation, stylesheet, and config/data formats.
+pub fn is_markup_or_data_language(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "yaml"
+            | "yml"
+            | "json"
+            | "toml"
+            | "markdown"
+            | "md"
+            | "xml"
+            | "ini"
+            | "html"
+            | "css"
+            | "diff"
+            | "tex"
+            | "latex"
+            | "typst"
+            | "csv"
+            | "text"
+    )
+}
+
+/// Capped language group for sidebar display.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LanguageGroup {
+    pub items: Vec<LanguageShare>,
+    pub other_percent: f64,
+}
+
+/// Splits languages into programming languages and markup/data formats, capped at `max_per_group` each.
+pub fn partition_language_shares(
+    langs: &[LanguageShare],
+    max_per_group: usize,
+) -> (LanguageGroup, LanguageGroup) {
+    let build = |mut group: Vec<&LanguageShare>| -> LanguageGroup {
+        group.retain(|l| l.bytes > 0);
+        group.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+        let total: u64 = group.iter().map(|l| l.bytes).sum();
+        if total == 0 || max_per_group == 0 {
+            return LanguageGroup::default();
+        }
+        let truncated = group.len() > max_per_group;
+        let items: Vec<LanguageShare> = group
+            .into_iter()
+            .take(max_per_group)
+            .map(|l| LanguageShare {
+                name: l.name.clone(),
+                bytes: l.bytes,
+                percent: ((l.bytes as f64 / total as f64) * 1000.0).round() / 10.0,
+                color: l.color.clone(),
+            })
+            .collect();
+        let other_percent = if truncated {
+            let shown: f64 = items.iter().map(|l| l.percent).sum();
+            ((100.0 - shown).max(0.0) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
+        LanguageGroup {
+            items,
+            other_percent,
+        }
+    };
+
+    let (markup, code): (Vec<&LanguageShare>, Vec<&LanguageShare>) = langs
+        .iter()
+        .partition(|l| is_markup_or_data_language(&l.name));
+    (build(code), build(markup))
+}
+
+/// Picks the primary display language, preferring code unless markup/data is >= 90%.
+pub fn primary_language_share(langs: &[LanguageShare]) -> Option<&LanguageShare> {
+    let total: u64 = langs.iter().map(|l| l.bytes).sum();
+    if total == 0 {
+        return langs.first();
+    }
+    let top = langs
+        .iter()
+        .filter(|l| l.bytes > 0)
+        .min_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)))?;
+    if !is_markup_or_data_language(&top.name) {
+        return Some(top);
+    }
+    if (top.bytes as u128) * 100 >= (total as u128) * 90 {
+        return Some(top);
+    }
+    langs
+        .iter()
+        .filter(|l| l.bytes > 0 && !is_markup_or_data_language(&l.name))
+        .min_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)))
+        .or(Some(top))
+}
+
 /// Computes normalized percentage language shares from raw byte counts.
 pub fn compute_language_shares(langs: &BTreeMap<String, u64>) -> Vec<LanguageShare> {
     let total: u64 = langs.values().sum();
@@ -1731,4 +1825,60 @@ pub(crate) fn valid_uuid(uuid: &str) -> bool {
 
 pub(crate) fn immutable_target(uuid: &str, oid: &str) -> bool {
     valid_uuid(uuid) && oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn share(name: &str, bytes: u64) -> LanguageShare {
+        LanguageShare {
+            name: name.to_owned(),
+            bytes,
+            percent: 0.0,
+            color: language_color(name).to_owned(),
+        }
+    }
+
+    #[test]
+    fn partition_caps_code_and_markup_at_three_each() {
+        let langs = vec![
+            share("Rust", 500),
+            share("Nix", 250),
+            share("Shell", 150),
+            share("Python", 60),
+            share("Lua", 40),
+            share("YAML", 400),
+            share("Markdown", 300),
+            share("TOML", 200),
+            share("JSON", 70),
+            share("HTML", 30),
+        ];
+        let (code, markup) = partition_language_shares(&langs, 3);
+        assert_eq!(code.items.len(), 3);
+        assert_eq!(code.items[0].name, "Rust");
+        assert_eq!(code.items[0].percent, 50.0);
+        assert_eq!(code.items[1].name, "Nix");
+        assert_eq!(code.items[2].name, "Shell");
+        assert_eq!(code.other_percent, 10.0);
+
+        assert_eq!(markup.items.len(), 3);
+        assert_eq!(markup.items[0].name, "YAML");
+        assert_eq!(markup.items[0].percent, 40.0);
+        assert_eq!(markup.items[1].name, "Markdown");
+        assert_eq!(markup.items[2].name, "TOML");
+        assert_eq!(markup.other_percent, 10.0);
+    }
+
+    #[test]
+    fn primary_language_prefers_code_below_ninety_percent_markup() {
+        let mixed = vec![share("YAML", 600), share("Rust", 400)];
+        assert_eq!(primary_language_share(&mixed).unwrap().name, "Rust");
+
+        let mostly_markup = vec![share("Markdown", 920), share("Shell", 80)];
+        assert_eq!(
+            primary_language_share(&mostly_markup).unwrap().name,
+            "Markdown"
+        );
+    }
 }

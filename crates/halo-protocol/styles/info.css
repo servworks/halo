@@ -31,8 +31,8 @@ section.set > h3 .fpills .fpill { height: var(--control-compact); min-height: va
 .exit-bad { color: var(--bad); font-weight: 600; }
 
 /* Live Services Health Matrix */
-.probe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(175px, 100%), 1fr)); gap: var(--s3); }
-.probe-card { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border: 1px solid var(--line);
+.probe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(175px, 100%), 1fr)); gap: var(--s2); }
+.probe-card { display: flex; flex-direction: column; gap: 6px; padding: var(--s2) var(--s3); border: 1px solid var(--line);
   border-radius: var(--site-radius); background: var(--panel); color: inherit; text-decoration: none;
   transition: border-color 120ms ease, background-color 120ms ease; }
 .probe-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) calc(var(--tint) * 1.8), var(--page)); }
@@ -54,7 +54,7 @@ td > svg { vertical-align: -0.15em; }
 .gc-details pre { max-height: 220px; overflow: auto; font-size: var(--site-font-tiny); line-height: 1.5; }
 
 /* Dump manager heartbeat & disk picker */
-.dump-mgr-bar { margin-bottom: var(--s4); }
+.dump-mgr-bar { margin-bottom: var(--s3); }
 .disk-row.in-use { opacity: 0.65; background: var(--panel); }
 .disk-row.in-use input { cursor: not-allowed; }
 
