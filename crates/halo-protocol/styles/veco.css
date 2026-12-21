@@ -1736,14 +1736,27 @@ main button.addfile-item:hover,
 .flex-item-meta svg { width: 13px; height: 13px; flex: none; }
 .flex-item-side {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
   flex-shrink: 0;
   font-size: var(--site-font-tiny);
   color: var(--mute);
   font-variant-numeric: tabular-nums;
 }
-.flex-item-side > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.flex-item-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.flex-item-stats > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.flex-item-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
 .flex-item-side svg { width: 14px; height: 14px; }
 @media (max-width: 600px) {
   .flex-item:has(> .flex-item-side) {
@@ -1754,7 +1767,7 @@ main button.addfile-item:hover,
     & .flex-item-title { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; }
     & .flex-item-title > svg { align-self: start; margin-top: 2px; }
     & .tag-list { grid-column: 2; }
-    & .flex-item-side { max-width: 100%; flex-wrap: wrap; }
+    & .flex-item-side { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; }
   }
 }
 

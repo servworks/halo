@@ -300,15 +300,17 @@ fn render_repo_flex_row(
                 }
             }
             div { class: "flex-item-side",
+                div { class: "flex-item-stats",
+                    span { title: "Stars", Icon { name: "star".to_owned(), size: 14 } " {r.stars}" }
+                    span { title: "Patches", Icon { name: "pr".to_owned(), size: 14 } " {r.patches_count}" }
+                    span { title: "Forks", Icon { name: "fork".to_owned(), size: 14 } " {r.forks}" }
+                }
                 if let Some(lang) = primary_lang {
-                    span {
+                    div { class: "flex-item-lang",
                         span { class: "lang-dot", style: "background:{lang.color}" }
-                        "{lang.name}"
+                        span { "{lang.name}" }
                     }
                 }
-                span { title: "Stars", Icon { name: "star".to_owned(), size: 14 } " {r.stars}" }
-                span { title: "Patches", Icon { name: "pr".to_owned(), size: 14 } " {r.patches_count}" }
-                span { title: "Forks", Icon { name: "fork".to_owned(), size: 14 } " {r.forks}" }
             }
         }
     }

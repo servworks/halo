@@ -7926,6 +7926,7 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
     };
 
     let mut lang_map: BTreeMap<String, u64> = BTreeMap::new();
+    let mut lang_colors: BTreeMap<String, String> = BTreeMap::new();
     let lang_src = v.get("languages").or_else(|| rec.get("languages"));
     if let Some(obj) = lang_src.and_then(|l| l.as_object()) {
         for (k, val) in obj {
@@ -7942,8 +7943,40 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
                 item.get("bytes").and_then(|x| x.as_u64()),
             ) {
                 lang_map.insert(lang.to_owned(), bytes);
+                if let Some(color) = item
+                    .get("color")
+                    .and_then(|x| x.as_str())
+                    .filter(|c| !c.is_empty())
+                {
+                    lang_colors.insert(lang.to_owned(), color.to_owned());
+                }
             }
         }
+    }
+    let mut languages = compute_language_shares(&lang_map);
+    for share in &mut languages {
+        if let Some(color) = lang_colors.get(&share.name) {
+            share.color = color.clone();
+        }
+    }
+    if languages.is_empty()
+        && let Some(primary) = rec
+            .get("primary_language")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+    {
+        let color = rec
+            .get("primary_language_color")
+            .and_then(|x| x.as_str())
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::protocol::language_color(primary).to_owned());
+        languages.push(crate::protocol::LanguageShare {
+            name: primary.to_owned(),
+            bytes: 1,
+            percent: 100.0,
+            color,
+        });
     }
 
     let (stars, starred) = match rec.get("stars") {
@@ -8069,7 +8102,7 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
             .and_then(|b| b.as_bool())
             .unwrap_or(false),
         topics: s_arr(rec.get("topics")),
-        languages: compute_language_shares(&lang_map),
+        languages,
         branches: s_arr(rec.get("branches")),
         tags: s_arr(rec.get("tags")),
         stars,
@@ -9230,6 +9263,23 @@ mod tests {
         assert_eq!(dec.requirements, vec!["signed_commits", "ci_pass"]);
         assert_eq!(dec.trace.len(), 2);
         assert_eq!(dec.trace[1].outcome, "deny");
+    }
+
+    #[test]
+    fn parses_cached_primary_language_and_color_from_repo_list() {
+        let payload = serde_json::json!({
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "path": "bresilla/demo",
+            "default_branch": "main",
+            "primary_language": "Rust",
+            "primary_language_color": "#dea584",
+            "stars": ["bresilla"],
+            "forks": 2
+        });
+        let summary = parse_repo_summary(payload, Some("bresilla"));
+        assert_eq!(summary.languages.len(), 1);
+        assert_eq!(summary.languages[0].name, "Rust");
+        assert_eq!(summary.languages[0].color, "#dea584");
     }
 
     #[test]
