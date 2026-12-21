@@ -8126,7 +8126,7 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
         labels,
         milestones,
         forked_from,
-        updated_at: ts_field(rec, &["updated_at", "created_at"]),
+        updated_at: ts_field(rec, &["pushed_at", "created_at", "updated_at"]),
     }
 }
 

@@ -975,8 +975,10 @@ pub fn ProfilePage(
         .iter()
         .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&user.username))
         .collect();
-    let public_repos: Vec<_> = user_repos.iter().filter(|r| !r.private).collect();
-    let starred_repos: Vec<&GitRepoSummary> = ov.repos.iter().filter(|r| r.starred).collect();
+    let mut public_repos: Vec<_> = user_repos.iter().filter(|r| !r.private).collect();
+    public_repos.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let mut starred_repos: Vec<&GitRepoSummary> = ov.repos.iter().filter(|r| r.starred).collect();
+    starred_repos.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let user_orgs: Vec<&GitOrgSummary> = ov
         .orgs
         .iter()
