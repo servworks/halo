@@ -285,15 +285,68 @@
     render(initial);
   }
 
+  async function deviceFlow(sub, initialCode) {
+    const enterCode = (prefill = "") => {
+      show("Authorize a CLI device", "Signed in as " + sub + ". Enter the code shown in your terminal.");
+      form([["Device code", "off", "text", prefill]], "Continue", async code => {
+        await verifyDevice(code.trim());
+      });
+      button("Cancel", () => location.replace("/"));
+    };
+
+    const verifyDevice = async rawCode => {
+      const resp = await fetch("/api/v1/auth/device/info?user_code=" + encodeURIComponent(rawCode), {
+        credentials: "same-origin", cache: "no-store"
+      });
+      if (resp.status === 401) return login(cli);
+      if (resp.status === 404) {
+        enterCode(rawCode);
+        throw problem("That code is invalid or expired. Check your terminal and try again.");
+      }
+      if (!resp.ok) throw problem("Couldn’t verify that device code.");
+      const info = await resp.json();
+      show(
+        "Authorize " + info.client_id + " CLI?",
+        "Continue as " + sub + " only if your terminal shows code " + info.user_code + "."
+      );
+      flow.append(el("pre", info.user_code, "id-secret-banner"));
+      button("Allow", async () => {
+        const res = await fetch("/api/v1/auth/device/approve", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: {"Content-Type": "application/json", "X-Gate-Browser": "1"},
+          body: JSON.stringify({user_code: info.user_code})
+        });
+        if (!res.ok) throw problem("Couldn’t authorize this device. Start again in your terminal.");
+        show("Device authorized", "You can close this tab and return to your terminal.");
+        link("Return to Gate", "/");
+      }, true);
+      button("Deny", async () => {
+        await fetch("/api/v1/auth/device/deny", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: {"Content-Type": "application/json", "X-Gate-Browser": "1"},
+          body: JSON.stringify({user_code: info.user_code})
+        });
+        show("Access denied", "You declined the device sign-in request. No access was granted.");
+        link("Return to Gate", "/");
+      });
+    };
+
+    if (initialCode) return verifyDevice(initialCode);
+    enterCode("");
+  }
+
   async function cli() {
-    const who = await fetch("/api/v1/auth/whoami", {cache:"no-store"});
+    const who = await fetch("/api/v1/auth/whoami", {credentials: "same-origin", cache:"no-store"});
     if (who.status === 401) return login(cli);
     if (!who.ok) throw problem("Couldn’t load your Gate account.");
     const {sub} = await who.json();
+    if (!query.has("callback")) {
+      return deviceFlow(sub, (query.get("user_code") || "").trim());
+    }
     show("Sign in to the CLI?", "Continue as " + sub + " only if you started this login in your terminal.");
     button("Allow",async () => {
       const result = await fetch("/api/v1/auth/cli-login?" + query, {
-        method:"POST", headers:{"X-Gate-Browser":"1"}, redirect:"error"
+        method:"POST", credentials:"same-origin", headers:{"X-Gate-Browser":"1"}, redirect:"error"
       });
       if (!result.ok) throw problem("Couldn’t authorize this CLI request. Start again in your terminal.");
       location.replace((await result.json()).redirect);
