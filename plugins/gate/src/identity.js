@@ -305,10 +305,10 @@
       }
       if (!resp.ok) throw problem("Couldn’t verify that device code.");
       const info = await resp.json();
-      show(
-        "Authorize " + info.client_id + " CLI?",
-        "Continue as " + sub + " only if your terminal shows code " + info.user_code + "."
-      );
+      const scopeText = info.client_id === "gate"
+        ? "Continue as " + sub + " to grant Gate SSO access across Servworks CLIs only if your terminal shows code " + info.user_code + "."
+        : "Continue as " + sub + " to grant access only to " + info.client_id + " if your terminal shows code " + info.user_code + ".";
+      show("Authorize " + info.client_id + " CLI?", scopeText);
       flow.append(el("pre", info.user_code, "id-secret-banner"));
       button("Allow", async () => {
         const res = await fetch("/api/v1/auth/device/approve", {
