@@ -2,7 +2,9 @@
 
 use crate::{
     protocol::{CycleWithMetrics, TicketSummary, WorkflowState},
-    web::jira::{EpicPill, IssueTypeIcon, PriorityIcon, UserAvatar, dev_link_class},
+    web::jira::{
+        EpicPill, IssueTypeIcon, PriorityIcon, UserAvatar, dev_link_class, is_lease_active,
+    },
 };
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
@@ -85,6 +87,7 @@ pub fn BoardView(
     let mut filter_assignee = use_signal(|| Option::<String>::None);
     let mut filter_kind = use_signal(String::new);
     let mut filter_epic = use_signal(String::new);
+    let mut filter_wave = use_signal(String::new);
     let mut only_mine = use_signal(|| false);
     let mut only_active_sprint = use_signal(|| false);
     let mut dragging_key = use_signal(|| Option::<String>::None);
@@ -113,6 +116,16 @@ pub fn BoardView(
         .filter(|t| t.kind == "epic")
         .cloned()
         .collect();
+
+    let waves: Vec<i64> = {
+        let mut set = BTreeSet::new();
+        for t in &tickets {
+            if let Some(w) = t.wave_index {
+                set.insert(w);
+            }
+        }
+        set.into_iter().collect()
+    };
 
     let q_lc = search().trim().to_ascii_lowercase();
     let filtered: Vec<TicketSummary> = tickets
@@ -146,6 +159,11 @@ pub fn BoardView(
             if !filter_epic().is_empty() && t.parent_id.as_deref() != Some(filter_epic().as_str()) {
                 return false;
             }
+            if !filter_wave().is_empty()
+                && t.wave_index.map(|w| w.to_string()).as_deref() != Some(filter_wave().as_str())
+            {
+                return false;
+            }
             if only_active_sprint()
                 && let Some(ref sid) = active_sprint_id
                 && t.cycle_id.as_deref() != Some(sid.as_str())
@@ -161,6 +179,7 @@ pub fn BoardView(
         || filter_assignee().is_some()
         || !filter_kind().is_empty()
         || !filter_epic().is_empty()
+        || !filter_wave().is_empty()
         || only_mine()
         || only_active_sprint();
 
@@ -305,6 +324,24 @@ pub fn BoardView(
                 }
             }
 
+            if !waves.is_empty() {
+                select {
+                    class: "jira-filter-sel",
+                    aria_label: "Filter by wave",
+                    value: "{filter_wave}",
+                    onchange: move |e| filter_wave.set(e.value()),
+                    option { value: "", selected: filter_wave().is_empty(), "Wave" }
+                    for w in &waves {
+                        {
+                            let ws = w.to_string();
+                            rsx! {
+                                option { value: "{ws}", selected: ws == filter_wave(), "Wave {w}" }
+                            }
+                        }
+                    }
+                }
+            }
+
             if has_filters {
                 button {
                     r#type: "button",
@@ -314,6 +351,7 @@ pub fn BoardView(
                         filter_assignee.set(None);
                         filter_kind.set(String::new());
                         filter_epic.set(String::new());
+                        filter_wave.set(String::new());
                         only_mine.set(false);
                         only_active_sprint.set(false);
                     },
@@ -419,6 +457,14 @@ pub fn BoardView(
                                                 let mv_b = mv_card.clone();
                                                 let epic_lbl = epic_label_for(&t, &tickets);
                                                 let is_done = t.state_category == "completed";
+                                                let active_claim = is_lease_active(t.claim_expires_at.as_deref());
+                                                let claim_actor = t
+                                                    .claim_agent_id
+                                                    .as_deref()
+                                                    .filter(|s| !s.trim().is_empty())
+                                                    .or(t.claimed_by.as_deref())
+                                                    .unwrap_or("agent")
+                                                    .to_owned();
                                                 rsx! {
                                                     div {
                                                         class: "jira-card",
@@ -439,11 +485,27 @@ pub fn BoardView(
                                                         // Line 1: Summary (Jira puts title first!)
                                                         div { class: "jira-card-title", "{t.title}" }
 
-                                                        // Line 2: Epic lozenge + labels + dev status
-                                                        if epic_lbl.is_some() || !t.labels.is_empty() || !t.dev_links.is_empty() {
+                                                        // Line 2: Epic lozenge + wave + active claim + labels + dev status
+                                                        if epic_lbl.is_some()
+                                                            || t.wave_index.is_some()
+                                                            || active_claim
+                                                            || !t.labels.is_empty()
+                                                            || !t.dev_links.is_empty()
+                                                        {
                                                             div { class: "jira-card-mid",
                                                                 if let Some(ep) = epic_lbl {
                                                                     EpicPill { label: ep }
+                                                                }
+                                                                if let Some(w) = t.wave_index {
+                                                                    span { class: "desk-wave-badge", title: "Execution Wave {w}", "W{w}" }
+                                                                }
+                                                                if active_claim {
+                                                                    span {
+                                                                        class: "desk-lease-pill compact",
+                                                                        title: "Claimed by {claim_actor}",
+                                                                        span { class: "desk-lease-dot" }
+                                                                        "{claim_actor}"
+                                                                    }
                                                                 }
                                                                 for lbl in t.labels.iter().take(2) {
                                                                     span {

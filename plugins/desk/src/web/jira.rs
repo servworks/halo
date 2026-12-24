@@ -4,9 +4,15 @@ use crate::protocol::{
     CycleWithMetrics, MilestoneWithMetrics, Project, TicketTemplate, WorkflowState,
 };
 use dioxus::prelude::*;
-use halo_core::HaloTransport;
-use halo_plugin::{kit::ModalLayer, web::BrowserTransport};
-use halo_protocol::Flash;
+use halo_core::{
+    HaloTransport,
+    format::{format_duration, parse_iso_to_epoch},
+};
+use halo_plugin::{
+    kit::{ModalLayer, page_now_secs},
+    web::BrowserTransport,
+};
+use halo_protocol::{Flash, StatusTone};
 use serde_json::{Value, json};
 
 pub fn initials(name: &str) -> String {
@@ -72,10 +78,127 @@ pub fn format_minutes(mins: i64) -> String {
     }
 }
 
+/// Checks whether a ticket claim lease timestamp is still in the future.
+pub fn is_lease_active(expires_at: Option<&str>) -> bool {
+    let Some(exp) = expires_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let now = page_now_secs();
+    match parse_iso_to_epoch(exp) {
+        Some(ts) if now > 0 => ts > now,
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Formats remaining lease TTL relative to browser clock.
+pub fn format_ttl_remaining(expires_at: Option<&str>) -> String {
+    let Some(exp) = expires_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "—".into();
+    };
+    let now = page_now_secs();
+    if let Some(ts) = parse_iso_to_epoch(exp)
+        && now > 0
+    {
+        let diff = ts - now;
+        if diff <= 0 {
+            return "expired".into();
+        }
+        return format!("{} left", format_duration(diff as u64));
+    }
+    exp.get(..16).unwrap_or(exp).replace('T', " ")
+}
+
+/// Formats artifact retention state into a compact badge label and status tone.
+pub fn format_artifact_expiry(
+    pinned: i64,
+    state: &str,
+    expires_at: Option<&str>,
+) -> (String, StatusTone) {
+    if state == "expired" {
+        return ("Expired".into(), StatusTone::Fail);
+    }
+    if pinned != 0 {
+        return ("Pinned".into(), StatusTone::Ok);
+    }
+    let Some(exp) = expires_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ("Forever".into(), StatusTone::None);
+    };
+    let date = exp.get(..10).unwrap_or(exp);
+    let now = page_now_secs();
+    if let Some(ts) = parse_iso_to_epoch(exp)
+        && now > 0
+    {
+        let diff = ts - now;
+        if diff <= 0 {
+            return ("Expiring".into(), StatusTone::Warn);
+        }
+        let tone = if diff <= 3 * 86_400 {
+            StatusTone::Warn
+        } else {
+            StatusTone::None
+        };
+        return (format!("Expires {date}"), tone);
+    }
+    (format!("Expires {date}"), StatusTone::None)
+}
+
+pub fn check_status_tone(status: &str) -> StatusTone {
+    match status {
+        "pass" => StatusTone::Ok,
+        "fail" => StatusTone::Fail,
+        "running" => StatusTone::Warn,
+        _ => StatusTone::None,
+    }
+}
+
+pub fn is_image_artifact(content_type: &str, filename: &str) -> bool {
+    let ct = content_type.trim().to_ascii_lowercase();
+    let lower = filename.trim().to_ascii_lowercase();
+    ct.starts_with("image/")
+        || [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+pub fn is_text_previewable(content_type: &str, filename: &str) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    let lower = filename.to_ascii_lowercase();
+    ct.starts_with("text/")
+        || ct.contains("json")
+        || ct.contains("toml")
+        || ct.contains("xml")
+        || ct.contains("yaml")
+        || [
+            ".md",
+            ".markdown",
+            ".txt",
+            ".log",
+            ".diff",
+            ".patch",
+            ".toml",
+            ".json",
+            ".yaml",
+            ".yml",
+            ".csv",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+pub fn is_markdown_artifact(kind: &str, content_type: &str, filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    kind == "walkthrough"
+        || content_type.to_ascii_lowercase().contains("markdown")
+        || lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+}
+
 #[component]
 pub fn IssueTypeIcon(kind: String, #[props(default = 16)] size: u32) -> Element {
     let k = kind.to_ascii_lowercase();
     let (bg, title) = match k.as_str() {
+        "plan" => ("#0d9488", "Plan"),
         "epic" => ("#904ee2", "Epic"),
         "story" => ("#36b37e", "Story"),
         "bug" => ("#e5493a", "Bug"),
@@ -96,6 +219,11 @@ pub fn IssueTypeIcon(kind: String, #[props(default = 16)] size: u32) -> Element 
                 fill: "none",
                 "aria-hidden": "true",
                 match k.as_str() {
+                    "plan" => rsx! {
+                        path { d: "M8 2.6L13.2 5.6L8 8.6L2.8 5.6Z", fill: "#fff" }
+                        path { d: "M3.2 8.2L8 10.9L12.8 8.2", stroke: "#fff", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round" }
+                        path { d: "M3.2 10.7L8 13.4L12.8 10.7", stroke: "#fff", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round" }
+                    },
                     "epic" => rsx! {
                         path { d: "M9.3 2.5L4.5 8.7h3.2L6.7 13.5l4.8-6.2H8.3l1-4.8z", fill: "#fff" }
                     },
@@ -614,5 +742,26 @@ pub fn CreateIssueModal(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_image_artifacts_by_mime_or_extension() {
+        assert!(is_image_artifact("image/png", "blob"));
+        assert!(is_image_artifact("IMAGE/WEBP", "blob"));
+        assert!(is_image_artifact("application/octet-stream", "shot.PNG"));
+        assert!(is_image_artifact("", "preview.jpeg"));
+        assert!(is_image_artifact("", "anim.gif"));
+        assert!(is_image_artifact("", "hero.webp"));
+        assert!(is_image_artifact("", "diagram.svg"));
+        assert!(!is_image_artifact(
+            "application/octet-stream",
+            "walkthrough.md"
+        ));
+        assert!(!is_image_artifact("text/plain", "notes.txt"));
     }
 }

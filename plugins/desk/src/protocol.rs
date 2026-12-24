@@ -39,6 +39,10 @@ pub struct Project {
     #[serde(default)]
     pub enforce_transitions: i64,
     #[serde(default)]
+    pub artifact_retention_days: Option<i64>,
+    #[serde(default)]
+    pub require_checks_on_close: i64,
+    #[serde(default)]
     pub archived_at: Option<String>,
     #[serde(default)]
     pub created_at: String,
@@ -369,6 +373,34 @@ pub struct TicketSummary {
     #[serde(default)]
     pub parent_id: Option<String>,
     #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub plan_slug: Option<String>,
+    #[serde(default)]
+    pub plan_local_id: Option<String>,
+    #[serde(default)]
+    pub goal_text: Option<String>,
+    #[serde(default)]
+    pub wave_index: Option<i64>,
+    #[serde(default)]
+    pub target_files_json: String,
+    #[serde(default)]
+    pub conflict_group: Option<String>,
+    #[serde(default)]
+    pub acceptance_json: String,
+    #[serde(default)]
+    pub close_reason: Option<String>,
+    #[serde(default)]
+    pub claimed_by: Option<String>,
+    #[serde(default)]
+    pub claim_agent_id: Option<String>,
+    #[serde(default)]
+    pub claim_branch: Option<String>,
+    #[serde(default)]
+    pub claimed_at: Option<String>,
+    #[serde(default)]
+    pub claim_expires_at: Option<String>,
+    #[serde(default)]
     pub cycle_id: Option<String>,
     #[serde(default)]
     pub milestone_id: Option<String>,
@@ -466,12 +498,56 @@ pub struct TicketLinkView {
 pub struct Attachment {
     pub id: String,
     pub ticket_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub kind: String,
     pub filename: String,
     pub content_type: String,
     pub size_bytes: i64,
+    #[serde(default)]
+    pub sha256: String,
     pub storage_backend: String,
+    #[serde(default)]
+    pub pinned: i64,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub expired_at: Option<String>,
     pub uploaded_by: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerificationCheck {
+    pub id: String,
+    pub project_id: String,
+    pub ticket_id: String,
+    pub check_key: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub config_json: String,
+    #[serde(default)]
+    pub required: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_actor: Option<String>,
+    #[serde(default)]
+    pub last_output_summary: Option<String>,
+    #[serde(default)]
+    pub last_artifact_id: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -513,6 +589,8 @@ pub struct TicketDetail {
     pub subtasks: Vec<TicketSummary>,
     #[serde(default)]
     pub checklist: Vec<ChecklistItem>,
+    #[serde(default)]
+    pub checks: Vec<VerificationCheck>,
     #[serde(default)]
     pub comments: Vec<CommentView>,
     #[serde(default)]
@@ -617,4 +695,152 @@ pub struct SavedView {
     pub query: String,
     pub layout: String,
     pub group_by: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanCheckRow {
+    pub id: String,
+    pub ticket_id: String,
+    pub ticket_key: String,
+    pub check_key: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_actor: Option<String>,
+    #[serde(default)]
+    pub last_output_summary: Option<String>,
+    #[serde(default)]
+    pub last_artifact_id: Option<String>,
+    #[serde(default)]
+    pub config_json: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanMetrics {
+    #[serde(default)]
+    pub total_epics: usize,
+    #[serde(default)]
+    pub total_tasks: usize,
+    #[serde(default)]
+    pub done_tasks: usize,
+    #[serde(default)]
+    pub in_progress_tasks: usize,
+    #[serde(default)]
+    pub blocked_tasks: usize,
+    #[serde(default)]
+    pub ready_tasks: usize,
+    #[serde(default)]
+    pub active_claims: usize,
+    #[serde(default)]
+    pub waves_count: usize,
+    #[serde(default)]
+    pub max_parallelism: usize,
+    #[serde(default)]
+    pub checks_total: usize,
+    #[serde(default)]
+    pub checks_passed: usize,
+    #[serde(default)]
+    pub checks_failed: usize,
+    #[serde(default)]
+    pub artifacts_count: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanListItem {
+    pub plan: TicketSummary,
+    #[serde(default)]
+    pub goal_checks: Vec<VerificationCheck>,
+    #[serde(default)]
+    pub metrics: PlanMetrics,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanLinkEdge {
+    pub kind: String,
+    pub source_id: String,
+    pub source_key: String,
+    #[serde(default)]
+    pub source_category: String,
+    pub target_id: String,
+    pub target_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaveItem {
+    pub ticket: TicketSummary,
+    pub wave: i64,
+    #[serde(default)]
+    pub is_ready: bool,
+    #[serde(default)]
+    pub is_blocked: bool,
+    #[serde(default)]
+    pub is_claimed: bool,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanWave {
+    pub wave: i64,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub done: usize,
+    #[serde(default)]
+    pub running: usize,
+    #[serde(default)]
+    pub items: Vec<WaveItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanDetailResponse {
+    pub plan: TicketSummary,
+    #[serde(default)]
+    pub goal_checks: Vec<VerificationCheck>,
+    #[serde(default)]
+    pub checks: Vec<PlanCheckRow>,
+    #[serde(default)]
+    pub milestones: Vec<Milestone>,
+    #[serde(default)]
+    pub epics: Vec<TicketSummary>,
+    #[serde(default)]
+    pub tasks: Vec<TicketSummary>,
+    #[serde(default)]
+    pub links: Vec<PlanLinkEdge>,
+    #[serde(default)]
+    pub waves: Vec<PlanWave>,
+    #[serde(default)]
+    pub artifacts: Vec<Attachment>,
+    #[serde(default)]
+    pub metrics: PlanMetrics,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtifactWithTicket {
+    #[serde(flatten)]
+    pub attachment: Attachment,
+    #[serde(default)]
+    pub ticket_key: String,
+    #[serde(default)]
+    pub ticket_title: String,
+    #[serde(default)]
+    pub ticket_kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectArtifactsResponse {
+    #[serde(default)]
+    pub items: Vec<ArtifactWithTicket>,
+    #[serde(default)]
+    pub stats: Value,
+    #[serde(default)]
+    pub storage_backend: String,
+    #[serde(default)]
+    pub default_retention_days: Option<i64>,
 }

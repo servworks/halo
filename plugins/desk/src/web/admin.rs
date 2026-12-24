@@ -2,12 +2,13 @@
 
 use crate::{
     protocol::{
-        GitAccount, NotificationItem, ProjectDetail, ServerSshKeyInfo, TicketSummary, WorkflowState,
+        GitAccount, NotificationItem, ProjectArtifactsResponse, ProjectDetail, ServerSshKeyInfo,
+        TicketSummary, WorkflowState,
     },
     web::jira::{IssueTypeIcon, PriorityIcon, StatusDropdown, UserAvatar, dev_link_class},
 };
 use dioxus::prelude::*;
-use halo_core::HaloTransport;
+use halo_core::{HaloTransport, format::format_bytes};
 use halo_plugin::{
     kit::{Badge, ConfirmButton, CopyButton, EmptyState, Icon},
     web::BrowserTransport,
@@ -480,6 +481,11 @@ pub fn SettingsView(
     let mut edit_storage = use_signal(|| "local".to_owned());
     let mut edit_git_ref = use_signal(|| "refs/desk/state".to_owned());
     let mut syncing_git = use_signal(|| false);
+    let mut edit_retention_days = use_signal(String::new);
+    let mut edit_require_checks = use_signal(|| true);
+    let mut artifacts_meta = use_signal(|| Option::<ProjectArtifactsResponse>::None);
+    let mut artifacts_tick = use_signal(|| 0u64);
+    let mut sweeping = use_signal(|| false);
 
     // Git account creation form state.
     let mut acct_name = use_signal(String::new);
@@ -523,6 +529,35 @@ pub fn SettingsView(
     let mut intake_title = use_signal(String::new);
     let mut import_fmt = use_signal(|| "csv".to_owned());
     let mut import_text = use_signal(String::new);
+
+    let proj_key_for_art = detail
+        .as_ref()
+        .map(|d| d.project.key.clone())
+        .unwrap_or_default();
+    let tr_art = transport.clone();
+    use_effect(use_reactive(
+        (&proj_key_for_art, &subtab),
+        move |(pk, tab)| {
+            let _tick = artifacts_tick();
+            let tr = tr_art.clone();
+            spawn(async move {
+                if pk.is_empty() || (!tab.is_empty() && tab != "general") {
+                    return;
+                }
+                if let Ok(v) = tr
+                    .request_json(
+                        "GET",
+                        &format!("/bff/v1/desk/projects/{pk}/artifacts"),
+                        None,
+                    )
+                    .await
+                    && let Ok(resp) = serde_json::from_value::<ProjectArtifactsResponse>(v)
+                {
+                    artifacts_meta.set(Some(resp));
+                }
+            });
+        },
+    ));
 
     // Allow configuring Git accounts even before any project exists.
     if subtab == "access" {
@@ -1038,6 +1073,13 @@ pub fn SettingsView(
         } else {
             pd.project.git_ref.clone()
         });
+        edit_retention_days.set(
+            pd.project
+                .artifact_retention_days
+                .map(|d| d.to_string())
+                .unwrap_or_default(),
+        );
+        edit_require_checks.set(pd.project.require_checks_on_close != 0);
     }
 
     let pkey = pd.project.key.clone();
@@ -1216,6 +1258,145 @@ pub fn SettingsView(
                                         },
                                         if syncing_git() { "Syncing…" } else { "Sync .git Now" }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                section { class: "set",
+                    h3 {
+                        "Artifact Retention & Verification Policy"
+                        if let Some(ref am) = artifacts_meta() {
+                            if !am.storage_backend.is_empty() {
+                                Badge { label: format!("storage: {}", am.storage_backend), tone: StatusTone::None }
+                            }
+                        }
+                    }
+                    div {
+                        div { class: "desk-form",
+                            div { class: "desk-form-row",
+                                div { class: "desk-field",
+                                    label { "Artifact retention (days, blank = forever)" }
+                                    input {
+                                        placeholder: "30 (blank = forever)",
+                                        value: "{edit_retention_days}",
+                                        oninput: move |e| edit_retention_days.set(e.value()),
+                                    }
+                                    small { "Pinned artifacts (plan_spec, walkthrough) are kept indefinitely regardless of TTL." }
+                                }
+                                div { class: "desk-field",
+                                    label { "Close Gate Policy" }
+                                    label { class: "jira-check-inline", style: "margin-top: 8px;",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: edit_require_checks(),
+                                            onchange: move |e| edit_require_checks.set(e.checked()),
+                                        }
+                                        span { "Require verification checks before closing tickets" }
+                                    }
+                                    small { "Blocks `desk ticket close` when required checks have not passed (unless `--force`)." }
+                                }
+                            }
+                            if let Some(ref am) = artifacts_meta() {
+                                {
+                                    let active_cnt = am.stats["active_count"].as_u64().unwrap_or(0);
+                                    let pinned_cnt = am.stats["pinned_count"].as_u64().unwrap_or(0);
+                                    let expired_cnt = am.stats["expired_count"].as_u64().unwrap_or(0);
+                                    let total_bytes = am.stats["total_bytes"].as_u64().unwrap_or(0);
+                                    rsx! {
+                                        div { class: "desk-plans-metrics",
+                                            span { class: "desk-metric-pill", "Active " strong { "{active_cnt}" } }
+                                            span { class: "desk-metric-pill ok", "Pinned " strong { "{pinned_cnt}" } }
+                                            span { class: "desk-metric-pill", "Expired " strong { "{expired_cnt}" } }
+                                            span { class: "desk-metric-pill", "Usage " strong { "{format_bytes(total_bytes)}" } }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "actions",
+                                button {
+                                    r#type: "button",
+                                    class: "btn primary sm",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let pk = pkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let pk = pk.clone();
+                                            let raw_days = edit_retention_days().trim().to_owned();
+                                            let req_chk = edit_require_checks();
+                                            let days_val: Result<Value, String> = if raw_days.is_empty() {
+                                                Ok(Value::Null)
+                                            } else {
+                                                match raw_days.parse::<i64>() {
+                                                    Ok(d) if d >= 1 => Ok(json!(d)),
+                                                    _ => Err("Retention days must be a positive integer or blank".into()),
+                                                }
+                                            };
+                                            let Ok(ret_json) = days_val else {
+                                                on_flash.call(Flash::error(days_val.unwrap_err()));
+                                                return;
+                                            };
+                                            spawn(async move {
+                                                match tr
+                                                    .request_json(
+                                                        "PATCH",
+                                                        &format!("/bff/v1/desk/projects/{pk}"),
+                                                        Some(json!({
+                                                            "artifact_retention_days": ret_json,
+                                                            "require_checks_on_close": req_chk,
+                                                        })),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(_) => {
+                                                        on_refresh.call(());
+                                                        let next = *artifacts_tick.peek() + 1;
+                                                        artifacts_tick.set(next);
+                                                        on_flash.call(Flash::success("Saved retention & check policy"));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Save Policy"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "btn ghost sm",
+                                    disabled: sweeping(),
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            sweeping.set(true);
+                                            spawn(async move {
+                                                match tr
+                                                    .request_json("POST", "/bff/v1/desk/admin/artifacts/sweep", None)
+                                                    .await
+                                                {
+                                                    Ok(v) => {
+                                                        sweeping.set(false);
+                                                        let exp = v["marked_expired"].as_u64().unwrap_or(0);
+                                                        let del = v["deleted_blobs"].as_u64().unwrap_or(0);
+                                                        let next = *artifacts_tick.peek() + 1;
+                                                        artifacts_tick.set(next);
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success(format!(
+                                                            "Swept expired artifacts: {exp} expired, {del} blobs deleted"
+                                                        )));
+                                                    }
+                                                    Err(e) => {
+                                                        sweeping.set(false);
+                                                        on_flash.call(Flash::error(e.message));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    },
+                                    if sweeping() { "Sweeping…" } else { "Sweep Expired Artifacts" }
                                 }
                             }
                         }

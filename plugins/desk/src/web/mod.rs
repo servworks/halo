@@ -6,6 +6,7 @@ mod drawer;
 mod jira;
 mod markdown;
 mod planning;
+mod plans;
 mod reports;
 
 use crate::{
@@ -20,6 +21,7 @@ use crate::{
         drawer::{IssueViewMode, TicketDrawer},
         jira::{CreateIssueModal, IssueTypeIcon, PriorityIcon, ProjectAvatar, StatusLozenge},
         planning::{BacklogView, CalendarView, CodeView, ReleasesView, RoadmapView},
+        plans::PlansView,
         reports::{DashboardView, ReportsView},
     },
 };
@@ -522,6 +524,7 @@ fn DeskView(
         "filters" => ("filters", "", ""),
         "dashboards" => ("dashboards", "", ""),
         "summary" | "insights" | "insights:dashboard" | "dashboard" => ("workspace", "summary", ""),
+        "plans" => ("workspace", "plans", ""),
         "timeline" | "plan" | "plan:roadmap" | "roadmap" => ("workspace", "timeline", ""),
         "backlog" | "work:backlog" | "plan:cycles" | "cycles" => ("workspace", "backlog", ""),
         "board" | "work" | "work:board" | "" => ("workspace", "board", ""),
@@ -546,6 +549,7 @@ fn DeskView(
 
     let view_heading = match (top_view, proj_view) {
         ("workspace", "summary") => "Summary".to_owned(),
+        ("workspace", "plans") => "Plans".to_owned(),
         ("workspace", "timeline") => "Timeline".to_owned(),
         ("workspace", "backlog") => "Backlog".to_owned(),
         ("workspace", "board") => format!("{} board", active_project()),
@@ -1269,7 +1273,8 @@ fn DeskView(
                         div { class: "jira-sb-group-lbl", "PLANNING" }
                         for (id, lbl, ico) in [
                             ("summary", "Summary", "overview"),
-                            ("timeline", "Timeline", "milestone"),
+                            ("plans", "Plans", "milestone"),
+                            ("timeline", "Timeline", "calendar"),
                             ("backlog", "Backlog", "attrs"),
                             ("board", "Board", "kanban"),
                             ("calendar", "Calendar", "clock"),
@@ -1577,6 +1582,15 @@ fn DeskView(
                             project: active_project(),
                             tickets: tickets(),
                             on_open: move |k: String| open_ticket_key.set(Some(k)),
+                        }
+                    } else if proj_view == "plans" {
+                        PlansView {
+                            transport: transport.clone(),
+                            project: active_project(),
+                            reload_seq: reload_seq(),
+                            on_open: move |k: String| open_ticket_key.set(Some(k)),
+                            on_refresh: bump_reload,
+                            on_flash,
                         }
                     } else if proj_view == "timeline" {
                         RoadmapView {

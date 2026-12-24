@@ -310,11 +310,36 @@
         : "Continue as " + sub + " to grant access only to " + info.client_id + " if your terminal shows code " + info.user_code + ".";
       show("Authorize " + info.client_id + " CLI?", scopeText);
       flow.append(el("pre", info.user_code, "id-secret-banner"));
+      const maxTtl = Number(info.max_ttl_seconds) || 30 * 86400;
+      const reqTtl = Math.min(Number(info.ttl_seconds) || maxTtl, maxTtl);
+      const ttlLabel = el("label", "Token lifetime", "id-field");
+      const ttlSel = document.createElement("select");
+      const presets = [
+        [3600, "1 hour"],
+        [86400, "24 hours"],
+        [7 * 86400, "7 days"],
+        [30 * 86400, "30 days"],
+      ].filter(([s]) => s <= maxTtl);
+      if (!presets.some(([s]) => s === reqTtl)) {
+        const hrs = Math.round(reqTtl / 3600);
+        presets.push([reqTtl, hrs >= 24 ? Math.round(reqTtl / 86400) + " days (requested)" : hrs + " hours (requested)"]);
+        presets.sort((a, b) => a[0] - b[0]);
+      }
+      for (const [secs, text] of presets) {
+        const opt = document.createElement("option");
+        opt.value = String(secs);
+        opt.textContent = text;
+        if (secs === reqTtl) opt.selected = true;
+        ttlSel.append(opt);
+      }
+      ttlLabel.append(ttlSel);
+      flow.append(ttlLabel);
       button("Allow", async () => {
+        const chosenTtl = Number(ttlSel.value) || reqTtl;
         const res = await fetch("/api/v1/auth/device/approve", {
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: {"Content-Type": "application/json", "X-Gate-Browser": "1"},
-          body: JSON.stringify({user_code: info.user_code})
+          body: JSON.stringify({user_code: info.user_code, ttl_seconds: chosenTtl})
         });
         if (!res.ok) throw problem("Couldn’t authorize this device. Start again in your terminal.");
         show("Device authorized", "You can close this tab and return to your terminal.");

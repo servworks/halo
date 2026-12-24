@@ -27,6 +27,13 @@ pub fn manifest() -> PluginManifest {
             target: "tab:backlog".to_owned(),
         },
         PluginCommand {
+            id: "tab:plans".to_owned(),
+            label: "Plans".to_owned(),
+            description: "Deterministic plans, parallel waves, goal checks & artifacts".to_owned(),
+            icon: "milestone".to_owned(),
+            target: "tab:plans".to_owned(),
+        },
+        PluginCommand {
             id: "tab:summary".to_owned(),
             label: "Project Summary".to_owned(),
             description: "Status donut, priority breakdown & team workload".to_owned(),

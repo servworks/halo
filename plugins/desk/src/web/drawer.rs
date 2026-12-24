@@ -4,14 +4,15 @@ use crate::{
     protocol::{CycleWithMetrics, MilestoneWithMetrics, Project, ProjectDetail, TicketDetail},
     web::{
         jira::{
-            IssueTypeIcon, PriorityIcon, StatusDropdown, StatusLozenge, UserAvatar, dev_link_class,
-            format_minutes,
+            IssueTypeIcon, PriorityIcon, StatusDropdown, StatusLozenge, UserAvatar,
+            check_status_tone, dev_link_class, format_artifact_expiry, format_minutes,
+            format_ttl_remaining, is_image_artifact, is_lease_active,
         },
         markdown::MarkdownView,
     },
 };
 use dioxus::prelude::*;
-use halo_core::HaloTransport;
+use halo_core::{HaloTransport, format::format_bytes};
 use halo_plugin::{
     kit::{Badge, ConfirmButton, CopyButton, Icon},
     web::BrowserTransport,
@@ -110,6 +111,21 @@ pub fn TicketDrawer(
     let mut wl_mins = use_signal(|| "30".to_owned());
     let mut wl_note = use_signal(String::new);
     let mut footer_tab = use_signal(|| "comments".to_owned());
+    let mut upload_kind = use_signal(|| "attachment".to_owned());
+    let mut upload_pinned = use_signal(|| false);
+
+    let active_lease = is_lease_active(t.claim_expires_at.as_deref());
+    let lease_actor = t
+        .claim_agent_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(t.claimed_by.as_deref())
+        .unwrap_or("agent")
+        .to_owned();
+    let lease_ttl = format_ttl_remaining(t.claim_expires_at.as_deref());
+    let is_open_for_claim = !matches!(t.state_category.as_str(), "completed" | "canceled");
+    let vchecks_passed = detail.checks.iter().filter(|c| c.status == "pass").count();
+    let vchecks_total = detail.checks.len();
 
     let is_watching = detail.watchers.iter().any(|w| w == &user);
     let check_done = detail.checklist.iter().filter(|c| c.done != 0).count();
@@ -169,6 +185,9 @@ pub fn TicketDrawer(
                     span { class: "mute", "/" }
                     IssueTypeIcon { kind: t.kind.clone(), size: 16 }
                     strong { class: "jira-issue-key", "{t.key_text}" }
+                    if let Some(w) = t.wave_index {
+                        span { class: "desk-wave-badge", title: "Execution Wave {w}", "W{w}" }
+                    }
                     CopyButton { text: t.key_text.clone(), title: "Copy issue key".to_owned() }
                     if t.security_level == "restricted" {
                         Badge { label: "Restricted".to_owned(), tone: StatusTone::Warn }
@@ -279,6 +298,82 @@ pub fn TicketDrawer(
                                 class: "jira-strip-btn",
                                 onclick: move |_| edit_mode.set(true),
                                 span { "Edit" }
+                            }
+                            if !active_lease && is_open_for_claim {
+                                button {
+                                    r#type: "button",
+                                    class: "jira-strip-btn",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let k = tkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let k = k.clone();
+                                            spawn(async move {
+                                                match tr
+                                                    .request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/tickets/{k}/claim"),
+                                                        Some(json!({ "agent_id": "web-ui", "ttl_seconds": 1800 })),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(_) => {
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success(format!("Claimed {k}")));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    Icon { name: "lock".to_owned(), size: 13 }
+                                    span { "Claim" }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Agent Lease Strip
+                    if active_lease {
+                        div { class: "desk-lease-strip",
+                            span { class: "desk-lease-dot" }
+                            strong { "Claimed by {lease_actor}" }
+                            if let Some(ref br) = t.claim_branch {
+                                if !br.is_empty() {
+                                    code { "@{br}" }
+                                }
+                            }
+                            span { class: "mute", "· {lease_ttl}" }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                style: "margin-left: auto;",
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let k = tkey.clone();
+                                    move |_| {
+                                        let tr = tr.clone();
+                                        let k = k.clone();
+                                        spawn(async move {
+                                            match tr
+                                                .request_json(
+                                                    "POST",
+                                                    &format!("/bff/v1/desk/tickets/{k}/release"),
+                                                    Some(json!({ "force": true })),
+                                                )
+                                                .await
+                                            {
+                                                Ok(_) => {
+                                                    on_refresh.call(());
+                                                    on_flash.call(Flash::success(format!("Released lease on {k}")));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "Release"
                             }
                         }
                     }
@@ -530,6 +625,101 @@ pub fn TicketDrawer(
                         }
                     }
 
+                    // Verification Checks
+                    if !detail.checks.is_empty() {
+                        div { class: "jira-section",
+                            div { class: "jira-section-head",
+                                h4 { "Verification checks" }
+                                span { class: "mute", "{vchecks_passed}/{vchecks_total} passing" }
+                            }
+                            div { class: "desk-checks-list",
+                                for chk in detail.checks.clone() {
+                                    {
+                                        let tone = check_status_tone(&chk.status);
+                                        let cid_pass = chk.id.clone();
+                                        let cid_fail = chk.id.clone();
+                                        let k_pass = tkey.clone();
+                                        let k_fail = tkey.clone();
+                                        let tr_pass = transport.clone();
+                                        let tr_fail = transport.clone();
+                                        let art_url = chk
+                                            .last_artifact_id
+                                            .as_ref()
+                                            .map(|aid| format!("/bff/v1/desk/artifacts/{aid}/download"));
+                                        rsx! {
+                                            div { class: "desk-check-item",
+                                                div { class: "desk-check-item-main",
+                                                    Badge { label: chk.status.clone(), tone }
+                                                    strong { "{chk.label}" }
+                                                    span { class: "chip", "{chk.kind}" }
+                                                    if chk.required != 0 {
+                                                        span { class: "desk-check-pill warn", "required" }
+                                                    }
+                                                }
+                                                if let Some(ref sum) = chk.last_output_summary {
+                                                    if !sum.trim().is_empty() {
+                                                        div { class: "mute", style: "font-size: var(--site-font-tiny);", "{sum}" }
+                                                    }
+                                                }
+                                                div { class: "desk-check-actions",
+                                                    if let Some(u) = art_url {
+                                                        a { class: "btn ghost sm", href: "{u}", target: "_blank", "Artifact" }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "btn ghost sm",
+                                                        onclick: move |_| {
+                                                            let tr = tr_pass.clone();
+                                                            let k = k_pass.clone();
+                                                            let cid = cid_pass.clone();
+                                                            spawn(async move {
+                                                                match tr
+                                                                    .request_json(
+                                                                        "POST",
+                                                                        &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
+                                                                        Some(json!({ "status": "pass", "summary": "Marked pass via web UI" })),
+                                                                    )
+                                                                    .await
+                                                                {
+                                                                    Ok(_) => on_refresh.call(()),
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                            });
+                                                        },
+                                                        "Pass"
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "btn danger sm",
+                                                        onclick: move |_| {
+                                                            let tr = tr_fail.clone();
+                                                            let k = k_fail.clone();
+                                                            let cid = cid_fail.clone();
+                                                            spawn(async move {
+                                                                match tr
+                                                                    .request_json(
+                                                                        "POST",
+                                                                        &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
+                                                                        Some(json!({ "status": "fail", "summary": "Marked fail via web UI" })),
+                                                                    )
+                                                                    .await
+                                                                {
+                                                                    Ok(_) => on_refresh.call(()),
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                            });
+                                                        },
+                                                        "Fail"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Linked Issues
                     if !detail.links.is_empty() || show_link_add() {
                         div { class: "jira-section",
@@ -578,6 +768,7 @@ pub fn TicketDrawer(
                                         option { value: "blocks", "blocks" }
                                         option { value: "relates_to", "relates to" }
                                         option { value: "duplicates", "duplicates" }
+                                        option { value: "discovered_from", "discovered from" }
                                     }
                                     input {
                                         placeholder: "Issue key (e.g. DESK-4)",
@@ -642,70 +833,143 @@ pub fn TicketDrawer(
                             div { class: "desk-stack",
                                 for att in detail.attachments {
                                     {
-                                        let att_url = format!("/bff/v1/desk/tickets/{}/attachments/{}", t.key_text, att.id);
-                                        let is_img = att.content_type.starts_with("image/");
-                                        let aid = att.id.clone();
-                                        let k = tkey.clone();
-                                        let tr = transport.clone();
+                                        let is_expired = att.state == "expired";
+                                        let is_pinned = att.pinned != 0;
+                                        let att_url = format!("/bff/v1/desk/artifacts/{}/download", att.id);
+                                        let is_img = !is_expired
+                                            && is_image_artifact(&att.content_type, &att.filename);
+                                        let (exp_lbl, exp_tone) = format_artifact_expiry(
+                                            att.pinned,
+                                            &att.state,
+                                            att.expires_at.as_deref(),
+                                        );
+                                        let short_sha: String = att.sha256.chars().take(10).collect();
+                                        let aid_pin = att.id.clone();
+                                        let aid_del = att.id.clone();
+                                        let tr_pin = transport.clone();
+                                        let tr_del = transport.clone();
                                         rsx! {
-                                            div { class: "desk-comment",
+                                            div { class: if is_expired { "desk-comment desk-expired-row" } else { "desk-comment" },
                                                 div { class: "desk-comment-head",
-                                                    a { href: "{att_url}", target: "_blank", strong { "{att.filename}" } }
-                                                    span { "{att.size_bytes} B · {att.storage_backend}" }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "jira-link-btn",
-                                                        style: "margin-left: auto;",
-                                                        onclick: move |_| {
-                                                            let tr = tr.clone();
-                                                            let k = k.clone();
-                                                            let aid = aid.clone();
-                                                            spawn(async move {
-                                                                let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/attachments/{aid}"), None).await;
-                                                                on_refresh.call(());
-                                                            });
-                                                        },
-                                                        "Delete"
+                                                    span { class: "chip", "{att.kind}" }
+                                                    if is_expired {
+                                                        span { class: "desk-check-done", strong { "{att.filename}" } }
+                                                    } else {
+                                                        a { href: "{att_url}", target: "_blank", strong { "{att.filename}" } }
+                                                    }
+                                                    Badge { label: exp_lbl, tone: exp_tone }
+                                                    span { "{format_bytes(att.size_bytes.max(0) as u64)} · {att.storage_backend}" }
+                                                    if !short_sha.is_empty() {
+                                                        code { "{short_sha}" }
+                                                    }
+                                                    div { style: "margin-left: auto; display: inline-flex; gap: 8px; align-items: center;",
+                                                        if !is_expired {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "jira-link-btn",
+                                                                onclick: move |_| {
+                                                                    let tr = tr_pin.clone();
+                                                                    let aid = aid_pin.clone();
+                                                                    spawn(async move {
+                                                                        match tr
+                                                                            .request_json(
+                                                                                "PATCH",
+                                                                                &format!("/bff/v1/desk/artifacts/{aid}"),
+                                                                                Some(json!({ "pinned": !is_pinned })),
+                                                                            )
+                                                                            .await
+                                                                        {
+                                                                            Ok(_) => on_refresh.call(()),
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                    });
+                                                                },
+                                                                if is_pinned { "Unpin" } else { "Pin" }
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "jira-link-btn",
+                                                            onclick: move |_| {
+                                                                let tr = tr_del.clone();
+                                                                let aid = aid_del.clone();
+                                                                spawn(async move {
+                                                                    let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/artifacts/{aid}"), None).await;
+                                                                    on_refresh.call(());
+                                                                });
+                                                            },
+                                                            "Delete"
+                                                        }
                                                     }
                                                 }
                                                 if is_img {
-                                                    img { src: "{att_url}", style: "max-width: 100%; max-height: 220px; border-radius: var(--site-radius-small);" }
+                                                    a { href: "{att_url}", target: "_blank",
+                                                        img { src: "{att_url}", style: "max-width: 100%; max-height: 220px; border-radius: var(--site-radius-small);" }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                input {
-                                    r#type: "file",
-                                    onchange: {
-                                        let tr = transport.clone();
-                                        let k = tkey.clone();
-                                        move |ev| {
-                                            let tr = tr.clone();
-                                            let k = k.clone();
-                                            spawn(async move {
-                                                let files = ev.files();
-                                                if let Some(file) = files.into_iter().next() {
-                                                    let fname = file.name();
-                                                    if let Ok(bytes) = file.read_bytes().await {
-                                                        match tr.upload_multipart(
-                                                            &format!("/bff/v1/desk/tickets/{k}/attachments"),
-                                                            vec![],
-                                                            "file",
-                                                            &fname,
-                                                            bytes.to_vec(),
-                                                        ).await {
-                                                            Ok(_) => {
-                                                                on_refresh.call(());
-                                                                on_flash.call(Flash::success(format!("Uploaded {fname}")));
+                                div { class: "tb",
+                                    select {
+                                        class: "jira-filter-sel",
+                                        aria_label: "Artifact kind",
+                                        value: "{upload_kind}",
+                                        onchange: move |e| {
+                                            let k = e.value();
+                                            upload_pinned.set(matches!(k.as_str(), "plan_spec" | "walkthrough"));
+                                            upload_kind.set(k);
+                                        },
+                                        for k in ["attachment", "screenshot", "log", "diff", "walkthrough", "test_report", "plan_spec"] {
+                                            option { value: "{k}", "{k}" }
+                                        }
+                                    }
+                                    label { class: "jira-check-inline",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: upload_pinned(),
+                                            onchange: move |e| upload_pinned.set(e.checked()),
+                                        }
+                                        span { "Pin" }
+                                    }
+                                    input {
+                                        r#type: "file",
+                                        onchange: {
+                                            let tr = transport.clone();
+                                            let k = tkey.clone();
+                                            move |ev| {
+                                                let tr = tr.clone();
+                                                let k = k.clone();
+                                                let kind = upload_kind();
+                                                let pin_str = if upload_pinned() { "true" } else { "false" }.to_owned();
+                                                spawn(async move {
+                                                    let files = ev.files();
+                                                    if let Some(file) = files.into_iter().next() {
+                                                        let fname = file.name();
+                                                        if let Ok(bytes) = file.read_bytes().await {
+                                                            match tr.upload_multipart(
+                                                                &format!("/bff/v1/desk/tickets/{k}/attachments"),
+                                                                vec![
+                                                                    ("kind".into(), kind),
+                                                                    ("pinned".into(), pin_str),
+                                                                ],
+                                                                "file",
+                                                                &fname,
+                                                                bytes.to_vec(),
+                                                            ).await {
+                                                                Ok(_) => {
+                                                                    on_refresh.call(());
+                                                                    on_flash.call(Flash::success(format!("Uploaded {fname}")));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
                                                     }
-                                                }
-                                            });
-                                        }
-                                    },
+                                                });
+                                            }
+                                        },
+                                    }
                                 }
                             }
                         } else if footer_tab() == "worklogs" {
@@ -1069,7 +1333,7 @@ pub fn TicketDrawer(
                                                 });
                                             }
                                         },
-                                        for (kd, lbl) in [("task", "Task"), ("story", "Story"), ("bug", "Bug"), ("epic", "Epic"), ("subtask", "Subtask"), ("incident", "Incident"), ("chore", "Chore")] {
+                                        for (kd, lbl) in [("plan", "Plan"), ("task", "Task"), ("story", "Story"), ("bug", "Bug"), ("epic", "Epic"), ("subtask", "Subtask"), ("incident", "Incident"), ("chore", "Chore")] {
                                             option { value: "{kd}", selected: kd == t.kind, "{lbl}" }
                                         }
                                     }
