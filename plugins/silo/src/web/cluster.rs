@@ -97,7 +97,7 @@ pub fn ClusterView(
             icon: "server".to_owned(),
             summary: summary_el,
             tabs,
-            on_tab: Some(EventHandler::new(move |id: String| {
+            on_tab: move |id: String| {
                 let next = match id.as_str() {
                     "servers" => ClusterTab::Servers,
                     "disks" => ClusterTab::Disks,
@@ -105,7 +105,7 @@ pub fn ClusterView(
                     _ => ClusterTab::Overview,
                 };
                 store.write().cluster_tab = next;
-            })),
+            },
         }
 
         match &current.cluster {

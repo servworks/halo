@@ -688,7 +688,7 @@ pub fn ManagedMeshWorkspace(
                 title: "not found".to_owned(),
                 icon: "globe".to_owned(),
                 crumbs: vec![("root".to_owned(), "Meshes".to_owned())],
-                on_crumb: Some(EventHandler::new(move |_| on_navigate.call(WarpRoute::Root))),
+                on_crumb: move |_| on_navigate.call(WarpRoute::Root),
             }
             div { class: "card", p { "Managed network not found." } }
         };
@@ -855,13 +855,13 @@ pub fn ManagedMeshWorkspace(
                 span { "{net.cidr} · MTU {net.mtu} · org {org_slug} · v{net.version}" }
             }),
             tabs,
-            on_crumb: Some(EventHandler::new(move |_| on_navigate.call(WarpRoute::Root))),
-            on_tab: Some(EventHandler::new(move |next_tab: String| {
+            on_crumb: move |_| on_navigate.call(WarpRoute::Root),
+            on_tab: move |next_tab: String| {
                 on_navigate.call(WarpRoute::ManagedMesh {
                     id: net_id_tab.clone(),
                     tab: next_tab,
                 });
-            })),
+            },
         }
 
         if let Some(m) = minted {
@@ -1846,7 +1846,7 @@ pub fn P2pMeshWorkspace(
                 title: "not found".to_owned(),
                 icon: "globe".to_owned(),
                 crumbs: vec![("root".to_owned(), "Meshes".to_owned())],
-                on_crumb: Some(EventHandler::new(move |_| on_navigate.call(WarpRoute::Root))),
+                on_crumb: move |_| on_navigate.call(WarpRoute::Root),
             }
             div { class: "card", p { "Direct P2P mesh not found." } }
         };
@@ -1940,13 +1940,13 @@ pub fn P2pMeshWorkspace(
                 span { "{mesh.cidr} · local {local_ip} · {join_lbl}" }
             }),
             tabs,
-            on_crumb: Some(EventHandler::new(move |_| on_navigate.call(WarpRoute::Root))),
-            on_tab: Some(EventHandler::new(move |next_tab: String| {
+            on_crumb: move |_| on_navigate.call(WarpRoute::Root),
+            on_tab: move |next_tab: String| {
                 on_navigate.call(WarpRoute::P2pMesh {
                     name: mname_tab.clone(),
                     tab: next_tab,
                 });
-            })),
+            },
         }
 
         if let Some(m) = minted {

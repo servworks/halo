@@ -206,7 +206,7 @@ pub fn ObjectDetailView(
                     }
                 }
             }),
-            on_crumb: Some(EventHandler::new(move |target: String| {
+            on_crumb: move |target: String| {
                 if target == "root" {
                     let mut w = store.write();
                     w.active_bucket = None;
@@ -225,7 +225,7 @@ pub fn ObjectDetailView(
                         store.set(st);
                     });
                 }
-            })),
+            },
         }
 
         match &current.object_stat {

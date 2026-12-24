@@ -175,7 +175,7 @@ pub fn ExposeView(
                 span { "{snap.stats.tunnels_active} public tunnels · {snap.tunnel_rules.len()} proxy rules · {snap.serves.len()} serves · {active_ssh} SSH · {snap.transfers.len()} transfers" }
             }),
             tabs,
-            on_tab: Some(EventHandler::new(move |next: String| tab.set(next))),
+            on_tab: move |next: String| tab.set(next),
         }
 
         if let Some(m) = minted {

@@ -162,7 +162,7 @@ pub fn SecurityView(
                 span { "{snap.policies.len()} ACL rules · {snap.posture_definitions.len()} posture checks ({snap.ops.posture_enforcement}) · {snap.tags.len()} tags · {snap.node_groups.len()} groups" }
             }),
             tabs,
-            on_tab: Some(EventHandler::new(move |next: String| tab.set(next))),
+            on_tab: move |next: String| tab.set(next),
         }
 
         if let Some(m) = minted {

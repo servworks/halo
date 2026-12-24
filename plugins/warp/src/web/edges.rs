@@ -109,7 +109,7 @@ pub fn EdgesView(
                 span { "{snap.stats.edges_healthy}/{snap.stats.edges_total} edges · {snap.domains.len()} domains · {snap.internal_cas.len()} internal CA · {snap.stats.relays_healthy}/{snap.stats.relays_total} relays" }
             }),
             tabs,
-            on_tab: Some(EventHandler::new(move |next: String| tab.set(next))),
+            on_tab: move |next: String| tab.set(next),
         }
 
         if let Some(m) = minted {

@@ -95,7 +95,7 @@ pub fn BucketUploadsView(
                 }
             }),
             tabs,
-            on_crumb: Some(EventHandler::new(move |target: String| {
+            on_crumb: move |target: String| {
                 if target == "root" {
                     let mut w = store.write();
                     w.active_bucket = None;
@@ -114,8 +114,8 @@ pub fn BucketUploadsView(
                         store.set(st);
                     });
                 }
-            })),
-            on_tab: Some(EventHandler::new(move |tab_id: String| {
+            },
+            on_tab: move |tab_id: String| {
                 if tab_id == "objects" {
                     store.write().active_bucket_tab = BucketTab::Objects;
                     let client = c_tab.clone();
@@ -138,7 +138,7 @@ pub fn BucketUploadsView(
                         store.set(st);
                     });
                 }
-            })),
+            },
         }
 
         section { class: "set",

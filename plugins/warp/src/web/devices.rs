@@ -402,13 +402,13 @@ pub fn DeviceDetailView(
                     ("meshes".to_owned(), "Meshes".to_owned()),
                     ("devices".to_owned(), "Devices".to_owned()),
                 ],
-                on_crumb: Some(EventHandler::new(move |tgt: String| {
+                on_crumb: move |tgt: String| {
                     if tgt == "devices" {
                         on_navigate.call(WarpRoute::JumpTab { tab: "devices".to_owned(), sub: String::new() });
                     } else {
                         on_navigate.call(WarpRoute::Root);
                     }
-                })),
+                },
             }
             div { class: "card", p { "Device not found." } }
         };
@@ -593,7 +593,7 @@ pub fn DeviceDetailView(
                     }
                 }
             }),
-            on_crumb: Some(EventHandler::new(move |tgt: String| {
+            on_crumb: move |tgt: String| {
                 if tgt == "devices" {
                     on_navigate.call(WarpRoute::JumpTab {
                         tab: "devices".to_owned(),
@@ -602,7 +602,7 @@ pub fn DeviceDetailView(
                 } else {
                     on_navigate.call(WarpRoute::Root);
                 }
-            })),
+            },
         }
 
         if let Some(m) = minted {

@@ -157,7 +157,7 @@ pub fn OpsView(
                 span { "{snap.organizations.len()} org(s) · {snap.users.len()} users · {active_keys} API keys · {snap.ops.migrations_applied}/{snap.ops.migrations_total} migrations" }
             }),
             tabs,
-            on_tab: Some(EventHandler::new(move |next: String| tab.set(next))),
+            on_tab: move |next: String| tab.set(next),
         }
 
         if let Some(m) = minted {

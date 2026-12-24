@@ -438,8 +438,8 @@ pub fn PageBand(
     #[props(default)] small: Option<String>,
     #[props(default)] summary: Option<Element>,
     #[props(default)] tabs: Vec<BandTab>,
-    #[props(default)] on_crumb: Option<EventHandler<String>>,
-    #[props(default)] on_tab: Option<EventHandler<String>>,
+    #[props(default)] on_crumb: EventHandler<String>,
+    #[props(default)] on_tab: EventHandler<String>,
 ) -> Element {
     let current = tabs.iter().position(|tab| tab.active);
     use_effect(use_reactive((&current,), |(index,)| {
@@ -458,17 +458,13 @@ pub fn PageBand(
                         {
                             let tgt = target.clone();
                             rsx! {
-                                if let Some(handler) = on_crumb {
-                                    a {
-                                        href: "#",
-                                        onclick: move |e| {
-                                            e.prevent_default();
-                                            handler.call(tgt.clone());
-                                        },
-                                        "{label}"
-                                    }
-                                } else {
-                                    a { href: "{target}", "{label}" }
+                                a {
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        on_crumb.call(tgt.clone());
+                                    },
+                                    "{label}"
                                 }
                                 span { class: "sep", aria_hidden: "true", "/" }
                             }
@@ -497,11 +493,7 @@ pub fn PageBand(
                                     r#type: "button",
                                     class: "{cls}",
                                     aria_current: if t.active { "page" },
-                                    onclick: move |_| {
-                                        if let Some(handler) = on_tab {
-                                            handler.call(tid.clone());
-                                        }
-                                    },
+                                    onclick: move |_| on_tab.call(tid.clone()),
                                     if !t.icon.is_empty() {
                                         Icon { name: t.icon, size: 16 }
                                     }
@@ -926,8 +918,8 @@ pub fn LiveStatusPill(
     label: String,
     #[props(default = true)] active: bool,
     #[props(default = StatusTone::Ok)] tone: StatusTone,
-    #[props(default)] on_toggle: Option<EventHandler<()>>,
-    #[props(default)] on_refresh: Option<EventHandler<()>>,
+    on_toggle: EventHandler<()>,
+    on_refresh: EventHandler<()>,
 ) -> Element {
     let cls = if active {
         "live-pill active"
@@ -938,23 +930,19 @@ pub fn LiveStatusPill(
         span { class: "{cls}",
             StatusDot { tone: if active { tone } else { StatusTone::None } }
             span { "{label}" }
-            if let Some(toggle) = on_toggle {
-                button {
-                    r#type: "button",
-                    title: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
-                    aria_label: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
-                    onclick: move |_| toggle.call(()),
-                    if active { "Pause" } else { "Resume" }
-                }
+            button {
+                r#type: "button",
+                title: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
+                aria_label: if active { "Pause auto-refresh" } else { "Resume auto-refresh" },
+                onclick: move |_| on_toggle.call(()),
+                if active { "Pause" } else { "Resume" }
             }
-            if let Some(refresh) = on_refresh {
-                button {
-                    r#type: "button",
-                    title: "Refresh now",
-                    aria_label: "Refresh now",
-                    onclick: move |_| refresh.call(()),
-                    Icon { name: "refresh".to_owned(), size: 14 }
-                }
+            button {
+                r#type: "button",
+                title: "Refresh now",
+                aria_label: "Refresh now",
+                onclick: move |_| on_refresh.call(()),
+                Icon { name: "refresh".to_owned(), size: 14 }
             }
         }
     }
@@ -1392,7 +1380,7 @@ pub fn Header(
     active_section: String,
     #[props(default)] nav_layout: NavLayout,
     #[props(default = false)] rail_collapsed: bool,
-    #[props(default)] on_toggle_rail: Option<EventHandler<()>>,
+    on_toggle_rail: EventHandler<()>,
     on_tab: EventHandler<String>,
     on_open_services: EventHandler<()>,
     on_open_palette: EventHandler<()>,
@@ -1672,15 +1660,13 @@ pub fn Header(
                     },
                     "{title}"
                 }
-                if let Some(toggle) = on_toggle_rail {
-                    button {
-                        r#type: "button",
-                        class: "rail-collapse-btn",
-                        aria_label: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
-                        title: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
-                        onclick: move |_| toggle.call(()),
-                        Icon { name: "sidebar".to_owned(), size: 15 }
-                    }
+                button {
+                    r#type: "button",
+                    class: "rail-collapse-btn",
+                    aria_label: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+                    title: if rail_collapsed { "Expand sidebar" } else { "Collapse sidebar" },
+                    onclick: move |_| on_toggle_rail.call(()),
+                    Icon { name: "sidebar".to_owned(), size: 15 }
                 }
             }
 
@@ -1814,7 +1800,7 @@ pub fn CommandPalette(
     current_tab: String,
     on_close: EventHandler<()>,
     on_navigate_tab: EventHandler<String>,
-    #[props(default)] on_action: Option<EventHandler<String>>,
+    on_action: EventHandler<String>,
 ) -> Element {
     let state = palette();
     use_effect(use_reactive(
@@ -1902,9 +1888,7 @@ pub fn CommandPalette(
                                             on_navigate_tab.call(tab.to_owned());
                                             on_close.call(());
                                         } else if let Some(act) = item.target.strip_prefix("action:") {
-                                            if let Some(handler) = on_action {
-                                                handler.call(act.to_owned());
-                                            }
+                                            on_action.call(act.to_owned());
                                             on_close.call(());
                                         } else if let Some(win) = web_sys::window() {
                                             let _ = win.location().set_href(&item.target);
@@ -1983,9 +1967,7 @@ pub fn CommandPalette(
                                                     tabindex: "-1",
                                                     aria_selected: idx == selected,
                                                     onclick: move |_| {
-                                                        if let Some(handler) = on_action {
-                                                            handler.call(a.clone());
-                                                        }
+                                                        on_action.call(a.clone());
                                                         on_close.call(());
                                                     },
                                                     Icon { name: item.icon.clone(), size: 16 }
@@ -2154,6 +2136,37 @@ pub fn SshKeysPanel(transport: BrowserTransport, on_flash: EventHandler<Flash>) 
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::{NoOpMutations, ScopeId};
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOADED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[component]
+    fn LoadingPage() -> Element {
+        if LOADED.get() {
+            rsx! { PageBand { title: "Page", icon: "", on_tab: move |_: String| {} } }
+        } else {
+            rsx! { PageBand { title: "Page", icon: "" } }
+        }
+    }
+
+    #[test]
+    fn page_band_gains_a_tab_handler_and_refreshes() {
+        let mut dom = VirtualDom::new(LoadingPage);
+        dom.rebuild_in_place();
+        LOADED.set(true);
+        for _ in 0..3 {
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate(&mut NoOpMutations);
         }
     }
 }
