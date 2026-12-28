@@ -102,7 +102,17 @@ pub fn PlansView(
     let mut loading_list = use_signal(|| true);
     let mut loading_detail = use_signal(|| false);
     let mut subtab = use_signal(|| "tree".to_owned());
+    let mut horizon_filter = use_signal(|| "all".to_owned());
     let mut collapsed_epics = use_signal(BTreeSet::<String>::new);
+
+    // Quick Create Plan modal state
+    let mut show_create_plan = use_signal(|| false);
+    let mut new_plan_title = use_signal(String::new);
+    let mut new_plan_goal = use_signal(String::new);
+    let mut new_plan_horizon = use_signal(|| "short_term".to_owned());
+    let mut new_plan_assignee = use_signal(String::new);
+    let mut new_plan_due = use_signal(String::new);
+    let mut create_plan_busy = use_signal(|| false);
 
     // Artifacts gallery state
     let mut artifact_kind_filter = use_signal(|| "all".to_owned());
@@ -220,22 +230,70 @@ pub fn PlansView(
         }
     };
 
+    let visible_plans: Vec<PlanListItem> = plans()
+        .into_iter()
+        .filter(|item| {
+            let hf = horizon_filter();
+            hf == "all" || item.plan.plan_horizon == hf
+        })
+        .collect();
+
     rsx! {
         div { class: "desk-plans-wrap",
+            div { class: "tb", style: "margin-bottom: 4px;",
+                div { class: "seg",
+                    for (hid, hlbl) in [
+                        ("all", "All plans"),
+                        ("short_term", "Short-term"),
+                        ("long_term", "Long-term"),
+                    ] {
+                        button {
+                            r#type: "button",
+                            class: if horizon_filter() == hid { "on" } else { "" },
+                            onclick: move |_| horizon_filter.set(hid.to_owned()),
+                            "{hlbl}"
+                        }
+                    }
+                }
+                div { style: "margin-left: auto; display: inline-flex; gap: 6px;",
+                    button {
+                        r#type: "button",
+                        class: "btn ghost sm",
+                        onclick: move |_| show_create_plan.set(true),
+                        Icon { name: "plus".to_owned(), size: 13 }
+                        "New Plan"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn primary sm",
+                        onclick: open_apply_modal.clone(),
+                        Icon { name: "plus".to_owned(), size: 13 }
+                        "Apply Plan TOML"
+                    }
+                }
+            }
+
             if loading_list() && plans().is_empty() {
                 section { class: "set",
                     h3 { "Loading Plans" }
                     div { SkeletonRows { count: 5 } }
                 }
-            } else if plans().is_empty() {
+            } else if visible_plans.is_empty() {
                 section { class: "set",
                     div {
                         EmptyState {
                             icon: "milestone".to_owned(),
-                            title: "No plans in this project yet".to_owned(),
-                            hint: "Apply a deterministic plan.toml to materialize milestones, epics, parallel waves, and verification checks.".to_owned(),
+                            title: "No plans match this horizon yet".to_owned(),
+                            hint: "Create a short-term or long-term plan directly, or apply a deterministic plan.toml.".to_owned(),
                         }
-                        div { style: "display: flex; justify-content: center; margin-top: var(--s3);",
+                        div { style: "display: flex; justify-content: center; gap: 8px; margin-top: var(--s3);",
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                onclick: move |_| show_create_plan.set(true),
+                                Icon { name: "plus".to_owned(), size: 13 }
+                                "New Plan"
+                            }
                             button {
                                 r#type: "button",
                                 class: "btn primary sm",
@@ -337,22 +395,26 @@ pub fn PlansView(
                                 div { class: "desk-plans-head-top",
                                     div { class: "desk-plans-head-left",
                                         IssueTypeIcon { kind: "plan".to_owned(), size: 20 }
-                                        if plans().len() > 1 {
+                                        if visible_plans.len() > 1 {
                                             select {
                                                 class: "jira-filter-sel desk-plans-select",
                                                 aria_label: "Select plan",
                                                 value: "{selected_plan_key}",
                                                 onchange: move |e| selected_plan_key.set(e.value()),
-                                                for item in plans() {
+                                                for item in visible_plans.iter() {
                                                     option {
                                                         value: "{item.plan.key_text}",
                                                         selected: item.plan.key_text == selected_plan_key(),
-                                                        "{item.plan.key_text} — {item.plan.title} ({item.metrics.done_tasks}/{item.metrics.total_tasks})"
+                                                        "{item.plan.key_text} [{item.plan.plan_horizon}] — {item.plan.title} ({item.metrics.done_tasks}/{item.metrics.total_tasks})"
                                                     }
                                                 }
                                             }
                                         } else {
                                             strong { class: "desk-plans-title", "{p.title}" }
+                                        }
+                                        span {
+                                            class: format!("desk-horizon-badge {}", p.plan_horizon),
+                                            if p.plan_horizon == "long_term" { "Long-term" } else if p.plan_horizon == "milestone" { "Milestone" } else if p.plan_horizon == "sprint" { "Sprint" } else { "Short-term" }
                                         }
                                         button {
                                             r#type: "button",
@@ -1697,6 +1759,143 @@ pub fn PlansView(
                                         }
                                     },
                                     if apply_busy() { "Applying…" } else { "Apply Plan" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if show_create_plan() {
+                ModalLayer {
+                    label: "Create plan".to_owned(),
+                    on_close: move |_| show_create_plan.set(false),
+                    div {
+                        class: "jira-create-modal",
+                        onclick: move |e| e.stop_propagation(),
+                        div { class: "jira-create-head",
+                            h2 { "Create plan" }
+                            button {
+                                r#type: "button",
+                                class: "iconbtn",
+                                onclick: move |_| show_create_plan.set(false),
+                                "×"
+                            }
+                        }
+                        div { class: "jira-create-body",
+                            div { class: "desk-field",
+                                label { "Plan Title *" }
+                                input {
+                                    autofocus: true,
+                                    placeholder: "e.g. Q2 Distributed Runtime Roadmap",
+                                    value: "{new_plan_title}",
+                                    oninput: move |e| new_plan_title.set(e.value()),
+                                }
+                            }
+                            div { class: "jira-create-grid-2",
+                                div { class: "desk-field",
+                                    label { "Horizon *" }
+                                    select {
+                                        value: "{new_plan_horizon}",
+                                        onchange: move |e| new_plan_horizon.set(e.value()),
+                                        option { value: "short_term", "Short-term plan" }
+                                        option { value: "long_term", "Long-term plan" }
+                                        option { value: "milestone", "Milestone plan" }
+                                        option { value: "sprint", "Sprint plan" }
+                                    }
+                                }
+                                div { class: "desk-field",
+                                    label { "Target Date" }
+                                    input {
+                                        placeholder: "YYYY-MM-DD",
+                                        value: "{new_plan_due}",
+                                        oninput: move |e| new_plan_due.set(e.value()),
+                                    }
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Goal *" }
+                                textarea {
+                                    rows: 3,
+                                    placeholder: "Verifiable outcome or long-term objective…",
+                                    value: "{new_plan_goal}",
+                                    oninput: move |e| new_plan_goal.set(e.value()),
+                                }
+                            }
+                            div { class: "desk-field",
+                                label { "Owner / Agent" }
+                                input {
+                                    placeholder: "e.g. agent15 or username",
+                                    value: "{new_plan_assignee}",
+                                    oninput: move |e| new_plan_assignee.set(e.value()),
+                                }
+                            }
+                        }
+                        div { class: "jira-create-foot",
+                            div {}
+                            div { class: "jira-create-actions",
+                                button {
+                                    r#type: "button",
+                                    class: "btn ghost",
+                                    onclick: move |_| show_create_plan.set(false),
+                                    "Cancel"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "btn primary",
+                                    disabled: create_plan_busy() || new_plan_title().trim().is_empty(),
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let proj = project.clone();
+                                        move |_| {
+                                            let title = new_plan_title().trim().to_owned();
+                                            if title.is_empty() {
+                                                return;
+                                            }
+                                            let goal = new_plan_goal().trim().to_owned();
+                                            let horizon = new_plan_horizon();
+                                            let asg = new_plan_assignee().trim().to_owned();
+                                            let due = new_plan_due().trim().to_owned();
+                                            let tr = tr.clone();
+                                            let proj = proj.clone();
+                                            create_plan_busy.set(true);
+                                            spawn(async move {
+                                                match tr
+                                                    .request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/projects/{proj}/plans"),
+                                                        Some(json!({
+                                                            "title": title,
+                                                            "goal": if goal.is_empty() { None } else { Some(goal) },
+                                                            "horizon": horizon,
+                                                            "assignee": if asg.is_empty() { None } else { Some(asg) },
+                                                            "due_at": if due.is_empty() { None } else { Some(due) },
+                                                        })),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(v) => {
+                                                        create_plan_busy.set(false);
+                                                        if let Some(pk) = v["plan"]["key_text"].as_str() {
+                                                            selected_plan_key.set(pk.to_owned());
+                                                        }
+                                                        new_plan_title.set(String::new());
+                                                        new_plan_goal.set(String::new());
+                                                        new_plan_assignee.set(String::new());
+                                                        new_plan_due.set(String::new());
+                                                        show_create_plan.set(false);
+                                                        on_refresh.call(());
+                                                        on_flash.call(Flash::success("Created plan"));
+                                                    }
+                                                    Err(e) => {
+                                                        create_plan_busy.set(false);
+                                                        on_flash.call(Flash::error(e.message));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    },
+                                    if create_plan_busy() { "Creating…" } else { "Create Plan" }
                                 }
                             }
                         }

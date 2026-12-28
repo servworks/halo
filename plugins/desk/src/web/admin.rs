@@ -166,13 +166,22 @@ pub fn ListView(
                                                 PriorityIcon { priority: t.priority.clone(), size: 15 }
                                             }
                                             td { "data-label": "Assignee",
-                                                if let Some(ref a) = t.assignee {
-                                                    span { class: "jira-inline-field",
-                                                        UserAvatar { name: a.clone(), size: 22 }
-                                                        span { "{a}" }
+                                                div { style: "display: flex; flex-direction: column; gap: 3px;",
+                                                    if let Some(ref a) = t.assignee {
+                                                        span { class: "jira-inline-field",
+                                                            UserAvatar { name: a.clone(), size: 22 }
+                                                            span { "{a}" }
+                                                        }
+                                                    } else {
+                                                        span { class: "mute", "Unassigned" }
                                                     }
-                                                } else {
-                                                    span { class: "mute", "Unassigned" }
+                                                    if crate::web::jira::is_lease_active(t.claim_expires_at.as_deref()) {
+                                                        span {
+                                                            class: "desk-lease-pill compact",
+                                                            span { class: "desk-lease-dot" }
+                                                            "{t.claim_agent_id.as_deref().or(t.claimed_by.as_deref()).unwrap_or(\"agent\")}"
+                                                        }
+                                                    }
                                                 }
                                             }
                                             td { "data-label": "Points",
@@ -208,6 +217,8 @@ pub fn ListView(
                     value: "{quick_kind}",
                     onchange: move |e| quick_kind.set(e.value()),
                     option { value: "task", "Task" }
+                    option { value: "todo", "Todo" }
+                    option { value: "gap", "Gap" }
                     option { value: "story", "Story" }
                     option { value: "bug", "Bug" }
                     option { value: "epic", "Epic" }

@@ -1,8 +1,8 @@
 //! Jira Project Summary (KPI strip, SVG status donut, priority bars, team workload) and Agile Reports.
 
 use crate::{
-    protocol::TicketSummary,
-    web::jira::{IssueTypeIcon, PriorityIcon, UserAvatar},
+    protocol::{Project, TicketSummary},
+    web::jira::{IssueTypeIcon, PriorityIcon, ProjectAvatar, UserAvatar},
 };
 use dioxus::prelude::*;
 use halo_core::HaloTransport;
@@ -20,12 +20,11 @@ pub fn ReportsView(transport: BrowserTransport, project: String) -> Element {
     let mut err_msg = use_signal(|| Option::<String>::None);
 
     let tr = transport.clone();
-    let proj_eff = project.clone();
-    use_effect(move || {
-        let proj = proj_eff.clone();
+    use_effect(use_reactive((&project,), move |(proj,)| {
         let kind = report_kind();
         let tr = tr.clone();
         if proj.is_empty() {
+            data.set(None);
             return;
         }
         spawn(async move {
@@ -47,7 +46,7 @@ pub fn ReportsView(transport: BrowserTransport, project: String) -> Element {
                 }
             }
         });
-    });
+    }));
 
     rsx! {
         section { class: "set",
@@ -318,17 +317,17 @@ fn render_created_resolved_svg(v: &Value) -> Element {
 pub fn DashboardView(
     transport: BrowserTransport,
     project: String,
+    #[props(default)] project_info: Option<Project>,
     #[props(default)] tickets: Vec<TicketSummary>,
     on_open: EventHandler<String>,
 ) -> Element {
     let mut summary = use_signal(|| Option::<Value>::None);
 
     let tr = transport.clone();
-    let proj_eff = project.clone();
-    use_effect(move || {
-        let proj = proj_eff.clone();
+    use_effect(use_reactive((&project,), move |(proj,)| {
         let tr = tr.clone();
         if proj.is_empty() {
+            summary.set(None);
             return;
         }
         spawn(async move {
@@ -343,7 +342,7 @@ pub fn DashboardView(
                 summary.set(Some(v));
             }
         });
-    });
+    }));
 
     let Some(s) = summary() else {
         return rsx! {
@@ -398,6 +397,20 @@ pub fn DashboardView(
     let recent_items: Vec<TicketSummary> = tickets.iter().take(6).cloned().collect();
 
     rsx! {
+        if let Some(ref p) = project_info {
+            div { class: "jira-sum-proj-banner", style: "display: flex; align-items: center; gap: 10px; margin-bottom: var(--s3);",
+                ProjectAvatar { project_key: p.key.clone(), size: 28 }
+                div {
+                    strong { style: "font-size: 15px;", "{p.name}" }
+                    span { class: "mute", style: "margin-left: 8px;",
+                        "{p.key}"
+                        if let Some(ref rb) = p.repo_binding {
+                            " · {rb}"
+                        }
+                    }
+                }
+            }
+        }
         // Jira Summary Top 4 Metric Cards
         div { class: "jira-sum-kpis",
             div { class: "jira-sum-kpi",

@@ -353,6 +353,10 @@ pub struct SlaStatusView {
     pub breached: bool,
 }
 
+fn default_plan_horizon() -> String {
+    "short_term".to_owned()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TicketSummary {
     pub id: String,
@@ -378,6 +382,8 @@ pub struct TicketSummary {
     pub plan_slug: Option<String>,
     #[serde(default)]
     pub plan_local_id: Option<String>,
+    #[serde(default = "default_plan_horizon")]
+    pub plan_horizon: String,
     #[serde(default)]
     pub goal_text: Option<String>,
     #[serde(default)]
@@ -831,6 +837,73 @@ pub struct ArtifactWithTicket {
     pub ticket_title: String,
     #[serde(default)]
     pub ticket_kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentActiveClaim {
+    pub ticket_key: String,
+    pub ticket_title: String,
+    pub project_key: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub claimed_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub target_files: Vec<String>,
+    #[serde(default)]
+    pub conflict_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentSummary {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub owner_sub: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub current_project_key: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub metadata: Value,
+    #[serde(default)]
+    pub active_claim: Option<AgentActiveClaim>,
+    #[serde(default)]
+    pub active_claims_count: i64,
+    #[serde(default)]
+    pub assigned_open_count: i64,
+    #[serde(default)]
+    pub in_progress_count: i64,
+    #[serde(default)]
+    pub todo_open_count: i64,
+    #[serde(default)]
+    pub gap_open_count: i64,
+    #[serde(default)]
+    pub completed_count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentDetailResponse {
+    pub agent: AgentSummary,
+    #[serde(default)]
+    pub claimed: Vec<TicketSummary>,
+    #[serde(default)]
+    pub assigned: Vec<TicketSummary>,
+    #[serde(default)]
+    pub completed_recent: Vec<TicketSummary>,
+    #[serde(default)]
+    pub recent_activity: Vec<ActivityEntry>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

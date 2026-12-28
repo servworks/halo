@@ -106,6 +106,8 @@ pub fn TicketDrawer(
     let mut new_link_target = use_signal(String::new);
     let mut new_link_kind = use_signal(|| "blocks".to_owned());
     let mut new_comment = use_signal(String::new);
+    let mut handoff_to = use_signal(String::new);
+    let mut handoff_note = use_signal(String::new);
     let mut editing_comment_id = use_signal(|| Option::<String>::None);
     let mut editing_comment_body = use_signal(String::new);
     let mut wl_mins = use_signal(|| "30".to_owned());
@@ -1333,7 +1335,18 @@ pub fn TicketDrawer(
                                                 });
                                             }
                                         },
-                                        for (kd, lbl) in [("plan", "Plan"), ("task", "Task"), ("story", "Story"), ("bug", "Bug"), ("epic", "Epic"), ("subtask", "Subtask"), ("incident", "Incident"), ("chore", "Chore")] {
+                                        for (kd, lbl) in [
+                                            ("plan", "Plan"),
+                                            ("task", "Task"),
+                                            ("todo", "Todo"),
+                                            ("gap", "Gap"),
+                                            ("story", "Story"),
+                                            ("bug", "Bug"),
+                                            ("epic", "Epic"),
+                                            ("subtask", "Subtask"),
+                                            ("incident", "Incident"),
+                                            ("chore", "Chore"),
+                                        ] {
                                             option { value: "{kd}", selected: kd == t.kind, "{lbl}" }
                                         }
                                     }
@@ -1597,6 +1610,62 @@ pub fn TicketDrawer(
                                         "Save details"
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Agent Handoff Panel
+                    div { class: "jira-side-card",
+                        div { class: "jira-side-card-head",
+                            strong { "Agent Handoff" }
+                        }
+                        div { class: "jira-side-card-body",
+                            input {
+                                placeholder: "Hand off to agent or user (e.g. agent15)",
+                                value: "{handoff_to}",
+                                oninput: move |e| handoff_to.set(e.value()),
+                            }
+                            input {
+                                placeholder: "Optional handoff note…",
+                                value: "{handoff_note}",
+                                oninput: move |e| handoff_note.set(e.value()),
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn ghost sm",
+                                disabled: handoff_to().trim().is_empty(),
+                                onclick: {
+                                    let tr = transport.clone();
+                                    let k = tkey.clone();
+                                    move |_| {
+                                        let to = handoff_to().trim().to_owned();
+                                        if to.is_empty() {
+                                            return;
+                                        }
+                                        let note = handoff_note().trim().to_owned();
+                                        let tr = tr.clone();
+                                        let k = k.clone();
+                                        spawn(async move {
+                                            match tr
+                                                .request_json(
+                                                    "POST",
+                                                    &format!("/bff/v1/desk/tickets/{k}/handoff"),
+                                                    Some(json!({ "to": to, "note": note })),
+                                                )
+                                                .await
+                                            {
+                                                Ok(_) => {
+                                                    handoff_to.set(String::new());
+                                                    handoff_note.set(String::new());
+                                                    on_refresh.call(());
+                                                    on_flash.call(Flash::success(format!("Handed off {k} to {to}")));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "Hand off ticket"
                             }
                         }
                     }

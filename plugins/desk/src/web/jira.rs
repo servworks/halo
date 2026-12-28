@@ -204,6 +204,8 @@ pub fn IssueTypeIcon(kind: String, #[props(default = 16)] size: u32) -> Element 
         "bug" => ("#e5493a", "Bug"),
         "incident" => ("#ff7452", "Incident"),
         "chore" => ("#6b778c", "Chore"),
+        "todo" => ("#14b8a6", "Todo"),
+        "gap" => ("#f59e0b", "Gap"),
         "subtask" => ("#00b8d9", "Subtask"),
         _ => ("#4bade8", "Task"),
     };
@@ -238,6 +240,15 @@ pub fn IssueTypeIcon(kind: String, #[props(default = 16)] size: u32) -> Element 
                     },
                     "chore" => rsx! {
                         path { d: "M5 5h6v6H5z", stroke: "#fff", stroke_width: "1.6", fill: "none" }
+                    },
+                    "todo" => rsx! {
+                        rect { x: "3.2", y: "3.2", width: "9.6", height: "9.6", rx: "2", stroke: "#fff", stroke_width: "1.4", fill: "none" }
+                        path { d: "M5.5 8.1l1.7 1.7 3.4-3.5", stroke: "#fff", stroke_width: "1.6", stroke_linecap: "round", stroke_linejoin: "round" }
+                    },
+                    "gap" => rsx! {
+                        path { d: "M8 2.6L13.4 8L8 13.4L2.6 8Z", stroke: "#fff", stroke_width: "1.5", fill: "none" }
+                        path { d: "M8 5.4v3.1", stroke: "#fff", stroke_width: "1.6", stroke_linecap: "round" }
+                        circle { cx: "8", cy: "10.6", r: "0.9", fill: "#fff" }
                     },
                     "subtask" => rsx! {
                         rect { x: "3.5", y: "3.5", width: "4", height: "4", rx: "0.8", fill: "#fff" }
@@ -489,6 +500,8 @@ pub fn CreateIssueModal(
                                     onchange: move |e| kind.set(e.value()),
                                     for (k, lbl) in [
                                         ("task", "Task"),
+                                        ("todo", "Todo"),
+                                        ("gap", "Gap"),
                                         ("story", "Story"),
                                         ("bug", "Bug"),
                                         ("epic", "Epic"),

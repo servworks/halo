@@ -303,6 +303,8 @@ pub fn BoardView(
                     ("epic", "Epic"),
                     ("story", "Story"),
                     ("task", "Task"),
+                    ("todo", "Todo"),
+                    ("gap", "Gap"),
                     ("bug", "Bug"),
                     ("incident", "Incident"),
                     ("chore", "Chore"),

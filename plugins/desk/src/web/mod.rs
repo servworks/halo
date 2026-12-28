@@ -1,6 +1,7 @@
 //! Complete Jira Software workspace shell for `desk` (Halo Dioxus 0.7 WASM plugin).
 
 mod admin;
+mod agents;
 mod board;
 mod drawer;
 mod jira;
@@ -17,6 +18,7 @@ use crate::{
     },
     web::{
         admin::{InboxView, ListView, SettingsView, TriageView},
+        agents::AgentsView,
         board::BoardView,
         drawer::{IssueViewMode, TicketDrawer},
         jira::{CreateIssueModal, IssueTypeIcon, PriorityIcon, ProjectAvatar, StatusLozenge},
@@ -125,6 +127,45 @@ fn storage_set(key: &str, val: &str) {
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.set_item(key, val);
     }
+}
+
+fn project_display_name(project: Option<&Project>, fallback_key: &str) -> String {
+    if let Some(p) = project {
+        let trimmed = p.name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+        return p.key.clone();
+    }
+    fallback_key.to_owned()
+}
+
+fn suggest_project_from_repo(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().trim_end_matches('/').trim_end_matches(".git");
+    let repo = trimmed.rsplit(['/', ':']).next()?.trim();
+    if repo.is_empty() {
+        return None;
+    }
+    let key: String = repo
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let mut name = String::new();
+    let mut cap = true;
+    for ch in repo.chars() {
+        if ch == '-' || ch == '_' {
+            name.push(' ');
+            cap = true;
+        } else if cap {
+            name.push(ch.to_ascii_uppercase());
+            cap = false;
+        } else {
+            name.push(ch);
+        }
+    }
+    Some((key, name.trim().to_owned()))
 }
 
 fn current_intake_slug(active_tab: &str) -> Option<String> {
@@ -290,9 +331,8 @@ fn DeskView(
     });
 
     let tr_proj = transport.clone();
-    use_effect(move || {
+    use_effect(use_reactive((&nav_seq,), move |(_n,)| {
         let _tick = reload_seq();
-        let _n = nav_seq;
         let tr = tr_proj.clone();
         spawn(async move {
             if let Ok(v) = tr.request_json("GET", "/bff/v1/desk/views", None).await
@@ -351,7 +391,7 @@ fn DeskView(
                 }
             }
         });
-    });
+    }));
 
     let tr_repos = transport.clone();
     use_effect(move || {
@@ -511,6 +551,10 @@ fn DeskView(
     let templates = project_detail().map(|d| d.templates).unwrap_or_default();
     let unread_count = inbox().iter().filter(|n| n.read_at.is_none()).count();
     let triage_count = triage().len();
+    let active_leases_count = tickets()
+        .iter()
+        .filter(|t| jira::is_lease_active(t.claim_expires_at.as_deref()))
+        .count();
     let bump_reload = move |_| {
         let n = *reload_seq.peek() + 1;
         reload_seq.set(n);
@@ -525,6 +569,7 @@ fn DeskView(
         "dashboards" => ("dashboards", "", ""),
         "summary" | "insights" | "insights:dashboard" | "dashboard" => ("workspace", "summary", ""),
         "plans" => ("workspace", "plans", ""),
+        "agents" => ("workspace", "agents", ""),
         "timeline" | "plan" | "plan:roadmap" | "roadmap" => ("workspace", "timeline", ""),
         "backlog" | "work:backlog" | "plan:cycles" | "cycles" => ("workspace", "backlog", ""),
         "board" | "work" | "work:board" | "" => ("workspace", "board", ""),
@@ -544,25 +589,34 @@ fn DeskView(
     };
 
     let active_proj_obj = projects().into_iter().find(|p| p.key == active_project());
+    let active_proj_name = project_display_name(active_proj_obj.as_ref(), &active_project());
     let use_split_pane = matches!(top_view, "filters")
         || (top_view == "workspace" && matches!(proj_view, "backlog" | "issues"));
 
+    let view_crumb_label = match (top_view, proj_view) {
+        ("workspace", "summary") => "Summary",
+        ("workspace", "plans") => "Plans",
+        ("workspace", "agents") => "Agents",
+        ("workspace", "timeline") => "Timeline",
+        ("workspace", "backlog") => "Backlog",
+        ("workspace", "board") => "Board",
+        ("workspace", "calendar") => "Calendar",
+        ("workspace", "list") => "List",
+        ("workspace", "issues") => "Issues",
+        ("workspace", "releases") => "Releases",
+        ("workspace", "code") => "Code",
+        ("workspace", "reports") => "Reports",
+        ("workspace", "triage") => "Triage",
+        ("workspace", "inbox") => "Notifications",
+        ("workspace", "settings") => "Project settings",
+        _ => "Desk",
+    };
+
     let view_heading = match (top_view, proj_view) {
-        ("workspace", "summary") => "Summary".to_owned(),
-        ("workspace", "plans") => "Plans".to_owned(),
-        ("workspace", "timeline") => "Timeline".to_owned(),
-        ("workspace", "backlog") => "Backlog".to_owned(),
-        ("workspace", "board") => format!("{} board", active_project()),
-        ("workspace", "calendar") => "Calendar".to_owned(),
-        ("workspace", "list") => "List".to_owned(),
-        ("workspace", "issues") => "Issues".to_owned(),
-        ("workspace", "releases") => "Releases".to_owned(),
-        ("workspace", "code") => "Code".to_owned(),
-        ("workspace", "reports") => "Reports".to_owned(),
-        ("workspace", "triage") => "Triage".to_owned(),
-        ("workspace", "inbox") => "Notifications".to_owned(),
-        ("workspace", "settings") => "Project settings".to_owned(),
-        _ => "Desk".to_owned(),
+        ("workspace", "board") if !active_proj_name.is_empty() => {
+            format!("{active_proj_name} board")
+        }
+        _ => view_crumb_label.to_owned(),
     };
 
     rsx! {
@@ -713,7 +767,22 @@ fn DeskView(
                                             div { class: "desk-form-row",
                                                 div { class: "desk-field",
                                                     label { "Repository Slug (owner/repo) *" }
-                                                    input { value: "{new_proj_repo}", placeholder: "servworks/desk", oninput: move |e| new_proj_repo.set(e.value()) }
+                                                    input {
+                                                        value: "{new_proj_repo}",
+                                                        placeholder: "servworks/desk",
+                                                        oninput: move |e| {
+                                                            let v = e.value();
+                                                            if let Some((sug_key, sug_name)) = suggest_project_from_repo(&v) {
+                                                                if new_proj_name().trim().is_empty() && !sug_name.is_empty() {
+                                                                    new_proj_name.set(sug_name);
+                                                                }
+                                                                if new_proj_key().trim().is_empty() && sug_key.len() >= 2 {
+                                                                    new_proj_key.set(sug_key);
+                                                                }
+                                                            }
+                                                            new_proj_repo.set(v);
+                                                        },
+                                                    }
                                                 }
                                                 div { class: "desk-field",
                                                     label { "Clone URL" }
@@ -725,7 +794,22 @@ fn DeskView(
                                         div { class: "desk-form-row",
                                             div { class: "desk-field",
                                                 label { "Git Clone URL *" }
-                                                input { value: "{new_proj_url}", placeholder: "https://host/org/repo.git", oninput: move |e| new_proj_url.set(e.value()) }
+                                                input {
+                                                    value: "{new_proj_url}",
+                                                    placeholder: "https://host/org/repo.git",
+                                                    oninput: move |e| {
+                                                        let v = e.value();
+                                                        if let Some((sug_key, sug_name)) = suggest_project_from_repo(&v) {
+                                                            if new_proj_name().trim().is_empty() && !sug_name.is_empty() {
+                                                                new_proj_name.set(sug_name);
+                                                            }
+                                                            if new_proj_key().trim().is_empty() && sug_key.len() >= 2 {
+                                                                new_proj_key.set(sug_key);
+                                                            }
+                                                        }
+                                                        new_proj_url.set(v);
+                                                    },
+                                                }
                                             }
                                             div { class: "desk-field",
                                                 label { "Repository Slug (optional)" }
@@ -736,12 +820,12 @@ fn DeskView(
 
                                     div { class: "desk-form-row",
                                         div { class: "desk-field",
-                                            label { "Key (2–10 uppercase letters) *" }
+                                            label { "Project Key (2–10 uppercase letters) *" }
                                             input { value: "{new_proj_key}", placeholder: "DESK", oninput: move |e| new_proj_key.set(e.value()) }
                                         }
                                         div { class: "desk-field",
-                                            label { "Name *" }
-                                            input { value: "{new_proj_name}", placeholder: "Servworks Desk", oninput: move |e| new_proj_name.set(e.value()) }
+                                            label { "Project Name *" }
+                                            input { value: "{new_proj_name}", placeholder: "Desk", oninput: move |e| new_proj_name.set(e.value()) }
                                         }
                                     }
 
@@ -1015,6 +1099,10 @@ fn DeskView(
                     for (lbl, q) in [
                         ("All issues", ""),
                         ("My open issues", "assignee:@me status:open"),
+                        ("Todos", "kind:todo status:open"),
+                        ("Gaps", "kind:gap status:open"),
+                        ("Active agent claims", "is:claimed"),
+                        ("Long-term plans", "kind:plan horizon:long_term"),
                         ("Reported by me", "reporter:@me"),
                         ("Open issues", "status:open"),
                         ("Done issues", "status:done"),
@@ -1188,7 +1276,24 @@ fn DeskView(
             // Jira Dashboards View
             div { class: "jira-page",
                 div { class: "jira-page-head",
-                    h1 { class: "jira-h1", "Dashboards" }
+                    div {
+                        div { class: "jira-crumbs",
+                            button { r#type: "button", class: "jira-link-btn", onclick: move |_| on_section.call("projects".into()), "Projects" }
+                            if !active_proj_name.is_empty() {
+                                span { "/" }
+                                button { r#type: "button", class: "jira-link-btn", onclick: move |_| on_section.call("board".into()), "{active_proj_name}" }
+                            }
+                            span { "/" }
+                            span { "Dashboards" }
+                        }
+                        h1 { class: "jira-h1",
+                            if active_proj_name.is_empty() {
+                                "Dashboards"
+                            } else {
+                                "{active_proj_name} — Dashboards"
+                            }
+                        }
+                    }
                     div { class: "jira-head-actions",
                         select {
                             class: "jira-filter-sel",
@@ -1196,7 +1301,7 @@ fn DeskView(
                             value: "{active_project}",
                             onchange: move |e| active_project.set(e.value()),
                             for p in projects() {
-                                option { value: "{p.key}", selected: p.key == active_project(), "{p.key} — {p.name}" }
+                                option { value: "{p.key}", selected: p.key == active_project(), "{p.name} ({p.key})" }
                             }
                         }
                         div { class: "seg",
@@ -1221,6 +1326,7 @@ fn DeskView(
                     DashboardView {
                         transport: transport.clone(),
                         project: active_project(),
+                        project_info: active_proj_obj.clone(),
                         tickets: tickets(),
                         on_open: move |k: String| open_ticket_key.set(Some(k)),
                     }
@@ -1308,6 +1414,14 @@ fn DeskView(
                         div { class: "jira-sb-group-lbl", "OPERATIONS" }
                         button {
                             r#type: "button",
+                            class: if proj_view == "agents" { "jira-sb-item on" } else { "jira-sb-item" },
+                            onclick: move |_| on_section.call("agents".to_owned()),
+                            Icon { name: "user".to_owned(), size: 15 }
+                            span { "Agents" }
+                            if active_leases_count > 0 { span { class: "jira-sb-badge", "{active_leases_count}" } }
+                        }
+                        button {
+                            r#type: "button",
                             class: if proj_view == "triage" { "jira-sb-item on" } else { "jira-sb-item" },
                             onclick: move |_| on_section.call("triage".to_owned()),
                             Icon { name: "filter".to_owned(), size: 15 }
@@ -1359,9 +1473,11 @@ fn DeskView(
                                 }
                                 button { r#type: "button", class: "jira-link-btn", onclick: move |_| on_section.call("projects".into()), "Projects" }
                                 span { "/" }
-                                if let Some(ref p) = active_proj_obj {
-                                    button { r#type: "button", class: "jira-link-btn", onclick: move |_| on_section.call("board".into()), "{p.name}" }
+                                if !active_proj_name.is_empty() {
+                                    button { r#type: "button", class: "jira-link-btn", onclick: move |_| on_section.call("board".into()), "{active_proj_name}" }
+                                    span { "/" }
                                 }
+                                span { "{view_crumb_label}" }
                             }
                             h1 { class: "jira-h1", "{view_heading}" }
                         }
@@ -1500,7 +1616,9 @@ fn DeskView(
                             }
                             for (lbl, q) in [
                                 ("My Open", "assignee:@me status:open"),
-                                ("Watching", "watcher:@me status:open"),
+                                ("Todos", "kind:todo status:open"),
+                                ("Gaps", "kind:gap status:open"),
+                                ("Claimed", "is:claimed"),
                                 ("Veco", "has:veco"),
                                 ("Cast CI", "has:cast"),
                             ] {
@@ -1580,6 +1698,7 @@ fn DeskView(
                         DashboardView {
                             transport: transport.clone(),
                             project: active_project(),
+                            project_info: active_proj_obj.clone(),
                             tickets: tickets(),
                             on_open: move |k: String| open_ticket_key.set(Some(k)),
                         }
@@ -1587,6 +1706,16 @@ fn DeskView(
                         PlansView {
                             transport: transport.clone(),
                             project: active_project(),
+                            reload_seq: reload_seq(),
+                            on_open: move |k: String| open_ticket_key.set(Some(k)),
+                            on_refresh: bump_reload,
+                            on_flash,
+                        }
+                    } else if proj_view == "agents" {
+                        AgentsView {
+                            transport: transport.clone(),
+                            project: active_project(),
+                            tickets: tickets(),
                             reload_seq: reload_seq(),
                             on_open: move |k: String| open_ticket_key.set(Some(k)),
                             on_refresh: bump_reload,

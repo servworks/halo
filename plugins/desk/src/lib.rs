@@ -29,9 +29,18 @@ pub fn manifest() -> PluginManifest {
         PluginCommand {
             id: "tab:plans".to_owned(),
             label: "Plans".to_owned(),
-            description: "Deterministic plans, parallel waves, goal checks & artifacts".to_owned(),
+            description: "Deterministic plans, long-term roadmaps, waves, checks & artifacts"
+                .to_owned(),
             icon: "milestone".to_owned(),
             target: "tab:plans".to_owned(),
+        },
+        PluginCommand {
+            id: "tab:agents".to_owned(),
+            label: "Agents".to_owned(),
+            description: "Tracked agents (DESK_ID), active leases, todos, gaps & workload"
+                .to_owned(),
+            icon: "user".to_owned(),
+            target: "tab:agents".to_owned(),
         },
         PluginCommand {
             id: "tab:summary".to_owned(),
@@ -189,6 +198,44 @@ mod tests {
             "settings belongs in the user account menu"
         );
         assert!(!m.commands.is_empty());
+        assert!(
+            m.commands.iter().any(|c| c.id == "tab:agents"),
+            "missing tab:agents command"
+        );
         assert_eq!(nav_tabs_for_session(None).len(), m.nav.len());
+    }
+
+    #[test]
+    fn agent_and_horizon_dtos_deserialize() {
+        let ticket: crate::protocol::TicketSummary = serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "project_id": "p1",
+            "project_key": "DESK",
+            "number": 1,
+            "key_text": "DESK-1",
+            "kind": "plan",
+            "title": "Long term plan",
+            "state_id": "s1",
+            "priority": "high",
+            "plan_horizon": "long_term"
+        }))
+        .unwrap();
+        assert_eq!(ticket.plan_horizon, "long_term");
+
+        let agent: crate::protocol::AgentSummary = serde_json::from_value(serde_json::json!({
+            "id": "agent15",
+            "display_name": "Agent 15",
+            "role": "coder",
+            "status": "working",
+            "capabilities": ["rust", "nix"],
+            "assigned_open_count": 3,
+            "todo_open_count": 2,
+            "gap_open_count": 1
+        }))
+        .unwrap();
+        assert_eq!(agent.id, "agent15");
+        assert_eq!(agent.status, "working");
+        assert_eq!(agent.todo_open_count, 2);
+        assert_eq!(agent.gap_open_count, 1);
     }
 }
