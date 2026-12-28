@@ -430,6 +430,130 @@ pub struct RadicleGlobalStatus {
     pub node_online: bool,
     #[serde(default)]
     pub seeds: Vec<String>,
+    #[serde(default)]
+    pub seeding_policy: String,
+    #[serde(default)]
+    pub seeding_scope: String,
+    #[serde(default)]
+    pub external_addresses: Vec<String>,
+    #[serde(default)]
+    pub relay: String,
+    #[serde(default)]
+    pub onion_mode: String,
+    #[serde(default)]
+    pub i2p_mode: String,
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub connected_peers: usize,
+    #[serde(default)]
+    pub inbound_peers: usize,
+    #[serde(default)]
+    pub outbound_peers: usize,
+    #[serde(default)]
+    pub seeded_repos: usize,
+    #[serde(default)]
+    pub external_seeded_repos: usize,
+    #[serde(default)]
+    pub followed_peers: usize,
+    #[serde(default)]
+    pub storage_bytes: u64,
+    #[serde(default)]
+    pub max_storage_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadiclePeerSessionView {
+    pub nid: String,
+    pub addr: String,
+    pub link: String,
+    pub state: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub since_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleSeededRepoView {
+    pub rid: String,
+    pub kind: String,
+    #[serde(default)]
+    pub veco_path: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub delegates: Vec<String>,
+    #[serde(default)]
+    pub policy: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub remotes_count: usize,
+    #[serde(default)]
+    pub disk_bytes: u64,
+    #[serde(default)]
+    pub in_storage: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleFollowEntryView {
+    pub nid: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub policy: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleNodeDetails {
+    #[serde(default)]
+    pub status: RadicleGlobalStatus,
+    #[serde(default)]
+    pub sessions: Vec<RadiclePeerSessionView>,
+    #[serde(default)]
+    pub repos: Vec<RadicleSeededRepoView>,
+    #[serde(default)]
+    pub following: Vec<RadicleFollowEntryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleSeedExternalReq {
+    pub rid: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub fetch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleFetchExternalReq {
+    pub rid: String,
+    #[serde(default)]
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleConnectPeerReq {
+    pub addr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadiclePeerNidReq {
+    pub nid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleFollowPeerReq {
+    pub nid: String,
+    #[serde(default)]
+    pub alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

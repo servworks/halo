@@ -10,13 +10,15 @@ use crate::protocol::{
     DoctorReport, ForkRepoReq, GitCommitItem, GitIssue, GitPatch, GitRelease, GitRepoSummary,
     GraphCommitItem, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
     MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability,
-    ProbeMirrorReq, RadicleDelegateReq, RadicleRepoState, RenameFolderReq, ReplayWebhookReq,
-    RepoBlobView, RepoBook, RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView,
-    RepoTab, RepoTreeView, RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq,
-    SaveWikiReq, SearchHit, SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo,
-    TeamMemberReq, ToggleBoolReq, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
-    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq, UpdateRepoReq,
-    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
+    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleFetchExternalReq,
+    RadicleFollowPeerReq, RadicleNodeDetails, RadiclePeerNidReq, RadicleRepoState,
+    RadicleSeedExternalReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
+    RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTreeView,
+    RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
+    SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
+    TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq,
+    UpdateOrgReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview,
+    WebhookDelivery, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -88,6 +90,7 @@ pub struct VecoStore {
     pub mirrors: LoadState<Vec<MirrorLink>>,
     pub last_probe: Option<MirrorProbeResult>,
     pub radicle: LoadState<RadicleRepoState>,
+    pub radicle_node: LoadState<RadicleNodeDetails>,
     pub settings: LoadState<RepoSettingsView>,
     pub webhook_deliveries: LoadState<Vec<WebhookDelivery>>,
     pub search_query: String,
@@ -1581,6 +1584,122 @@ impl VecoStore {
         let res: ActionResult = api.post_json(&url, &req).await?;
         self.load_active_tab(api).await;
         self.reload_active_summary(api).await;
+        Ok(res)
+    }
+
+    pub async fn load_radicle_node<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+    ) -> Result<RadicleNodeDetails, UiError> {
+        let details: RadicleNodeDetails = api.get_json("/bff/v1/veco/radicle/node").await?;
+        self.radicle_node = LoadState::Ready(details.clone());
+        Ok(details)
+    }
+
+    pub async fn radicle_seed_external<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RadicleSeedExternalReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/radicle/seed", &req).await?;
+        let _ = self.load_radicle_node(api).await;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_unseed_external<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        rid: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/radicle/seed/{}", encode_segment(rid));
+        let res: ActionResult = api.delete_json(&url).await?;
+        let _ = self.load_radicle_node(api).await;
+        self.load_overview(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_fetch_rid<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RadicleFetchExternalReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/radicle/fetch", &req).await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_connect_peer<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RadicleConnectPeerReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/radicle/connect", &req).await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_disconnect_peer<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        nid: &str,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json(
+                "/bff/v1/veco/radicle/disconnect",
+                &RadiclePeerNidReq {
+                    nid: nid.to_owned(),
+                },
+            )
+            .await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_follow_peer<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        req: RadicleFollowPeerReq,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_json("/bff/v1/veco/radicle/follow", &req).await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_unfollow_peer<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        nid: &str,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/radicle/follow/{}", encode_segment(nid));
+        let res: ActionResult = api.delete_json(&url).await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_block_peer<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        nid: &str,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json(
+                "/bff/v1/veco/radicle/block",
+                &RadiclePeerNidReq {
+                    nid: nid.to_owned(),
+                },
+            )
+            .await?;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_announce_inventory<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api.post_empty("/bff/v1/veco/radicle/inventory").await?;
+        let _ = self.load_radicle_node(api).await;
         Ok(res)
     }
 

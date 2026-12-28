@@ -22,14 +22,17 @@ use crate::protocol::{
     GraphRef, IssueComment, KnownHostEntry, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq,
     MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam,
     PatchFileDiff, PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq,
-    RadicleDelegateReq, RadicleGlobalStatus, RadicleRepoState, ReleaseAsset, ReleaseLink,
-    RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
-    RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTreeView,
-    RepoWebhook, RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq,
-    SearchHit, SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq,
-    ToggleBoolReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
-    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq, UpdateRepoReq,
-    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage, compute_language_shares,
+    RadicleConnectPeerReq, RadicleDelegateReq, RadicleFetchExternalReq, RadicleFollowEntryView,
+    RadicleFollowPeerReq, RadicleGlobalStatus, RadicleNodeDetails, RadiclePeerNidReq,
+    RadiclePeerSessionView, RadicleRepoState, RadicleSeedExternalReq, RadicleSeededRepoView,
+    ReleaseAsset, ReleaseLink, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
+    RepoBookChapter, RepoCollaborator, RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse,
+    RepoSettingsView, RepoTreeView, RepoWebhook, RestoreTrashReq, ReviewPatchReq, SaveFileReq,
+    SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetRadicleReq, SetStateReq, SymbolItem,
+    TagInfo, TeamMemberReq, ToggleBoolReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq,
+    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq,
+    UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
+    compute_language_shares,
 };
 use axum::{
     Json, Router,
@@ -394,6 +397,37 @@ impl HaloBffPlugin for VecoPlugin {
             .route(
                 "/bff/v1/veco/repo/{repo}/radicle/delegates",
                 post(veco_radicle_delegates),
+            )
+            .route("/bff/v1/veco/radicle/node", get(veco_radicle_node))
+            .route(
+                "/bff/v1/veco/radicle/seed",
+                post(veco_radicle_seed_external),
+            )
+            .route(
+                "/bff/v1/veco/radicle/seed/{rid}",
+                delete(veco_radicle_unseed_external),
+            )
+            .route("/bff/v1/veco/radicle/fetch", post(veco_radicle_fetch_rid))
+            .route(
+                "/bff/v1/veco/radicle/connect",
+                post(veco_radicle_connect_peer),
+            )
+            .route(
+                "/bff/v1/veco/radicle/disconnect",
+                post(veco_radicle_disconnect_peer),
+            )
+            .route(
+                "/bff/v1/veco/radicle/follow",
+                post(veco_radicle_follow_peer),
+            )
+            .route(
+                "/bff/v1/veco/radicle/follow/{nid}",
+                delete(veco_radicle_unfollow_peer),
+            )
+            .route("/bff/v1/veco/radicle/block", post(veco_radicle_block_peer))
+            .route(
+                "/bff/v1/veco/radicle/inventory",
+                post(veco_radicle_announce_inventory),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/settings",
@@ -1833,6 +1867,100 @@ async fn veco_radicle_delegates(
     ))
 }
 
+async fn veco_radicle_node(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<RadicleNodeDetails>> {
+    let id = state.host.require_signed_in(&headers)?;
+    Ok(Json(state.backend.radicle_node_details(&id).await?))
+}
+
+async fn veco_radicle_seed_external(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadicleSeedExternalReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_seed_external(&id, &req).await?))
+}
+
+async fn veco_radicle_unseed_external(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(rid): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let rid = decode_percent(&rid);
+    Ok(Json(
+        state.backend.radicle_unseed_external(&id, &rid).await?,
+    ))
+}
+
+async fn veco_radicle_fetch_rid(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadicleFetchExternalReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_fetch_rid(&id, &req).await?))
+}
+
+async fn veco_radicle_connect_peer(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadicleConnectPeerReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_connect_peer(&id, &req).await?))
+}
+
+async fn veco_radicle_disconnect_peer(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadiclePeerNidReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(
+        state.backend.radicle_disconnect_peer(&id, &req.nid).await?,
+    ))
+}
+
+async fn veco_radicle_follow_peer(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadicleFollowPeerReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_follow_peer(&id, &req).await?))
+}
+
+async fn veco_radicle_unfollow_peer(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(nid): Path<String>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let nid = decode_percent(&nid);
+    Ok(Json(state.backend.radicle_unfollow_peer(&id, &nid).await?))
+}
+
+async fn veco_radicle_block_peer(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Json(req): Json<RadiclePeerNidReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_block_peer(&id, &req.nid).await?))
+}
+
+async fn veco_radicle_announce_inventory(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    Ok(Json(state.backend.radicle_announce_inventory(&id).await?))
+}
+
 async fn veco_settings(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -2844,22 +2972,7 @@ impl VecoBackend {
 
         let health = health_res.unwrap_or_default();
         let rad_val = rad_res.unwrap_or_default();
-        let radicle_status = RadicleGlobalStatus {
-            enabled: rad_val
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            nid: rad_val
-                .get("nid")
-                .and_then(|v| v.as_str())
-                .filter(|x| !x.is_empty())
-                .map(str::to_owned),
-            node_online: rad_val
-                .get("node_online")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            seeds: s_arr(rad_val.get("seeds")),
-        };
+        let radicle_status = parse_radicle_global_status(&rad_val);
         let radicle_online = radicle_status.node_online
             || health
                 .get("radicle_online")
@@ -6337,6 +6450,212 @@ impl VecoBackend {
         })
     }
 
+    pub async fn radicle_node_details(&self, caller: &Identity) -> BffResult<RadicleNodeDetails> {
+        let (status_res, sess_res, repos_res, follow_res) = tokio::join!(
+            self.call_json("GET", "/api/v1/veco/rad/status", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/sessions", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/repos", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/following", caller, None),
+        );
+        let status = parse_radicle_global_status(&status_res.unwrap_or_default());
+        let sessions: Vec<RadiclePeerSessionView> = sess_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let repos: Vec<RadicleSeededRepoView> = repos_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let following: Vec<RadicleFollowEntryView> = follow_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        Ok(RadicleNodeDetails {
+            status,
+            sessions,
+            repos,
+            following,
+        })
+    }
+
+    pub async fn radicle_seed_external(
+        &self,
+        caller: &Identity,
+        req: &RadicleSeedExternalReq,
+    ) -> BffResult<ActionResult> {
+        let rid = req.rid.trim();
+        if rid.is_empty() {
+            return Err(BffError::bad_request("Radicle RID is required"));
+        }
+        let body = serde_json::json!({
+            "rid": rid,
+            "scope": req.scope,
+            "fetch": req.fetch,
+        });
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/seed", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("seeded {rid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_unseed_external(
+        &self,
+        caller: &Identity,
+        rid: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!("/api/v1/veco/rad/seed/{}", encode_segment(rid.trim()));
+        let _ = self.call_json("DELETE", &path, caller, None).await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("unseeded {rid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_fetch_rid(
+        &self,
+        caller: &Identity,
+        req: &RadicleFetchExternalReq,
+    ) -> BffResult<ActionResult> {
+        let rid = req.rid.trim();
+        if rid.is_empty() {
+            return Err(BffError::bad_request("Radicle RID is required"));
+        }
+        let body = serde_json::json!({ "rid": rid, "from": req.from });
+        let val = self
+            .call_json("POST", "/api/v1/veco/rad/fetch", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let msg = if ok {
+            let refs = val
+                .get("updated_refs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            format!("fetched {rid} ({refs} updated refs)")
+        } else {
+            val.get("error")
+                .and_then(|v| v.as_str())
+                .map(|e| format!("fetch failed: {e}"))
+                .unwrap_or_else(|| format!("fetch failed for {rid}"))
+        };
+        Ok(ActionResult {
+            ok,
+            message: msg,
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_connect_peer(
+        &self,
+        caller: &Identity,
+        req: &RadicleConnectPeerReq,
+    ) -> BffResult<ActionResult> {
+        let addr = req.addr.trim();
+        if addr.is_empty() {
+            return Err(BffError::bad_request("peer address is required"));
+        }
+        let body = serde_json::json!({ "addr": addr });
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/connect", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("connected to {addr}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_disconnect_peer(
+        &self,
+        caller: &Identity,
+        nid: &str,
+    ) -> BffResult<ActionResult> {
+        let body = serde_json::json!({ "nid": nid.trim() });
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/disconnect", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("disconnected {nid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_follow_peer(
+        &self,
+        caller: &Identity,
+        req: &RadicleFollowPeerReq,
+    ) -> BffResult<ActionResult> {
+        let nid = req.nid.trim();
+        if nid.is_empty() {
+            return Err(BffError::bad_request("peer Node ID is required"));
+        }
+        let body = serde_json::json!({ "nid": nid, "alias": req.alias });
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/follow", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("following {nid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_unfollow_peer(
+        &self,
+        caller: &Identity,
+        nid: &str,
+    ) -> BffResult<ActionResult> {
+        let path = format!("/api/v1/veco/rad/follow/{}", encode_segment(nid.trim()));
+        let _ = self.call_json("DELETE", &path, caller, None).await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("unfollowed {nid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_block_peer(
+        &self,
+        caller: &Identity,
+        nid: &str,
+    ) -> BffResult<ActionResult> {
+        let body = serde_json::json!({ "nid": nid.trim() });
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/block", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("blocked {nid}"),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_announce_inventory(&self, caller: &Identity) -> BffResult<ActionResult> {
+        let body = serde_json::json!({});
+        let _ = self
+            .call_json("POST", "/api/v1/veco/rad/inventory", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: "announced Radicle inventory to peers".to_owned(),
+            redirect: None,
+        })
+    }
+
     pub async fn settings(&self, caller: &Identity, repo: &str) -> BffResult<RepoSettingsView> {
         let enc = encode_path_segments(repo);
         let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
@@ -7231,6 +7550,65 @@ pub fn ensure_radicle_publish_allowed(is_private: bool) -> BffResult<()> {
         ));
     }
     Ok(())
+}
+
+fn parse_radicle_global_status(rad_val: &serde_json::Value) -> RadicleGlobalStatus {
+    RadicleGlobalStatus {
+        enabled: rad_val
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        nid: rad_val
+            .get("nid")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
+        node_online: rad_val
+            .get("node_online")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        seeds: s_arr(rad_val.get("seeds")),
+        seeding_policy: s(rad_val, "seeding_policy"),
+        seeding_scope: s(rad_val, "seeding_scope"),
+        external_addresses: s_arr(rad_val.get("external_addresses")),
+        relay: s(rad_val, "relay"),
+        onion_mode: s(rad_val, "onion_mode"),
+        i2p_mode: s(rad_val, "i2p_mode"),
+        proxy: rad_val
+            .get("proxy")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
+        connected_peers: rad_val
+            .get("connected_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        inbound_peers: rad_val
+            .get("inbound_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        outbound_peers: rad_val
+            .get("outbound_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        seeded_repos: rad_val
+            .get("seeded_repos")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        external_seeded_repos: rad_val
+            .get("external_seeded_repos")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        followed_peers: rad_val
+            .get("followed_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        storage_bytes: rad_val
+            .get("storage_bytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        max_storage_bytes: rad_val.get("max_storage_bytes").and_then(|v| v.as_u64()),
+    }
 }
 
 fn parse_radicle_repo_state(
@@ -9242,6 +9620,38 @@ mod tests {
         assert!(rad_state.private);
         assert!(!rad_state.published);
         assert!(rad_state.rid.is_none());
+
+        let node_json = serde_json::json!({
+            "enabled": true,
+            "nid": "z6Mkvc3Emiy224mkgPqUVzp7JgHrWopSMSVvp9yCRHmn2zPt",
+            "node_online": true,
+            "seeds": ["z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7@iris.radicle.network:8776"],
+            "seeding_policy": "allow",
+            "seeding_scope": "followed",
+            "external_addresses": ["veco.bresilla.com:8776"],
+            "relay": "auto",
+            "onion_mode": "proxy",
+            "i2p_mode": "drop",
+            "proxy": "127.0.0.1:9050",
+            "connected_peers": 5,
+            "inbound_peers": 2,
+            "outbound_peers": 3,
+            "seeded_repos": 12,
+            "external_seeded_repos": 4,
+            "followed_peers": 3,
+            "storage_bytes": 1048576,
+            "max_storage_bytes": 2147483648_u64
+        });
+        let gs = parse_radicle_global_status(&node_json);
+        assert!(gs.enabled && gs.node_online);
+        assert_eq!(gs.seeding_policy, "allow");
+        assert_eq!(gs.onion_mode, "proxy");
+        assert_eq!(gs.connected_peers, 5);
+        assert_eq!(gs.inbound_peers, 2);
+        assert_eq!(gs.outbound_peers, 3);
+        assert_eq!(gs.external_seeded_repos, 4);
+        assert_eq!(gs.storage_bytes, 1048576);
+        assert_eq!(gs.max_storage_bytes, Some(2147483648));
     }
 
     #[test]
