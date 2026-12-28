@@ -21,24 +21,27 @@ use std::collections::{BTreeMap, BTreeSet};
 const VECO_PAT_SCOPES: &[&str] = &[
     "repo:read",
     "repo:write",
-    "repo:admin",
-    "issue:read",
+    "desk:write",
     "issue:write",
-    "patch:read",
     "patch:write",
-    "release:write",
-    "wiki:write",
-    "user:read",
+    "org:admin",
+    "mirror:admin",
+    "radicle:admin",
+    "webhook:admin",
+    "read",
+    "write",
     "admin",
 ];
 
 const VECO_SCOPED_PAT_SCOPES: &[&str] = &[
     "repo:read",
     "repo:write",
+    "desk:write",
     "issue:write",
     "patch:write",
-    "release:write",
-    "wiki:write",
+    "mirror:admin",
+    "radicle:admin",
+    "webhook:admin",
 ];
 
 fn grant_for_role(role: &str) -> RepoTokenGrant {
@@ -48,7 +51,7 @@ fn grant_for_role(role: &str) -> RepoTokenGrant {
             write: true,
             admin: true,
         },
-        "rw" => RepoTokenGrant {
+        "rw" | "desk" => RepoTokenGrant {
             read: true,
             write: true,
             admin: false,
@@ -59,6 +62,48 @@ fn grant_for_role(role: &str) -> RepoTokenGrant {
             admin: false,
         },
     }
+}
+
+fn default_scopes_for_role(role: &str) -> BTreeSet<String> {
+    let mut s = BTreeSet::new();
+    match role {
+        "r" => {
+            s.insert("repo:read".to_owned());
+        }
+        "desk" => {
+            s.insert("desk:write".to_owned());
+        }
+        "admin" => {
+            for sc in [
+                "repo:read",
+                "repo:write",
+                "mirror:admin",
+                "radicle:admin",
+                "webhook:admin",
+            ] {
+                s.insert(sc.to_owned());
+            }
+        }
+        _ => {
+            s.insert("repo:read".to_owned());
+            s.insert("repo:write".to_owned());
+        }
+    }
+    s
+}
+
+fn scope_needs_repo_write(scope: &str) -> bool {
+    matches!(
+        scope,
+        "repo:write" | "desk:write" | "issue:write" | "patch:write" | "write"
+    )
+}
+
+fn scope_needs_repo_admin(scope: &str) -> bool {
+    matches!(
+        scope,
+        "mirror:admin" | "radicle:admin" | "webhook:admin" | "admin"
+    )
 }
 
 pub(crate) fn pattern_matches_target(pattern: &str, target: &str) -> bool {
@@ -180,17 +225,11 @@ pub fn ScopedTokensPanel(
                             value: "{role}",
                             onchange: move |e| {
                                 let v = e.value();
-                                let mut s = scopes.read().clone();
-                                s.insert("repo:read".to_owned());
-                                if v == "r" {
-                                    s.remove("repo:write");
-                                } else {
-                                    s.insert("repo:write".to_owned());
-                                }
-                                scopes.set(s);
+                                scopes.set(default_scopes_for_role(&v));
                                 role.set(v);
                             },
                             option { value: "r", "Read only (r)" }
+                            option { value: "desk", "Desk sync only (refs/desk/* + issues)" }
                             option { value: "rw", "Read & Write (rw)" }
                             option { value: "admin", "Admin (rwa)" }
                         }
@@ -236,8 +275,22 @@ pub fn ScopedTokensPanel(
                                                 checked,
                                                 onchange: move |_| {
                                                     let mut s = scopes.read().clone();
-                                                    if !s.remove(&sc_name) {
+                                                    let added = if s.remove(&sc_name) {
+                                                        false
+                                                    } else {
                                                         s.insert(sc_name.clone());
+                                                        true
+                                                    };
+                                                    if added {
+                                                        if scope_needs_repo_admin(&sc_name) && role() != "admin" {
+                                                            role.set("admin".to_owned());
+                                                        } else if scope_needs_repo_write(&sc_name) && role() == "r" {
+                                                            role.set(if sc_name == "desk:write" {
+                                                                "desk".to_owned()
+                                                            } else {
+                                                                "rw".to_owned()
+                                                            });
+                                                        }
                                                     }
                                                     scopes.set(s);
                                                 },
@@ -246,6 +299,11 @@ pub fn ScopedTokensPanel(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if scopes.read().contains("desk:write") && !scopes.read().contains("repo:write") {
+                            div { class: "mute", style: "font-size:var(--site-font-tiny);margin-top:6px",
+                                "Desk-only scope: allows syncing " code { "refs/desk/*" } " and managing Radicle issues, while blocking code branch/tag pushes."
                             }
                         }
                     }
@@ -2604,8 +2662,15 @@ pub fn UserSettingsPage(
                                         label { "access" }
                                         select {
                                             value: "{pat_repo_role}",
-                                            onchange: move |e| pat_repo_role.set(e.value()),
+                                            onchange: move |e| {
+                                                let v = e.value();
+                                                if v == "desk" {
+                                                    pat_scopes.set(default_scopes_for_role("desk"));
+                                                }
+                                                pat_repo_role.set(v);
+                                            },
                                             option { value: "r", "Read (r)" }
+                                            option { value: "desk", "Desk sync only (refs/desk/* + issues)" }
                                             option { value: "rw", "Read & Write (rw)" }
                                             option { value: "admin", "Admin (rwa)" }
                                         }
@@ -3663,5 +3728,24 @@ mod tests {
         assert!(pattern_matches_target("servworks/desk", "servworks/desk"));
         assert!(pattern_matches_target("servworks/desk", "servworks/*"));
         assert!(!pattern_matches_target("servworks/desk", "servworks/halo"));
+    }
+
+    #[test]
+    fn desk_write_preset_and_scope_catalog() {
+        let desk_scopes = default_scopes_for_role("desk");
+        assert!(desk_scopes.contains("desk:write"));
+        assert!(!desk_scopes.contains("repo:write"));
+
+        let desk_grant = grant_for_role("desk");
+        assert!(desk_grant.read && desk_grant.write && !desk_grant.admin);
+        assert!(scope_needs_repo_write("desk:write"));
+        assert!(!scope_needs_repo_admin("desk:write"));
+
+        assert!(VECO_SCOPED_PAT_SCOPES.contains(&"desk:write"));
+        assert!(VECO_PAT_SCOPES.contains(&"desk:write"));
+        for invalid in ["release:write", "wiki:write", "repo:admin", "user:read"] {
+            assert!(!VECO_SCOPED_PAT_SCOPES.contains(&invalid));
+            assert!(!VECO_PAT_SCOPES.contains(&invalid));
+        }
     }
 }

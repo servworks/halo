@@ -827,7 +827,7 @@ pub fn SettingsView(
                                         value: "{acct_token}",
                                         oninput: move |e| acct_token.set(e.value()),
                                     }
-                                    small { "Used for private repository discovery and HTTP Git push when SSH is not selected." }
+                                    small { "Used for private repository discovery and HTTP Git sync. In Veco, a repo/folder/org token with the desk:write scope can sync refs/desk/* and issues without code-push access." }
                                 }
                             }
                             div { class: "actions",
