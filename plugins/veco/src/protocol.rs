@@ -77,6 +77,28 @@ pub fn repo_documents(entries: &[TreeEntry]) -> Vec<RepoDocument> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoTokenGrant {
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub admin: bool,
+}
+
+impl RepoTokenGrant {
+    pub fn short_label(&self) -> &'static str {
+        if self.admin {
+            "admin"
+        } else if self.write {
+            "rw"
+        } else {
+            "r"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessTokenSummary {
     pub id: String,
     pub name: String,
@@ -84,6 +106,8 @@ pub struct AccessTokenSummary {
     pub prefix: String,
     #[serde(default)]
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoTokenGrant>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -96,6 +120,8 @@ pub struct CreatedPat {
     pub name: String,
     pub token: String,
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoTokenGrant>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1534,6 +1560,8 @@ pub struct CreatePatReq {
     pub name: String,
     #[serde(default = "default_pat_scopes")]
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub repos: BTreeMap<String, RepoTokenGrant>,
     #[serde(default)]
     pub expires_in_days: Option<u32>,
 }

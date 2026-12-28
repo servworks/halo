@@ -1,11 +1,11 @@
 //! Repository Settings, User Settings, and Site Administration views matching `settings.ts`.
 
 use crate::protocol::{
-    AclAuditFilter, AclCheckReq, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BranchProtectionReq,
-    CollaboratorReq, CreateLabelReq, CreateMilestoneReq, CreatePatReq, CreateTeamReq,
-    CreateUserReq, GitRepoSummary, MirrorNamespaceReq, OrgMemberReq, ProbeMirrorReq,
-    RadicleDelegateReq, RepoTab, SaveMirrorReq, TeamMemberReq, TrustHostkeyReq, UpdateOrgReq,
-    UpdateRepoReq, UpdateUserProfileReq,
+    AccessTokenSummary, AclAuditFilter, AclCheckReq, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq,
+    BranchProtectionReq, CollaboratorReq, CreateLabelReq, CreateMilestoneReq, CreatePatReq,
+    CreateTeamReq, CreateUserReq, GitRepoSummary, MirrorNamespaceReq, OrgMemberReq, ProbeMirrorReq,
+    RadicleDelegateReq, RepoTab, RepoTokenGrant, SaveMirrorReq, TeamMemberReq, TrustHostkeyReq,
+    UpdateOrgReq, UpdateRepoReq, UpdateUserProfileReq,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{VecoPage, fmt_when, mirror_badge, rel_time, root_owner_of, short_did, short_rid};
@@ -31,6 +31,319 @@ const VECO_PAT_SCOPES: &[&str] = &[
     "user:read",
     "admin",
 ];
+
+const VECO_SCOPED_PAT_SCOPES: &[&str] = &[
+    "repo:read",
+    "repo:write",
+    "issue:write",
+    "patch:write",
+    "release:write",
+    "wiki:write",
+];
+
+fn grant_for_role(role: &str) -> RepoTokenGrant {
+    match role {
+        "admin" => RepoTokenGrant {
+            read: true,
+            write: true,
+            admin: true,
+        },
+        "rw" => RepoTokenGrant {
+            read: true,
+            write: true,
+            admin: false,
+        },
+        _ => RepoTokenGrant {
+            read: true,
+            write: false,
+            admin: false,
+        },
+    }
+}
+
+pub(crate) fn pattern_matches_target(pattern: &str, target: &str) -> bool {
+    let p = pattern.trim().trim_matches('/');
+    let t = target.trim().trim_matches('/');
+    if p.is_empty() || t.is_empty() {
+        return false;
+    }
+    if p == t || p == "*" {
+        return true;
+    }
+    if let Some(prefix) = p.strip_suffix("/*") {
+        let target_base = t.strip_suffix("/*").unwrap_or(t);
+        return target_base == prefix || target_base.starts_with(&format!("{prefix}/"));
+    }
+    if let Some(target_prefix) = t.strip_suffix("/*") {
+        let p_base = p.strip_suffix("/*").unwrap_or(p);
+        return p_base == target_prefix || p_base.starts_with(&format!("{target_prefix}/"));
+    }
+    false
+}
+
+pub(crate) fn token_applies_to_scope(tok: &AccessTokenSummary, target: &str) -> bool {
+    if tok.repos.is_empty() {
+        return false;
+    }
+    tok.repos
+        .keys()
+        .any(|pat| pattern_matches_target(pat, target))
+}
+
+#[component]
+pub fn ScopedTokensPanel(
+    scope_kind: String,
+    target_pattern: String,
+    #[props(default = false)] editable_pattern: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut name = use_signal(String::new);
+    let mut pattern_in = use_signal(|| target_pattern.clone());
+    let mut role = use_signal(|| "rw".to_owned());
+    let mut expiry = use_signal(|| "90".to_owned());
+    let mut scopes = use_signal(|| {
+        let mut s = BTreeSet::new();
+        s.insert("repo:read".to_owned());
+        s.insert("repo:write".to_owned());
+        s
+    });
+
+    use_effect(use_reactive((&target_pattern,), move |(next_pat,)| {
+        if *pattern_in.peek() != next_pat {
+            pattern_in.set(next_pat);
+        }
+    }));
+
+    let current = store.read().clone();
+    let ov = current.overview.data().cloned();
+    let matching_tokens: Vec<AccessTokenSummary> = ov
+        .as_ref()
+        .map(|o| {
+            o.tokens
+                .iter()
+                .filter(|t| token_applies_to_scope(t, &target_pattern))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let default_name_hint = format!(
+        "{}-token",
+        target_pattern
+            .trim_end_matches("/*")
+            .rsplit('/')
+            .next()
+            .unwrap_or("repo")
+    );
+
+    rsx! {
+        if let Some(created) = &current.last_pat {
+            div { class: "token-banner", style: "margin-bottom:var(--s3)",
+                div {
+                    b { "Created token \"{created.name}\" — copy now (shown once):" }
+                    if !created.repos.is_empty() {
+                        span { class: "mute", style: "margin-left:8px;font-size:var(--site-font-tiny)",
+                            for (pat, g) in &created.repos {
+                                code { style: "margin-right:6px", "{pat} ({g.short_label()})" }
+                            }
+                        }
+                    }
+                }
+                div { class: "inline-actions", style: "gap:8px;margin-top:6px",
+                    code { "{created.token}" }
+                    CopyButton { text: created.token.clone(), title: "Copy token".to_owned() }
+                }
+            }
+        }
+
+        div { class: "gbox", style: "margin-bottom:var(--s4)",
+            div { class: "gbox-head",
+                span { class: "inline-actions",
+                    Icon { name: "key".to_owned(), size: 14 }
+                    span { "Generate {scope_kind} Access Token" }
+                }
+                code { "{pattern_in}" }
+            }
+            div { class: "gbox-body",
+                div { class: "stack",
+                    div { class: "fields",
+                        label { "token name" }
+                        input {
+                            placeholder: "{default_name_hint}",
+                            value: "{name}",
+                            oninput: move |e| name.set(e.value()),
+                        }
+                        label { "access level" }
+                        select {
+                            value: "{role}",
+                            onchange: move |e| {
+                                let v = e.value();
+                                let mut s = scopes.read().clone();
+                                s.insert("repo:read".to_owned());
+                                if v == "r" {
+                                    s.remove("repo:write");
+                                } else {
+                                    s.insert("repo:write".to_owned());
+                                }
+                                scopes.set(s);
+                                role.set(v);
+                            },
+                            option { value: "r", "Read only (r)" }
+                            option { value: "rw", "Read & Write (rw)" }
+                            option { value: "admin", "Admin (rwa)" }
+                        }
+                        label { "expires" }
+                        select {
+                            value: "{expiry}",
+                            onchange: move |e| expiry.set(e.value()),
+                            option { value: "7", "7 days" }
+                            option { value: "30", "30 days" }
+                            option { value: "90", "90 days" }
+                            option { value: "365", "365 days" }
+                            option { value: "never", "Never" }
+                        }
+                    }
+                    if editable_pattern {
+                        div { class: "fields",
+                            label { "scope path" }
+                            input {
+                                placeholder: "org/*, org/folder/*, or org/folder/repo",
+                                value: "{pattern_in}",
+                                oninput: move |e| pattern_in.set(e.value()),
+                            }
+                        }
+                        div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                            "Use " code { "{target_pattern}" } " for everything here (including nested subfolders), or narrow to a subfolder like " code { "org/folder/*" } " or a single repo."
+                        }
+                    } else {
+                        div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                            "Strictly scoped to " code { "{target_pattern}" } " only. Cannot access other repositories or global admin settings."
+                        }
+                    }
+                    div {
+                        div { class: "mute", style: "font-size:var(--site-font-tiny);margin-bottom:6px", "Capabilities ({scopes.read().len()} selected)" }
+                        div { class: "scope-grid",
+                            for sc in VECO_SCOPED_PAT_SCOPES {
+                                {
+                                    let sc_name = (*sc).to_owned();
+                                    let checked = scopes.read().contains(&sc_name);
+                                    rsx! {
+                                        label { class: if checked { "scope-chip on" } else { "scope-chip" },
+                                            input {
+                                                r#type: "checkbox",
+                                                checked,
+                                                onchange: move |_| {
+                                                    let mut s = scopes.read().clone();
+                                                    if !s.remove(&sc_name) {
+                                                        s.insert(sc_name.clone());
+                                                    }
+                                                    scopes.set(s);
+                                                },
+                                            }
+                                            code { "{sc}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "actions",
+                        {
+                            let c = transport.clone();
+                            let fallback_name = default_name_hint.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm primary",
+                                    onclick: move |_| {
+                                        let pat = pattern_in().trim().trim_matches('/').to_owned();
+                                        if pat.is_empty() {
+                                            on_flash.call(Flash::error("Scope path is required"));
+                                            return;
+                                        }
+                                        let tok_name = {
+                                            let t = name().trim().to_owned();
+                                            if t.is_empty() { fallback_name.clone() } else { t }
+                                        };
+                                        let mut repos = BTreeMap::new();
+                                        repos.insert(pat, grant_for_role(&role()));
+                                        let scope_list: Vec<String> = scopes.read().iter().cloned().collect();
+                                        let expires_in_days = expiry().parse::<u32>().ok();
+                                        let req = CreatePatReq {
+                                            name: tok_name,
+                                            scopes: scope_list,
+                                            repos,
+                                            expires_in_days,
+                                        };
+                                        let client = c.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.create_pat(&client, req).await {
+                                                Ok(_) => {
+                                                    name.set(String::new());
+                                                    on_flash.call(Flash::success("Scoped access token generated"));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Generate token"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        div { class: "gbox",
+            div { class: "gbox-head", span { "Active Tokens for {target_pattern} ({matching_tokens.len()})" } }
+            if matching_tokens.is_empty() {
+                div { class: "gbox-body empty", "No scoped tokens match {target_pattern} yet." }
+            } else {
+                for t in matching_tokens {
+                    {
+                        let tid = t.id.clone();
+                        let c = transport.clone();
+                        rsx! {
+                            div { class: "gbox-row",
+                                div {
+                                    div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                        b { "{t.name}" }
+                                        for (pat, g) in &t.repos {
+                                            span { class: "chip", "{pat} ({g.short_label()})" }
+                                        }
+                                    }
+                                    div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                        "prefix: {t.prefix}… · scopes: {t.scopes.join(\", \")} · created {fmt_when(&t.created_at)}"
+                                    }
+                                }
+                                ConfirmButton {
+                                    label: "Revoke".to_owned(),
+                                    on_confirm: move |_| {
+                                        let client = c.clone();
+                                        let id = tid.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.revoke_pat(&client, &id).await {
+                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Repository Settings (.settings-layout + 5 panels)
@@ -97,6 +410,17 @@ pub fn RepoSettingsSection(
             "diverged" | "unreachable" | "hostkey" | "error"
         )
     });
+
+    let repo_tokens_n = current
+        .overview
+        .data()
+        .map(|o| {
+            o.tokens
+                .iter()
+                .filter(|t| token_applies_to_scope(t, &repo.full_name))
+                .count()
+        })
+        .unwrap_or(0);
 
     let sub = active_sub();
 
@@ -191,10 +515,29 @@ pub fn RepoSettingsSection(
                     },
                     span { "Webhooks & Keys" }
                 }
+                button {
+                    r#type: "button",
+                    class: if sub == "tokens" { "sm-item active" } else { "sm-item" },
+                    onclick: move |_| active_sub.set("tokens".to_owned()),
+                    span { "Access Tokens" }
+                    if repo_tokens_n > 0 {
+                        span { class: "sm-count", "{repo_tokens_n}" }
+                    }
+                }
             }
 
             div { class: "settings-content",
-                if sub == "mirrors" {
+                if sub == "tokens" {
+                    h2 { class: "settings-title", "Repository Access Tokens" }
+                    ScopedTokensPanel {
+                        scope_kind: "Repository".to_owned(),
+                        target_pattern: repo.full_name.clone(),
+                        editable_pattern: false,
+                        transport: transport.clone(),
+                        store,
+                        on_flash,
+                    }
+                } else if sub == "mirrors" {
                     h2 { class: "settings-title", "Git mirrors" }
                     div { class: "gbox", style: "margin-bottom:var(--s4)",
                         div { class: "gbox-head",
@@ -1485,6 +1828,12 @@ pub fn OrgSettingsPage(
         .copied()
         .filter(|r| !r.mirrors.is_empty())
         .collect();
+    let org_pattern = format!("{}/*", org.name);
+    let org_tokens_n = ov
+        .tokens
+        .iter()
+        .filter(|t| token_applies_to_scope(t, &org_pattern))
+        .count();
     let oname_back = org.name.clone();
 
     rsx! {
@@ -1509,9 +1858,23 @@ pub fn OrgSettingsPage(
                     span { "Members & Teams" }
                     span { class: "sm-count", "{org.members.len()}" }
                 }
+                button { r#type: "button", class: if sub() == "tokens" { "sm-item active" } else { "sm-item" }, onclick: move |_| sub.set("tokens".to_owned()),
+                    span { "Access Tokens" }
+                    if org_tokens_n > 0 { span { class: "sm-count", "{org_tokens_n}" } }
+                }
             }
             div { class: "settings-content",
-                if sub() == "mirrors" {
+                if sub() == "tokens" {
+                    h2 { class: "settings-title", "Organization & Folder Access Tokens" }
+                    ScopedTokensPanel {
+                        scope_kind: "Organization".to_owned(),
+                        target_pattern: org_pattern.clone(),
+                        editable_pattern: true,
+                        transport: transport.clone(),
+                        store,
+                        on_flash,
+                    }
+                } else if sub() == "mirrors" {
                     h2 { class: "settings-title", "Organization Git Mirrors" }
                     div { class: "gbox", style: "margin-bottom:var(--s4)",
                         div { class: "gbox-head", span { "Mirror Namespace" } }
@@ -1950,6 +2313,8 @@ pub fn UserSettingsPage(
 ) -> Element {
     let mut sub = use_signal(|| initial_sub.peek().clone());
     let mut pat_name = use_signal(String::new);
+    let mut pat_repo_pattern = use_signal(String::new);
+    let mut pat_repo_role = use_signal(|| "rw".to_owned());
     let mut pat_scopes = use_signal(|| {
         let mut s = BTreeSet::new();
         s.insert("repo:read".to_owned());
@@ -2224,7 +2589,26 @@ pub fn UserSettingsPage(
                                         option { value: "7", "7 days" }
                                         option { value: "30", "30 days" }
                                         option { value: "90", "90 days" }
+                                        option { value: "365", "365 days" }
                                         option { value: "never", "Never" }
+                                    }
+                                }
+                                div { class: "fields",
+                                    label { "scope path (optional)" }
+                                    input {
+                                        placeholder: "Leave blank for all repos, or e.g. servworks/*, servworks/folder/*, servworks/desk",
+                                        value: "{pat_repo_pattern}",
+                                        oninput: move |e| pat_repo_pattern.set(e.value()),
+                                    }
+                                    if !pat_repo_pattern().trim().is_empty() {
+                                        label { "access" }
+                                        select {
+                                            value: "{pat_repo_role}",
+                                            onchange: move |e| pat_repo_role.set(e.value()),
+                                            option { value: "r", "Read (r)" }
+                                            option { value: "rw", "Read & Write (rw)" }
+                                            option { value: "admin", "Admin (rwa)" }
+                                        }
                                     }
                                 }
                                 div {
@@ -2263,9 +2647,15 @@ pub fn UserSettingsPage(
                                                 onclick: move |_| {
                                                     let scopes: Vec<String> = pat_scopes.read().iter().cloned().collect();
                                                     let expires_in_days = pat_expiry().parse::<u32>().ok();
+                                                    let mut repos = BTreeMap::new();
+                                                    let pat_clean = pat_repo_pattern().trim().trim_matches('/').to_owned();
+                                                    if !pat_clean.is_empty() {
+                                                        repos.insert(pat_clean, grant_for_role(&pat_repo_role()));
+                                                    }
                                                     let req = CreatePatReq {
                                                         name: pat_name().trim().to_owned(),
                                                         scopes,
+                                                        repos,
                                                         expires_in_days,
                                                     };
                                                     let client = c.clone();
@@ -2274,6 +2664,7 @@ pub fn UserSettingsPage(
                                                         match st.create_pat(&client, req).await {
                                                             Ok(_) => {
                                                                 pat_name.set(String::new());
+                                                                pat_repo_pattern.set(String::new());
                                                                 on_flash.call(Flash::success("Token generated"));
                                                             }
                                                             Err(e) => on_flash.call(Flash::error(e.message)),
@@ -2300,7 +2691,16 @@ pub fn UserSettingsPage(
                                     rsx! {
                                         div { class: "gbox-row",
                                             div {
-                                                b { "{t.name}" }
+                                                div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                    b { "{t.name}" }
+                                                    if t.repos.is_empty() {
+                                                        span { class: "chip", "all repos" }
+                                                    } else {
+                                                        for (pat, g) in &t.repos {
+                                                            span { class: "chip", "{pat} ({g.short_label()})" }
+                                                        }
+                                                    }
+                                                }
                                                 div { class: "mute", style: "font-size:var(--site-font-tiny)",
                                                     "scopes: {t.scopes.join(\", \")} · created {fmt_when(&t.created_at)}"
                                                 }
@@ -3237,5 +3637,31 @@ pub fn SiteAdminPage(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_token_pattern_matches_org_folder_subfolder_and_repo() {
+        assert!(pattern_matches_target("servworks/*", "servworks/*"));
+        assert!(pattern_matches_target("servworks/*", "servworks/desk"));
+        assert!(pattern_matches_target(
+            "servworks/*",
+            "servworks/infra/sub/*"
+        ));
+        assert!(pattern_matches_target(
+            "servworks/infra/*",
+            "servworks/infra/sub/repo"
+        ));
+        assert!(!pattern_matches_target(
+            "servworks/infra/*",
+            "servworks/desk"
+        ));
+        assert!(pattern_matches_target("servworks/desk", "servworks/desk"));
+        assert!(pattern_matches_target("servworks/desk", "servworks/*"));
+        assert!(!pattern_matches_target("servworks/desk", "servworks/halo"));
     }
 }

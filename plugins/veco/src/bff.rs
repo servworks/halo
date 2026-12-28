@@ -3103,6 +3103,10 @@ impl VecoBackend {
                 name: s(&t, "name"),
                 prefix: s(&t, "prefix"),
                 scopes: s_arr(t.get("scopes")),
+                repos: t
+                    .get("repos")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
                 created_at: s(&t, "created_at"),
                 expires_at: t
                     .get("expires_at")
@@ -7056,6 +7060,9 @@ impl VecoBackend {
         let mut payload = serde_json::Map::new();
         payload.insert("name".to_owned(), serde_json::json!(req.name));
         payload.insert("scopes".to_owned(), serde_json::json!(scopes));
+        if !req.repos.is_empty() {
+            payload.insert("repos".to_owned(), serde_json::json!(req.repos));
+        }
         if let Some(days) = req.expires_in_days
             && days > 0
         {
@@ -7072,6 +7079,7 @@ impl VecoBackend {
             name: req.name.clone(),
             token: s(&val, "token"),
             scopes,
+            repos: req.repos.clone(),
         })
     }
 

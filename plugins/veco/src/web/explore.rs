@@ -7,7 +7,7 @@ use crate::protocol::{
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
     VecoPage, file_icon, fmt_when, folder_subpath_of, mirror_badge, rel_time, root_owner_of,
-    short_did, short_rid, visuals,
+    settings::ScopedTokensPanel, short_did, short_rid, visuals,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
@@ -500,6 +500,19 @@ fn NamespaceMainPane(
                 if signed_in {
                     button {
                         r#type: "button",
+                        class: if drawer_now.as_deref() == Some("tokens") { "gbtn sm" } else { "gbtn sm ghost" },
+                        onclick: move |_| {
+                            if open_drawer.peek().as_deref() == Some("tokens") {
+                                open_drawer.set(None);
+                            } else {
+                                open_drawer.set(Some("tokens".to_owned()));
+                            }
+                        },
+                        Icon { name: "key".to_owned(), size: 13 }
+                        span { "Access Tokens" }
+                    }
+                    button {
+                        r#type: "button",
                         class: "gbtn sm ghost",
                         onclick: move |_| open_drawer.set(Some("folder".to_owned())),
                         Icon { name: "folder".to_owned(), size: 14 }
@@ -564,6 +577,41 @@ fn NamespaceMainPane(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if signed_in && drawer_now.as_deref() == Some("tokens") {
+            div { class: "ns-drawer",
+                div { class: "ns-drawer-head",
+                    span {
+                        Icon { name: "key".to_owned(), size: 14 }
+                        if clean_active.is_empty() {
+                            " Access tokens for "
+                        } else {
+                            " Folder access tokens for "
+                        }
+                        code { "{full_display}/*" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "ns-icon-btn",
+                        aria_label: "Close tokens panel",
+                        onclick: move |_| open_drawer.set(None),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                ScopedTokensPanel {
+                    scope_kind: if clean_active.is_empty() {
+                        "Namespace".to_owned()
+                    } else {
+                        "Folder".to_owned()
+                    },
+                    target_pattern: format!("{full_display}/*"),
+                    editable_pattern: true,
+                    transport: transport.clone(),
+                    store,
+                    on_flash,
                 }
             }
         }
