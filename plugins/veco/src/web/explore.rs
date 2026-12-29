@@ -2,7 +2,8 @@
 
 use crate::protocol::{
     CreateFolderReq, CreateOrgReq, CreateRepoReq, GitFolder, GitOrgSummary, GitRepoSummary,
-    GitUserSummary, LiveEvent, OrgMemberReq, RenameFolderReq, RepoTab, SearchOptions, VecoOverview,
+    GitUserSummary, LiveEvent, OrgMemberReq, RenameFolderReq, RepoTab, SearchOptions,
+    TrackerSearchOptions, VecoOverview,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
@@ -3510,7 +3511,10 @@ pub fn GlobalSearchPage(
     let mut query = use_signal(String::new);
     let mut scope_repo = use_signal(String::new);
     let mut use_regex = use_signal(|| false);
-    let mut search_commits = use_signal(|| false);
+    let mut mode = use_signal(|| "code".to_owned());
+    let mut issue_state = use_signal(|| "open".to_owned());
+    let mut patch_state = use_signal(|| "all".to_owned());
+    let mut tracker_label = use_signal(String::new);
     let current = store.read().clone();
     let repos: Vec<String> = current
         .overview
@@ -3518,54 +3522,107 @@ pub fn GlobalSearchPage(
         .map(|o| o.repos.iter().map(|r| r.full_name.clone()).collect())
         .unwrap_or_default();
 
-    let run_search = {
+    let mut run_search = {
         let c = transport.clone();
         move || {
+            let cur_mode = mode();
             let q = query().trim().to_owned();
-            if q.is_empty() {
-                return;
-            }
-            let opts = SearchOptions {
-                query: q,
-                repo: Some(scope_repo()).filter(|s| !s.is_empty()),
-                commits: search_commits(),
-                regex: use_regex(),
-                limit: Some(100),
-            };
+            let repo_opt = Some(scope_repo()).filter(|s| !s.is_empty());
             let client = c.clone();
-            spawn(async move {
-                let mut st = store.read().clone();
-                if let Err(e) = st.search_with(&client, &opts).await {
-                    on_flash.call(Flash::error(e.message));
+            match cur_mode.as_str() {
+                "issues" => {
+                    store.write().search_issue_hits = LoadState::Loading;
+                    let opts = TrackerSearchOptions {
+                        query: q,
+                        repo: repo_opt,
+                        state: Some(issue_state()),
+                        label: Some(tracker_label().trim().to_owned()).filter(|s| !s.is_empty()),
+                        limit: Some(100),
+                        ..Default::default()
+                    };
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        if let Err(e) = st.search_issues(&client, &opts).await {
+                            on_flash.call(Flash::error(e.message));
+                        }
+                        store.set(st);
+                    });
                 }
-                store.set(st);
-            });
+                "patches" => {
+                    store.write().search_patch_hits = LoadState::Loading;
+                    let opts = TrackerSearchOptions {
+                        query: q,
+                        repo: repo_opt,
+                        state: Some(patch_state()),
+                        label: Some(tracker_label().trim().to_owned()).filter(|s| !s.is_empty()),
+                        limit: Some(100),
+                        ..Default::default()
+                    };
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        if let Err(e) = st.search_patches(&client, &opts).await {
+                            on_flash.call(Flash::error(e.message));
+                        }
+                        store.set(st);
+                    });
+                }
+                _ => {
+                    if q.is_empty() {
+                        return;
+                    }
+                    store.write().search_hits = LoadState::Loading;
+                    let opts = SearchOptions {
+                        query: q,
+                        repo: repo_opt,
+                        commits: cur_mode == "commits",
+                        regex: use_regex(),
+                        limit: Some(100),
+                    };
+                    spawn(async move {
+                        let mut st = store.read().clone();
+                        if let Err(e) = st.search_with(&client, &opts).await {
+                            on_flash.call(Flash::error(e.message));
+                        }
+                        store.set(st);
+                    });
+                }
+            }
         }
     };
+
+    let cur_mode = mode();
+    let is_tracker_mode = cur_mode == "issues" || cur_mode == "patches";
 
     rsx! {
         div { class: "band",
             div { class: "head",
                 div { class: "title",
                     Icon { name: "search".to_owned(), size: 18 }
-                    strong { "Code Search" }
+                    strong {
+                        match cur_mode.as_str() {
+                            "commits" => "Commit Search",
+                            "issues" => "Issue Search",
+                            "patches" => "Patch Search",
+                            _ => "Code Search",
+                        }
+                    }
                 }
             }
         }
         div { class: "toolbar",
             div { class: "joined",
                 input {
-                    placeholder: if search_commits() {
-                        "Search commit messages…"
-                    } else if use_regex() {
-                        "Regex pattern across repositories…"
-                    } else {
-                        "Search across all repositories…"
+                    placeholder: match cur_mode.as_str() {
+                        "commits" => "Search commit messages…",
+                        "issues" => "Search issues across repositories…",
+                        "patches" => "Search patches across repositories…",
+                        _ if use_regex() => "Regex pattern across repositories…",
+                        _ => "Search across all repositories…",
                     },
                     value: "{query}",
                     oninput: move |e| query.set(e.value()),
                     onkeydown: {
-                        let rs = run_search.clone();
+                        let mut rs = run_search.clone();
                         move |e| {
                             if e.key() == Key::Enter {
                                 rs();
@@ -3582,10 +3639,39 @@ pub fn GlobalSearchPage(
                         option { value: "{r}", "{r}" }
                     }
                 }
+                if is_tracker_mode {
+                    if cur_mode == "patches" {
+                        select {
+                            aria_label: "Patch state filter",
+                            value: "{patch_state}",
+                            onchange: move |e| patch_state.set(e.value()),
+                            option { value: "all", "All states" }
+                            option { value: "open", "Open" }
+                            option { value: "draft", "Draft" }
+                            option { value: "merged", "Merged" }
+                            option { value: "closed", "Closed" }
+                        }
+                    } else {
+                        select {
+                            aria_label: "Issue state filter",
+                            value: "{issue_state}",
+                            onchange: move |e| issue_state.set(e.value()),
+                            option { value: "open", "Open" }
+                            option { value: "closed", "Closed" }
+                            option { value: "all", "All states" }
+                        }
+                    }
+                    input {
+                        placeholder: "label filter",
+                        style: "max-width:130px",
+                        value: "{tracker_label}",
+                        oninput: move |e| tracker_label.set(e.value()),
+                    }
+                }
                 button {
                     r#type: "button",
                     class: "ghost",
-                    aria_label: "Search code",
+                    aria_label: "Search",
                     onclick: move |_| run_search(),
                     Icon { name: "search".to_owned(), size: 15 }
                 }
@@ -3593,88 +3679,223 @@ pub fn GlobalSearchPage(
             div { class: "seg", role: "group",
                 button {
                     r#type: "button",
-                    class: if !search_commits() { "on" } else { "" },
-                    onclick: move |_| search_commits.set(false),
+                    class: if cur_mode == "code" { "on" } else { "" },
+                    onclick: move |_| mode.set("code".to_owned()),
                     "Code"
                 }
                 button {
                     r#type: "button",
-                    class: if search_commits() { "on" } else { "" },
-                    onclick: move |_| search_commits.set(true),
+                    class: if cur_mode == "commits" { "on" } else { "" },
+                    onclick: move |_| mode.set("commits".to_owned()),
                     "Commits"
                 }
+                button {
+                    r#type: "button",
+                    class: if cur_mode == "issues" { "on" } else { "" },
+                    onclick: move |_| mode.set("issues".to_owned()),
+                    "Issues"
+                }
+                button {
+                    r#type: "button",
+                    class: if cur_mode == "patches" { "on" } else { "" },
+                    onclick: move |_| mode.set("patches".to_owned()),
+                    "Patches"
+                }
             }
-            button {
-                r#type: "button",
-                class: if use_regex() { "gbtn sm on" } else { "gbtn sm" },
-                title: "Toggle regular expression matching",
-                onclick: move |_| use_regex.set(!use_regex()),
-                code { ".*" }
-                span { "Regex" }
+            if !is_tracker_mode {
+                button {
+                    r#type: "button",
+                    class: if use_regex() { "gbtn sm on" } else { "gbtn sm" },
+                    title: "Toggle regular expression matching",
+                    onclick: move |_| use_regex.set(!use_regex()),
+                    code { ".*" }
+                    span { "Regex" }
+                }
             }
         }
-        match &current.search_hits {
-            LoadState::Ready(hits) if !hits.is_empty() => rsx! {
-                div { class: "gbox",
-                    div { class: "gbox-head", span { "{hits.len()} matching result(s)" } }
-                    for h in hits {
-                        {
-                            let r_full = h.repo.clone();
-                            let f_path = h.path.clone();
-                            let line_n = h.line_no as usize;
-                            let is_commit = h.kind == "commit" || !h.commit_oid.is_empty();
-                            let commit_sha = if h.commit_oid.is_empty() {
-                                h.path.clone()
-                            } else {
-                                h.commit_oid.clone()
-                            };
-                            let t = transport.clone();
-                            rsx! {
-                                div { class: "gbox-row",
-                                    div { style: "display:grid;gap:4px;min-width:0",
-                                        a {
-                                            class: "row-link",
-                                            href: "#",
-                                            onclick: move |e| {
-                                                e.prevent_default();
-                                                let c = t.clone();
-                                                let rn = r_full.clone();
-                                                let fp = f_path.clone();
-                                                let csha = commit_sha.clone();
-                                                spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    if is_commit && !csha.is_empty() {
-                                                        st.open_repo(&c, rn.clone(), RepoTab::Commits).await;
-                                                        if let Ok(detail) = st.fetch_commit_detail(&c, &rn, &csha).await {
-                                                            st.active_commit = Some(detail);
-                                                        }
-                                                    } else {
-                                                        st.open_repo(&c, rn.clone(), RepoTab::Code).await;
-                                                        let gref = st.active_ref.clone();
-                                                        if let Ok(b) = st.fetch_blob(&c, &rn, gref.as_deref(), &fp).await {
-                                                            st.blob = Some(b);
-                                                            st.pending_line = Some(line_n.max(1));
-                                                        }
-                                                    }
-                                                    store.set(st);
-                                                });
-                                            },
-                                            if is_commit {
-                                                "{h.repo} · commit {h.commit_oid.chars().take(10).collect::<String>()}"
-                                            } else {
-                                                "{h.repo} · {h.path}#L{h.line_no}"
+        if cur_mode == "issues" {
+            match &current.search_issue_hits {
+                LoadState::Ready(hits) if !hits.is_empty() => rsx! {
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "{hits.len()} matching issue(s)" } }
+                        for h in hits {
+                            {
+                                let r_full = h.repo.clone();
+                                let num = h.issue.number;
+                                let is_open = h.issue.state == "open";
+                                let t = transport.clone();
+                                rsx! {
+                                    div { class: "gbox-row",
+                                        div { style: "display:grid;gap:4px;min-width:0",
+                                            div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                Badge {
+                                                    label: h.issue.state.clone(),
+                                                    tone: if is_open { StatusTone::Ok } else { StatusTone::None },
+                                                }
+                                                a {
+                                                    class: "row-link",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        let c = t.clone();
+                                                        let rn = r_full.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            st.open_repo_issue(&c, rn, num).await;
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "{h.repo}#{h.issue.number} · {h.issue.title}"
+                                                }
+                                                for l in &h.issue.labels {
+                                                    Badge { label: l.clone(), tone: StatusTone::None }
+                                                }
+                                            }
+                                            span { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                                "by {h.issue.author} · updated {rel_time(&h.issue.updated_at)}"
+                                                if let Some(ms) = &h.issue.milestone {
+                                                    " · milestone: {ms}"
+                                                }
                                             }
                                         }
-                                        code { class: "mute", "{h.snippet}" }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            },
-            LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matches found." } } },
-            _ => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Enter a query to search repository source code or commits." } } },
+                },
+                LoadState::Loading => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Searching issues…" } } },
+                LoadState::Error(err) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "{err.message}" } } },
+                LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matching issues found." } } },
+                LoadState::Idle => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Run a search to find issues across repositories." } } },
+            }
+        } else if cur_mode == "patches" {
+            match &current.search_patch_hits {
+                LoadState::Ready(hits) if !hits.is_empty() => rsx! {
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "{hits.len()} matching patch(es)" } }
+                        for h in hits {
+                            {
+                                let r_full = h.repo.clone();
+                                let num = h.patch.number;
+                                let tone = match h.patch.state.as_str() {
+                                    "open" => StatusTone::Ok,
+                                    "draft" => StatusTone::Warn,
+                                    "closed" => StatusTone::Fail,
+                                    _ => StatusTone::None,
+                                };
+                                let t = transport.clone();
+                                rsx! {
+                                    div { class: "gbox-row",
+                                        div { style: "display:grid;gap:4px;min-width:0",
+                                            div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                Badge { label: h.patch.state.clone(), tone }
+                                                a {
+                                                    class: "row-link",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        let c = t.clone();
+                                                        let rn = r_full.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            st.open_repo_patch(&c, rn, num).await;
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "{h.repo}!{h.patch.number} · {h.patch.title}"
+                                                }
+                                                for l in &h.patch.labels {
+                                                    Badge { label: l.clone(), tone: StatusTone::None }
+                                                }
+                                            }
+                                            span { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                                code { "{h.patch.head_branch}" }
+                                                " → "
+                                                code { "{h.patch.base_branch}" }
+                                                " · by {h.patch.author} · updated {rel_time(&h.patch.updated_at)}"
+                                                if let Some(ms) = &h.patch.milestone {
+                                                    " · milestone: {ms}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                LoadState::Loading => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Searching patches…" } } },
+                LoadState::Error(err) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "{err.message}" } } },
+                LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matching patches found." } } },
+                LoadState::Idle => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Run a search to find patches across repositories." } } },
+            }
+        } else {
+            match &current.search_hits {
+                LoadState::Ready(hits) if !hits.is_empty() => rsx! {
+                    div { class: "gbox",
+                        div { class: "gbox-head", span { "{hits.len()} matching result(s)" } }
+                        for h in hits {
+                            {
+                                let r_full = h.repo.clone();
+                                let f_path = h.path.clone();
+                                let line_n = h.line_no as usize;
+                                let is_commit = h.kind == "commit" || !h.commit_oid.is_empty();
+                                let commit_sha = if h.commit_oid.is_empty() {
+                                    h.path.clone()
+                                } else {
+                                    h.commit_oid.clone()
+                                };
+                                let t = transport.clone();
+                                rsx! {
+                                    div { class: "gbox-row",
+                                        div { style: "display:grid;gap:4px;min-width:0",
+                                            a {
+                                                class: "row-link",
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    let c = t.clone();
+                                                    let rn = r_full.clone();
+                                                    let fp = f_path.clone();
+                                                    let csha = commit_sha.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        if is_commit && !csha.is_empty() {
+                                                            st.open_repo(&c, rn.clone(), RepoTab::Commits).await;
+                                                            if let Ok(detail) = st.fetch_commit_detail(&c, &rn, &csha).await {
+                                                                st.active_commit = Some(detail);
+                                                            }
+                                                        } else {
+                                                            st.open_repo(&c, rn.clone(), RepoTab::Code).await;
+                                                            let gref = st.active_ref.clone();
+                                                            if let Ok(b) = st.fetch_blob(&c, &rn, gref.as_deref(), &fp).await {
+                                                                st.blob = Some(b);
+                                                                st.pending_line = Some(line_n.max(1));
+                                                            }
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                if is_commit {
+                                                    "{h.repo} · commit {h.commit_oid.chars().take(10).collect::<String>()}"
+                                                } else {
+                                                    "{h.repo} · {h.path}#L{h.line_no}"
+                                                }
+                                            }
+                                            code { class: "mute", "{h.snippet}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                LoadState::Loading => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Searching…" } } },
+                LoadState::Error(err) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "{err.message}" } } },
+                LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matches found." } } },
+                LoadState::Idle => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Enter a query to search repository source code or commits." } } },
+            }
         }
     }
 }

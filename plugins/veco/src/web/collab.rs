@@ -3,11 +3,13 @@
 use super::workspace::reviews::{ReviewDesk, use_progress};
 use crate::protocol::{
     BookItem, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseLinkReq,
-    CreateReleaseReq, GitIssue, GitPatch, GitRepoSummary, IssueComment, MarkdownPreviewReq,
-    MergePatchReq, PatchReview, RepoTab, ReviewPatchReq, SaveFileReq, SaveWikiReq, SetStateReq,
-    TriggerCiReq, UpdateIssueMetaReq, UpdatePatchReq,
+    CreateReleaseReq, EditCommentReq, EditIssueReq, EditPatchReq, EditReleaseReq, GitIssue,
+    GitPatch, GitRepoSummary, IssueComment, LabelItemReq, MarkdownPreviewReq, MergePatchReq,
+    PatchReview, RepoTab, ReviewPatchReq, SaveFileReq, SaveWikiReq, SetLockReq, SetMilestoneReq,
+    SetPinReq, SetStateReq, TransferIssueReq, TriggerCiReq, UpdateIssueMetaReq,
+    UpdatePatchBranchReq, UpdatePatchReq,
 };
-use crate::state::VecoStore;
+use crate::state::{LoadState, VecoStore};
 use crate::web::{
     BookKeyNav, archive_href, fmt_when, mini_avatar, rel_time, render_diff_table,
     render_diff_table_interactive, render_jj_badges, rss_href, short_rid,
@@ -72,7 +74,17 @@ fn IssuesSection(
         && let Some(issue) = issues.iter().find(|i| i.number == num).cloned()
     {
         return rsx! {
-            IssueDetailView { repo, issue, signed_in, transport, store, on_flash }
+            for item in [issue] {
+                IssueDetailView {
+                    key: "{repo.full_name}:{item.number}",
+                    repo: repo.clone(),
+                    issue: item,
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    on_flash,
+                }
+            }
         };
     }
 
@@ -230,8 +242,17 @@ fn IssuesSection(
                                             "{issue.title}"
                                         }
                                         span { class: "mute", "#{issue.number}" }
-                                        if !issue.labels.is_empty() {
+                                        if issue.pinned || issue.locked || issue.milestone.is_some() || !issue.labels.is_empty() {
                                             span { class: "tag-list",
+                                                if issue.pinned {
+                                                    Badge { label: "pinned".to_owned(), tone: StatusTone::Ok }
+                                                }
+                                                if issue.locked {
+                                                    Badge { label: "locked".to_owned(), tone: StatusTone::Warn }
+                                                }
+                                                if let Some(ms) = &issue.milestone {
+                                                    Badge { label: format!("milestone: {ms}"), tone: StatusTone::None }
+                                                }
                                                 for l in &issue.labels {
                                                     Badge { label: l.clone(), tone: StatusTone::None }
                                                 }
@@ -275,12 +296,49 @@ fn IssueDetailView(
     let mut comment_body = use_signal(String::new);
     let mut labels_input = use_signal(|| issue.labels.join(", "));
     let mut assignees_input = use_signal(|| issue.assignees.join(", "));
+    let mut editing_issue = use_signal(|| false);
+    let mut edit_title = use_signal(|| issue.title.clone());
+    let mut edit_body = use_signal(|| issue.body.clone());
+    let mut milestone_sel = use_signal(|| issue.milestone.clone().unwrap_or_default());
+    let mut close_reason = use_signal(String::new);
+    let mut editing_comment_id = use_signal(|| None::<String>);
+    let mut editing_comment_body = use_signal(String::new);
+    let mut transfer_dst = use_signal(String::new);
+    let issue_sync = (
+        issue.title.clone(),
+        issue.body.clone(),
+        issue.labels.clone(),
+        issue.assignees.clone(),
+        issue.milestone.clone(),
+    );
+    use_effect(use_reactive((&issue_sync,), move |(next,)| {
+        let (t, b, lbls, assgns, ms) = next;
+        if !*editing_issue.peek() {
+            edit_title.set(t);
+            edit_body.set(b);
+        }
+        labels_input.set(lbls.join(", "));
+        assignees_input.set(assgns.join(", "));
+        milestone_sel.set(ms.unwrap_or_default());
+    }));
     let is_open = issue.state == "open";
     let issue_id = if issue.id.is_empty() {
         issue.number.to_string()
     } else {
         issue.id.clone()
     };
+    let other_repos: Vec<String> = store
+        .read()
+        .overview
+        .data()
+        .map(|o| {
+            o.repos
+                .iter()
+                .filter(|r| r.full_name != repo.full_name)
+                .map(|r| r.full_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
 
     rsx! {
         div { class: "detail-head", style: "margin-bottom:var(--s4)",
@@ -289,21 +347,122 @@ fn IssueDetailView(
                     "{issue.title} "
                     span { class: "mute", "#{issue.number}" }
                 }
-                button {
-                    r#type: "button",
-                    class: "gbtn sm ghost",
-                    onclick: move |_| store.write().active_issue_num = None,
-                    "← All Issues"
+                div { class: "inline-actions", style: "gap:6px",
+                    if signed_in {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm",
+                            onclick: {
+                                let cur_t = issue.title.clone();
+                                let cur_b = issue.body.clone();
+                                move |_| {
+                                    if !editing_issue() {
+                                        edit_title.set(cur_t.clone());
+                                        edit_body.set(cur_b.clone());
+                                    }
+                                    editing_issue.set(!editing_issue());
+                                }
+                            },
+                            Icon { name: "edit".to_owned(), size: 13 }
+                            span { "Edit" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| store.write().active_issue_num = None,
+                        "← All Issues"
+                    }
                 }
             }
-            div { class: "inline-actions mute",
+            div { class: "inline-actions mute", style: "flex-wrap:wrap;gap:6px",
                 Badge {
                     label: issue.state.clone(),
                     tone: if is_open { StatusTone::Ok } else { StatusTone::None },
                 }
+                if let Some(reason) = &issue.close_reason {
+                    Badge { label: reason.clone(), tone: StatusTone::None }
+                }
+                if issue.pinned {
+                    Badge { label: "pinned".to_owned(), tone: StatusTone::Ok }
+                }
+                if issue.locked {
+                    Badge { label: "locked".to_owned(), tone: StatusTone::Warn }
+                }
+                if let Some(ms) = &issue.milestone {
+                    Badge { label: format!("milestone: {ms}"), tone: StatusTone::None }
+                }
                 span {
                     b { "{issue.author}" }
                     " opened this issue {rel_time(&issue.created_at)} · {issue.comments.len()} comment(s)"
+                }
+            }
+        }
+
+        if signed_in && editing_issue() {
+            div { class: "gbox", style: "margin-bottom:var(--s4)",
+                div { class: "gbox-head",
+                    span { "Edit Issue" }
+                    button { r#type: "button", class: "blob-icon-btn", onclick: move |_| editing_issue.set(false),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                div { class: "gbox-body",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "title" }
+                            input { value: "{edit_title}", oninput: move |e| edit_title.set(e.value()) }
+                        }
+                        textarea {
+                            placeholder: "Issue description in Markdown…",
+                            value: "{edit_body}",
+                            oninput: move |e| edit_body.set(e.value()),
+                        }
+                        div { class: "actions",
+                            {
+                                let rn = repo.full_name.clone();
+                                let iid = issue_id.clone();
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let title_v = edit_title().trim().to_owned();
+                                            if title_v.is_empty() {
+                                                on_flash.call(Flash::error("Issue title cannot be empty"));
+                                                return;
+                                            }
+                                            let req = EditIssueReq {
+                                                id: iid.clone(),
+                                                title: Some(title_v),
+                                                body: Some(edit_body()),
+                                            };
+                                            let client = c.clone();
+                                            let rname = rn.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.edit_issue(&client, &rname, req).await {
+                                                    Ok(r) => {
+                                                        editing_issue.set(false);
+                                                        on_flash.call(Flash::success(r.message));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Save changes"
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "ghost",
+                                onclick: move |_| editing_issue.set(false),
+                                "Cancel"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -329,17 +488,117 @@ fn IssueDetailView(
                     }
 
                     for c in &issue.comments {
-                        div { class: "tcard",
-                            div { class: "th",
-                                span { class: "inline-actions",
-                                    b { "{c.author}" }
-                                    span { class: "mute", title: "{fmt_when(&c.created_at)}", "commented {rel_time(&c.created_at)}" }
+                        {
+                            let cid = c.id.clone();
+                            let cid_edit = c.id.clone();
+                            let cid_save = c.id.clone();
+                            let cid_del = c.id.clone();
+                            let cbody_init = c.body.clone();
+                            let is_editing_this =
+                                !cid.is_empty() && editing_comment_id().as_deref() == Some(cid.as_str());
+                            let rn_save = repo.full_name.clone();
+                            let rn_del = repo.full_name.clone();
+                            let iid_save = issue_id.clone();
+                            let iid_del = issue_id.clone();
+                            let tr_save = transport.clone();
+                            let tr_del = transport.clone();
+                            rsx! {
+                                div { class: "tcard",
+                                    div { class: "th",
+                                        span { class: "inline-actions",
+                                            b { "{c.author}" }
+                                            span { class: "mute", title: "{fmt_when(&c.created_at)}", "commented {rel_time(&c.created_at)}" }
+                                            if c.edited_at.is_some() {
+                                                span { class: "mute", "(edited)" }
+                                            }
+                                        }
+                                        if signed_in && !cid.is_empty() {
+                                            div { class: "inline-actions", style: "gap:4px",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm ghost",
+                                                    onclick: move |_| {
+                                                        editing_comment_body.set(cbody_init.clone());
+                                                        editing_comment_id.set(Some(cid_edit.clone()));
+                                                    },
+                                                    "Edit"
+                                                }
+                                                ConfirmButton {
+                                                    label: "Delete".to_owned(),
+                                                    class: "small danger".to_owned(),
+                                                    on_confirm: move |_| {
+                                                        let client = tr_del.clone();
+                                                        let rname = rn_del.clone();
+                                                        let req = EditCommentReq {
+                                                            id: iid_del.clone(),
+                                                            comment_id: cid_del.clone(),
+                                                            body: None,
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.edit_issue_comment(&client, &rname, req).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if is_editing_this {
+                                        div { class: "tb",
+                                            div { class: "stack",
+                                                textarea {
+                                                    value: "{editing_comment_body}",
+                                                    oninput: move |e| editing_comment_body.set(e.value()),
+                                                }
+                                                div { class: "actions",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "small",
+                                                        onclick: move |_| {
+                                                            let text = editing_comment_body().trim().to_owned();
+                                                            if text.is_empty() {
+                                                                return;
+                                                            }
+                                                            let client = tr_save.clone();
+                                                            let rname = rn_save.clone();
+                                                            let req = EditCommentReq {
+                                                                id: iid_save.clone(),
+                                                                comment_id: cid_save.clone(),
+                                                                body: Some(text),
+                                                            };
+                                                            spawn(async move {
+                                                                let mut st = store.read().clone();
+                                                                match st.edit_issue_comment(&client, &rname, req).await {
+                                                                    Ok(r) => {
+                                                                        editing_comment_id.set(None);
+                                                                        on_flash.call(Flash::success(r.message));
+                                                                    }
+                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                }
+                                                                store.set(st);
+                                                            });
+                                                        },
+                                                        "Save"
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "small ghost",
+                                                        onclick: move |_| editing_comment_id.set(None),
+                                                        "Cancel"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if let Some(html) = &c.body_html {
+                                        div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                    } else {
+                                        div { class: "tb prose", "{c.body}" }
+                                    }
                                 }
-                            }
-                            if let Some(html) = &c.body_html {
-                                div { class: "tb prose", dangerous_inner_html: "{html}" }
-                            } else {
-                                div { class: "tb prose", "{c.body}" }
                             }
                         }
                     }
@@ -390,6 +649,16 @@ fn IssueDetailView(
                                             }
                                         }
                                     }
+                                    if is_open {
+                                        select {
+                                            aria_label: "Close reason",
+                                            value: "{close_reason}",
+                                            onchange: move |e| close_reason.set(e.value()),
+                                            option { value: "", "Reason: completed" }
+                                            option { value: "completed", "Completed" }
+                                            option { value: "not_planned", "Not planned" }
+                                        }
+                                    }
                                     {
                                         let rn = repo.full_name.clone();
                                         let iid = issue_id.clone();
@@ -402,9 +671,16 @@ fn IssueDetailView(
                                                 onclick: move |_| {
                                                     let client = c.clone();
                                                     let rname = rn.clone();
+                                                    let reason = if is_open {
+                                                        Some(close_reason().trim().to_owned())
+                                                            .filter(|s| !s.is_empty())
+                                                    } else {
+                                                        None
+                                                    };
                                                     let req = SetStateReq {
                                                         id: iid.clone(),
                                                         state: next_state.to_owned(),
+                                                        reason,
                                                     };
                                                     spawn(async move {
                                                         let mut st = store.read().clone();
@@ -478,6 +754,7 @@ fn IssueDetailView(
                                                     let req = UpdateIssueMetaReq {
                                                         id: iid.clone(),
                                                         title: None,
+                                                        body: None,
                                                         add_labels: add,
                                                         remove_labels: remove,
                                                         add_assignees: Vec::new(),
@@ -555,6 +832,7 @@ fn IssueDetailView(
                                                     let req = UpdateIssueMetaReq {
                                                         id: iid.clone(),
                                                         title: None,
+                                                        body: None,
                                                         add_labels: Vec::new(),
                                                         remove_labels: Vec::new(),
                                                         add_assignees: add,
@@ -573,6 +851,206 @@ fn IssueDetailView(
                                                 },
                                                 "Save"
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "gbox",
+                    div { class: "gbox-head",
+                        span { class: "inline-actions", Icon { name: "milestone".to_owned(), size: 15 } span { "Milestone" } }
+                    }
+                    div { class: "gbox-body",
+                        if let Some(ms) = &issue.milestone {
+                            Badge { label: ms.clone(), tone: StatusTone::None }
+                        } else {
+                            span { class: "mute", "No milestone" }
+                        }
+                        if signed_in {
+                            details { class: "inline-meta-edit",
+                                summary { Icon { name: "edit".to_owned(), size: 12 } span { "Set" } }
+                                div { class: "stack meta-form",
+                                    select {
+                                        value: "{milestone_sel}",
+                                        onchange: move |e| milestone_sel.set(e.value()),
+                                        option { value: "", "No milestone" }
+                                        for m in &repo.milestones {
+                                            option { value: "{m.title}", "{m.title}" }
+                                        }
+                                    }
+                                    {
+                                        let rn = repo.full_name.clone();
+                                        let iid = issue_id.clone();
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "small",
+                                                onclick: move |_| {
+                                                    let ms = Some(milestone_sel().trim().to_owned())
+                                                        .filter(|s| !s.is_empty());
+                                                    let req = SetMilestoneReq {
+                                                        id: iid.clone(),
+                                                        milestone: ms,
+                                                    };
+                                                    let client = c.clone();
+                                                    let rname = rn.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.set_issue_milestone(&client, &rname, req).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Save"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if signed_in {
+                    div { class: "gbox",
+                        div { class: "gbox-head",
+                            span { class: "inline-actions", Icon { name: "lock".to_owned(), size: 14 } span { "Moderation" } }
+                        }
+                        div { class: "gbox-body",
+                            div { class: "stack", style: "gap:6px",
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let iid = issue_id.clone();
+                                    let next_pin = !issue.pinned;
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let req = SetPinReq { id: iid.clone(), pinned: next_pin };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.set_issue_pin(&client, &rname, req).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            if issue.pinned { "Unpin issue" } else { "Pin issue" }
+                                        }
+                                    }
+                                }
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let iid = issue_id.clone();
+                                    let next_lock = !issue.locked;
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let req = SetLockReq { id: iid.clone(), locked: next_lock };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.set_issue_lock(&client, &rname, req).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            if issue.locked { "Unlock conversation" } else { "Lock conversation" }
+                                        }
+                                    }
+                                }
+                                details { class: "inline-meta-edit",
+                                    summary { span { "Transfer issue" } }
+                                    div { class: "stack meta-form",
+                                        if other_repos.is_empty() {
+                                            input {
+                                                placeholder: "owner/repo",
+                                                value: "{transfer_dst}",
+                                                oninput: move |e| transfer_dst.set(e.value()),
+                                            }
+                                        } else {
+                                            select {
+                                                value: "{transfer_dst}",
+                                                onchange: move |e| transfer_dst.set(e.value()),
+                                                option { value: "", "Select repository…" }
+                                                for r in &other_repos {
+                                                    option { value: "{r}", "{r}" }
+                                                }
+                                            }
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let iid = issue_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    onclick: move |_| {
+                                                        let dst = transfer_dst().trim().to_owned();
+                                                        if dst.is_empty() {
+                                                            on_flash.call(Flash::error("Destination repository is required"));
+                                                            return;
+                                                        }
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let req = TransferIssueReq { id: iid.clone(), dst };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.transfer_issue(&client, &rname, req).await {
+                                                                Ok(r) => {
+                                                                    transfer_dst.set(String::new());
+                                                                    on_flash.call(Flash::success(r.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Transfer"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let iid = issue_id.clone();
+                                    let c = transport.clone();
+                                    rsx! {
+                                        ConfirmButton {
+                                            label: "Delete issue".to_owned(),
+                                            class: "small danger".to_owned(),
+                                            on_confirm: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let id = iid.clone();
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.delete_issue(&client, &rname, &id).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
                                         }
                                     }
                                 }
@@ -803,6 +1281,12 @@ fn PatchesSection(
                                             if patch.is_draft && patch.state != "draft" {
                                                 Badge { label: "draft".to_owned(), tone: StatusTone::Warn }
                                             }
+                                            if patch.locked {
+                                                Badge { label: "locked".to_owned(), tone: StatusTone::Warn }
+                                            }
+                                            if let Some(ms) = &patch.milestone {
+                                                Badge { label: format!("milestone: {ms}"), tone: StatusTone::None }
+                                            }
                                             {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty())}
                                             if patch.stack_id.is_some() {
                                                 Badge { label: "stacked".to_owned(), tone: StatusTone::Ok }
@@ -882,6 +1366,32 @@ fn PatchDetailView(
     let mut show_update_rev = use_signal(|| false);
     let mut upd_head = use_signal(|| patch.head_branch.clone());
     let mut upd_desc = use_signal(String::new);
+    let mut editing_patch = use_signal(|| false);
+    let mut edit_title = use_signal(|| patch.title.clone());
+    let mut edit_body = use_signal(|| patch.body.clone());
+    let mut edit_base = use_signal(|| patch.base_branch.clone());
+    let mut labels_input = use_signal(|| patch.labels.join(", "));
+    let mut milestone_sel = use_signal(|| patch.milestone.clone().unwrap_or_default());
+    let mut editing_comment_id = use_signal(|| None::<String>);
+    let mut editing_comment_body = use_signal(String::new);
+
+    let patch_sync = (
+        patch.title.clone(),
+        patch.body.clone(),
+        patch.base_branch.clone(),
+        patch.labels.clone(),
+        patch.milestone.clone(),
+    );
+    use_effect(use_reactive((&patch_sync,), move |(next,)| {
+        let (t, b, base, lbls, ms) = next;
+        if !*editing_patch.peek() {
+            edit_title.set(t);
+            edit_body.set(b);
+            edit_base.set(base);
+        }
+        labels_input.set(lbls.join(", "));
+        milestone_sel.set(ms.unwrap_or_default());
+    }));
 
     let patch_id = if patch.id.is_empty() {
         patch.number.to_string()
@@ -897,6 +1407,7 @@ fn PatchDetailView(
         viewed_files,
     );
     let rn_cmp = repo.full_name.clone();
+    let pnum_eff = patch.number;
     let base_cmp = patch.base_branch.clone();
     let head_cmp = patch.head_branch.clone();
     let pid_eff = patch_id.clone();
@@ -907,22 +1418,62 @@ fn PatchDetailView(
         let b = base_cmp.clone();
         let h = head_cmp.clone();
         let pid = pid_eff.clone();
+        let need_compare = !b.is_empty() && !h.is_empty() && b != h && {
+            let st = store.read();
+            st.compare_base != b || st.compare_head != h || st.compare.data().is_none()
+        };
         spawn(async move {
-            let mut st = store.read().clone();
-            let _ = st.load_patch_mergeable(&client, &rname, &pid).await;
-            let _ = st.load_patch_diff(&client, &rname, &pid).await;
-            if !b.is_empty()
-                && !h.is_empty()
-                && b != h
-                && (st.compare_base != b || st.compare_head != h || st.compare.data().is_none())
-            {
-                let _ = st.load_compare(&client, &rname, &b, &h).await;
+            let (merge_res, diff_res, runs_res, cmp_res) = futures_util::future::join4(
+                VecoStore::fetch_patch_mergeable(&client, &rname, &pid),
+                VecoStore::fetch_patch_diff(&client, &rname, &pid),
+                VecoStore::fetch_ci_runs(&client, &rname, (!h.is_empty()).then_some(h.as_str())),
+                async {
+                    if need_compare {
+                        Some(VecoStore::fetch_compare(&client, &rname, &b, &h).await)
+                    } else {
+                        None
+                    }
+                },
+            )
+            .await;
+            let mut st = store.write();
+            let same_patch = st
+                .active_repo
+                .as_ref()
+                .is_some_and(|r| r.full_name == rname)
+                && st.active_patch_num == Some(pnum_eff);
+            if !same_patch {
+                return;
             }
-            store.set(st);
+            if let Ok(m) = merge_res {
+                st.patch_mergeability = Some(m);
+            }
+            match diff_res {
+                Ok(d) => st.patch_diff = LoadState::Ready(d),
+                Err(e) => st.patch_diff = LoadState::Error(e),
+            }
+            match runs_res {
+                Ok(runs) => st.ci_runs = LoadState::Ready(runs),
+                Err(e) => st.ci_runs = LoadState::Error(e),
+            }
+            if let Some(cmp_r) = cmp_res {
+                st.compare_base = b;
+                st.compare_head = h;
+                match cmp_r {
+                    Ok(c) => st.compare = LoadState::Ready(c),
+                    Err(e) => st.compare = LoadState::Error(e),
+                }
+            }
         });
     });
 
     let snap = store.read().clone();
+    let ci_runs = snap.ci_runs.data().cloned().unwrap_or_default();
+    let latest_rev_oid = patch
+        .revisions
+        .last()
+        .map(|r| r.oid.clone())
+        .filter(|s| !s.is_empty());
     let cmp_data = snap.compare.data().cloned();
     let patch_diff_data = snap.patch_diff.data().cloned();
     let interdiff_data = snap.interdiff.data().cloned();
@@ -982,14 +1533,37 @@ fn PatchDetailView(
                     "{patch.title} "
                     span { class: "mute", "#{patch.number}" }
                 }
-                button {
-                    r#type: "button",
-                    class: "gbtn sm ghost",
-                    onclick: move |_| store.write().active_patch_num = None,
-                    "← All Patches"
+                div { class: "inline-actions", style: "gap:6px",
+                    if signed_in {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm",
+                            onclick: {
+                                let cur_t = patch.title.clone();
+                                let cur_b = patch.body.clone();
+                                let cur_base = patch.base_branch.clone();
+                                move |_| {
+                                    if !editing_patch() {
+                                        edit_title.set(cur_t.clone());
+                                        edit_body.set(cur_b.clone());
+                                        edit_base.set(cur_base.clone());
+                                    }
+                                    editing_patch.set(!editing_patch());
+                                }
+                            },
+                            Icon { name: "edit".to_owned(), size: 13 }
+                            span { "Edit" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| store.write().active_patch_num = None,
+                        "← All Patches"
+                    }
                 }
             }
-            div { class: "inline-actions mute",
+            div { class: "inline-actions mute", style: "flex-wrap:wrap;gap:6px",
                 Badge {
                     label: patch.state.clone(),
                     tone: match patch.state.as_str() {
@@ -1001,6 +1575,12 @@ fn PatchDetailView(
                 }
                 if is_draft && patch.state != "draft" {
                     Badge { label: "draft".to_owned(), tone: StatusTone::Warn }
+                }
+                if patch.locked {
+                    Badge { label: "locked".to_owned(), tone: StatusTone::Warn }
+                }
+                if let Some(ms) = &patch.milestone {
+                    Badge { label: format!("milestone: {ms}"), tone: StatusTone::None }
                 }
                 if !patch.revisions.is_empty() {
                     Badge { label: format!("Rev {}", patch.revisions.len()), tone: StatusTone::None }
@@ -1018,6 +1598,94 @@ fn PatchDetailView(
                     span { class: "diff-stat-add", "+{total_add}" }
                     " / "
                     span { class: "diff-stat-del", "-{total_del}" }
+                }
+            }
+        }
+
+        if signed_in && editing_patch() {
+            div { class: "gbox", style: "margin-bottom:var(--s3)",
+                div { class: "gbox-head",
+                    span { "Edit Patch" }
+                    button { r#type: "button", class: "blob-icon-btn", onclick: move |_| editing_patch.set(false),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                div { class: "gbox-body",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "title" }
+                            input { value: "{edit_title}", oninput: move |e| edit_title.set(e.value()) }
+                            label { "base branch" }
+                            if repo.branches.is_empty() {
+                                input { value: "{edit_base}", oninput: move |e| edit_base.set(e.value()) }
+                            } else {
+                                select {
+                                    value: "{edit_base}",
+                                    onchange: move |e| edit_base.set(e.value()),
+                                    for b in &repo.branches {
+                                        option { value: "{b}", "{b}" }
+                                    }
+                                }
+                            }
+                        }
+                        textarea {
+                            placeholder: "Patch description in Markdown…",
+                            value: "{edit_body}",
+                            oninput: move |e| edit_body.set(e.value()),
+                        }
+                        div { class: "actions",
+                            {
+                                let rn = repo.full_name.clone();
+                                let pid = patch_id.clone();
+                                let cur_base = patch.base_branch.clone();
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let title_v = edit_title().trim().to_owned();
+                                            if title_v.is_empty() {
+                                                on_flash.call(Flash::error("Patch title cannot be empty"));
+                                                return;
+                                            }
+                                            let next_base = edit_base().trim().to_owned();
+                                            let base_opt = (!next_base.is_empty() && next_base != cur_base)
+                                                .then_some(next_base);
+                                            let req = EditPatchReq {
+                                                id: pid.clone(),
+                                                title: Some(title_v),
+                                                body: Some(edit_body()),
+                                                base: base_opt,
+                                            };
+                                            let client = c.clone();
+                                            let rname = rn.clone();
+                                            let pid_async = pid.clone();
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.edit_patch(&client, &rname, req).await {
+                                                    Ok(r) => {
+                                                        editing_patch.set(false);
+                                                        let _ = st.load_patch_diff(&client, &rname, &pid_async).await;
+                                                        let _ = st.load_patch_mergeable(&client, &rname, &pid_async).await;
+                                                        on_flash.call(Flash::success(r.message));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Save changes"
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "ghost",
+                                onclick: move |_| editing_patch.set(false),
+                                "Cancel"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1770,32 +2438,130 @@ fn PatchDetailView(
                                         }
                                     }
                                 }
-                                PatchTimelineEntry::Comment(c) => rsx! {
-                                    div { class: "tcard",
-                                        div { class: "th",
-                                            span { class: "inline-actions",
-                                                b { "{c.author}" }
-                                                span { class: "mute", "commented" }
+                                PatchTimelineEntry::Comment(c) => {
+                                    let cid = c.id.clone();
+                                    let cid_edit = c.id.clone();
+                                    let cid_save = c.id.clone();
+                                    let cid_del = c.id.clone();
+                                    let cbody_init = c.body.clone();
+                                    let is_editing_this = !cid.is_empty()
+                                        && editing_comment_id().as_deref() == Some(cid.as_str());
+                                    let rn_save = repo.full_name.clone();
+                                    let rn_del = repo.full_name.clone();
+                                    let pid_save = patch_id.clone();
+                                    let pid_del = patch_id.clone();
+                                    let tr_save = transport.clone();
+                                    let tr_del = transport.clone();
+                                    rsx! {
+                                        div { class: "tcard",
+                                            div { class: "th",
+                                                span { class: "inline-actions",
+                                                    b { "{c.author}" }
+                                                    span { class: "mute", "commented" }
+                                                    if c.edited_at.is_some() {
+                                                        span { class: "mute", "(edited)" }
+                                                    }
+                                                }
+                                                span { class: "inline-actions", style: "gap:6px",
+                                                    span { class: "mute", "{rel_time(&c.created_at)}" }
+                                                    if signed_in && !cid.is_empty() {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "gbtn sm ghost",
+                                                            onclick: move |_| {
+                                                                editing_comment_body.set(cbody_init.clone());
+                                                                editing_comment_id.set(Some(cid_edit.clone()));
+                                                            },
+                                                            "Edit"
+                                                        }
+                                                        ConfirmButton {
+                                                            label: "Delete".to_owned(),
+                                                            class: "small danger".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = tr_del.clone();
+                                                                let rname = rn_del.clone();
+                                                                let req = EditCommentReq {
+                                                                    id: pid_del.clone(),
+                                                                    comment_id: cid_del.clone(),
+                                                                    body: None,
+                                                                };
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.edit_patch_comment(&client, &rname, req).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            },
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            span { class: "mute", "{rel_time(&c.created_at)}" }
-                                        }
-                                        if let Some(html) = &c.body_html {
-                                            div { class: "tb prose", dangerous_inner_html: "{html}" }
-                                        } else {
-                                            div { class: "tb prose", "{c.body}" }
+                                            if is_editing_this {
+                                                div { class: "tb",
+                                                    div { class: "stack",
+                                                        textarea {
+                                                            value: "{editing_comment_body}",
+                                                            oninput: move |e| editing_comment_body.set(e.value()),
+                                                        }
+                                                        div { class: "actions",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "small",
+                                                                onclick: move |_| {
+                                                                    let text = editing_comment_body().trim().to_owned();
+                                                                    if text.is_empty() {
+                                                                        return;
+                                                                    }
+                                                                    let client = tr_save.clone();
+                                                                    let rname = rn_save.clone();
+                                                                    let req = EditCommentReq {
+                                                                        id: pid_save.clone(),
+                                                                        comment_id: cid_save.clone(),
+                                                                        body: Some(text),
+                                                                    };
+                                                                    spawn(async move {
+                                                                        let mut st = store.read().clone();
+                                                                        match st.edit_patch_comment(&client, &rname, req).await {
+                                                                            Ok(r) => {
+                                                                                editing_comment_id.set(None);
+                                                                                on_flash.call(Flash::success(r.message));
+                                                                            }
+                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                        }
+                                                                        store.set(st);
+                                                                    });
+                                                                },
+                                                                "Save"
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "small ghost",
+                                                                onclick: move |_| editing_comment_id.set(None),
+                                                                "Cancel"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else if let Some(html) = &c.body_html {
+                                                div { class: "tb prose", dangerous_inner_html: "{html}" }
+                                            } else {
+                                                div { class: "tb prose", "{c.body}" }
+                                            }
                                         }
                                     }
-                                },
+                                }
                             }
                         }
                     }
 
-                    if !patch.checks.is_empty() || signed_in {
+                    if !patch.checks.is_empty() || !ci_runs.is_empty() || signed_in {
                         div { class: "checks-box",
                             div { class: "gbox-head",
                                 span { class: "inline-actions",
                                     StatusDot { tone: if patch.checks.is_empty() { StatusTone::None } else { check_tone } }
-                                    span { "CI Checks" }
+                                    span { "CI Checks & Cast Runs" }
                                 }
                                 div { class: "inline-actions", style: "gap:6px",
                                     if !patch.checks.is_empty() {
@@ -1805,6 +2571,7 @@ fn PatchDetailView(
                                         {
                                             let rn = repo.full_name.clone();
                                             let hb = patch.head_branch.clone();
+                                            let rev_oid = latest_rev_oid.clone();
                                             let c = transport.clone();
                                             rsx! {
                                                 button {
@@ -1814,15 +2581,20 @@ fn PatchDetailView(
                                                         let client = c.clone();
                                                         let rname = rn.clone();
                                                         let head_b = hb.clone();
+                                                        let oid = rev_oid.clone();
                                                         spawn(async move {
-                                                            let st = store.read().clone();
+                                                            let mut st = store.read().clone();
                                                             match st.trigger_ci(&client, &rname, TriggerCiReq {
-                                                                git_ref: Some(head_b),
-                                                                commit: None,
+                                                                git_ref: Some(head_b.clone()),
+                                                                commit: oid,
                                                             }).await {
-                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Ok(r) => {
+                                                                    let _ = st.load_ci_runs(&client, &rname, Some(&head_b)).await;
+                                                                    on_flash.call(Flash::success(r.message));
+                                                                }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
+                                                            store.set(st);
                                                         });
                                                     },
                                                     Icon { name: "play".to_owned(), size: 12 }
@@ -1833,34 +2605,99 @@ fn PatchDetailView(
                                     }
                                 }
                             }
-                            if patch.checks.is_empty() {
-                                div { class: "gbox-body empty", "No CI checks reported yet." }
+                            if patch.checks.is_empty() && ci_runs.is_empty() {
+                                div { class: "gbox-body empty", "No CI checks or Cast runs reported yet." }
                             } else {
-                            for chk in &patch.checks {
-                                {
-                                    let t = match chk.state.as_str() {
-                                        "success" => StatusTone::Ok,
-                                        "pending" => StatusTone::Warn,
-                                        _ => StatusTone::Fail,
-                                    };
-                                    rsx! {
-                                        div { class: "issue-row",
-                                            span { class: "issue-icon", StatusDot { tone: t } }
-                                            div { class: "issue-main",
-                                                b { "{chk.context}" }
-                                                " "
-                                                span { class: "mute", "{chk.description}" }
-                                            }
-                                            div { class: "issue-meta",
-                                                Badge { label: chk.state.clone(), tone: t }
-                                                if let Some(url) = &chk.target_url {
-                                                    a { href: "{url}", target: "_blank", rel: "noreferrer noopener", "Details" }
+                                for chk in &patch.checks {
+                                    {
+                                        let t = match chk.state.as_str() {
+                                            "success" => StatusTone::Ok,
+                                            "pending" => StatusTone::Warn,
+                                            _ => StatusTone::Fail,
+                                        };
+                                        rsx! {
+                                            div { class: "issue-row",
+                                                span { class: "issue-icon", StatusDot { tone: t } }
+                                                div { class: "issue-main",
+                                                    b { "{chk.context}" }
+                                                    " "
+                                                    span { class: "mute", "{chk.description}" }
+                                                }
+                                                div { class: "issue-meta",
+                                                    Badge { label: chk.state.clone(), tone: t }
+                                                    if let Some(url) = &chk.target_url {
+                                                        a { href: "{url}", target: "_blank", rel: "noreferrer noopener", "Details" }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
+                                for run in &ci_runs {
+                                    {
+                                        let st_low = run.status.to_ascii_lowercase();
+                                        let t = match st_low.as_str() {
+                                            "succeeded" | "success" | "passed" => StatusTone::Ok,
+                                            "queued" | "evaluating" | "building" | "running" | "pending" => StatusTone::Warn,
+                                            "cancelled" | "canceled" => StatusTone::None,
+                                            _ => StatusTone::Fail,
+                                        };
+                                        let can_cancel = signed_in
+                                            && matches!(
+                                                st_low.as_str(),
+                                                "queued" | "evaluating" | "building" | "running" | "pending"
+                                            );
+                                        let short_commit: String = run.commit.chars().take(7).collect();
+                                        let rn_c = repo.full_name.clone();
+                                        let run_id_c = run.id.clone();
+                                        let hb_c = patch.head_branch.clone();
+                                        let tr_c = transport.clone();
+                                        rsx! {
+                                            div { class: "issue-row",
+                                                span { class: "issue-icon", StatusDot { tone: t } }
+                                                div { class: "issue-main",
+                                                    b { "Cast #{run.id}" }
+                                                    if !short_commit.is_empty() {
+                                                        " "
+                                                        code { "{short_commit}" }
+                                                    }
+                                                    if !run.ref_name.is_empty() {
+                                                        span { class: "mute", " · {run.ref_name}" }
+                                                    }
+                                                    if !run.started_at.is_empty() {
+                                                        span { class: "mute", " · {rel_time(&run.started_at)}" }
+                                                    }
+                                                }
+                                                div { class: "issue-meta",
+                                                    Badge { label: run.status.clone(), tone: t }
+                                                    if !run.url.is_empty() {
+                                                        a { href: "{run.url}", target: "_blank", rel: "noreferrer noopener", "Logs" }
+                                                    }
+                                                    if can_cancel {
+                                                        ConfirmButton {
+                                                            label: "Cancel".to_owned(),
+                                                            class: "small danger".to_owned(),
+                                                            on_confirm: move |_| {
+                                                                let client = tr_c.clone();
+                                                                let rname = rn_c.clone();
+                                                                let rid = run_id_c.clone();
+                                                                let br = hb_c.clone();
+                                                                spawn(async move {
+                                                                    let mut st = store.read().clone();
+                                                                    match st.cancel_ci_run(&client, &rname, &rid, Some(&br)).await {
+                                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                    store.set(st);
+                                                                });
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1943,7 +2780,76 @@ fn PatchDetailView(
                                             }
                                         }
                                     }
-                                    div { class: "inline-actions", style: "gap:6px",
+                                    div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    title: "Merge base branch into head branch",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let pid_async = pid.clone();
+                                                        let req = UpdatePatchBranchReq {
+                                                            id: pid.clone(),
+                                                            rebase: false,
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.update_patch_branch(&client, &rname, req).await {
+                                                                Ok(r) => {
+                                                                    let _ = st.load_patch_diff(&client, &rname, &pid_async).await;
+                                                                    let _ = st.load_patch_mergeable(&client, &rname, &pid_async).await;
+                                                                    on_flash.call(Flash::success(r.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    Icon { name: "refresh".to_owned(), size: 13 }
+                                                    span { "Update (merge)" }
+                                                }
+                                            }
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small ghost",
+                                                    title: "Rebase head branch onto base branch",
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let pid_async = pid.clone();
+                                                        let req = UpdatePatchBranchReq {
+                                                            id: pid.clone(),
+                                                            rebase: true,
+                                                        };
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.update_patch_branch(&client, &rname, req).await {
+                                                                Ok(r) => {
+                                                                    let _ = st.load_patch_diff(&client, &rname, &pid_async).await;
+                                                                    let _ = st.load_patch_mergeable(&client, &rname, &pid_async).await;
+                                                                    on_flash.call(Flash::success(r.message));
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Update (rebase)"
+                                                }
+                                            }
+                                        }
                                         {
                                             let rn = repo.full_name.clone();
                                             let pid = patch_id.clone();
@@ -1959,6 +2865,7 @@ fn PatchDetailView(
                                                         let req = SetStateReq {
                                                             id: pid.clone(),
                                                             state: target_state.to_owned(),
+                                                            reason: None,
                                                         };
                                                         spawn(async move {
                                                             let mut st = store.read().clone();
@@ -1987,6 +2894,7 @@ fn PatchDetailView(
                                                         let req = SetStateReq {
                                                             id: pid.clone(),
                                                             state: "closed".to_owned(),
+                                                            reason: None,
                                                         };
                                                         spawn(async move {
                                                             let mut st = store.read().clone();
@@ -2027,6 +2935,7 @@ fn PatchDetailView(
                                                     let req = SetStateReq {
                                                         id: pid.clone(),
                                                         state: "open".to_owned(),
+                                                        reason: None,
                                                     };
                                                     spawn(async move {
                                                         let mut st = store.read().clone();
@@ -2203,15 +3112,168 @@ fn PatchDetailView(
                         }
                     }
 
-                    if !patch.labels.is_empty() {
-                        div { class: "gbox",
-                            div { class: "gbox-head",
-                                span { class: "inline-actions", Icon { name: "tag".to_owned(), size: 15 } span { "Labels" } }
-                            }
-                            div { class: "gbox-body",
+                    div { class: "gbox",
+                        div { class: "gbox-head",
+                            span { class: "inline-actions", Icon { name: "tag".to_owned(), size: 15 } span { "Labels" } }
+                        }
+                        div { class: "gbox-body",
+                            if patch.labels.is_empty() {
+                                span { class: "mute", "None yet" }
+                            } else {
                                 div { class: "tag-list",
                                     for l in &patch.labels {
                                         Badge { label: l.clone(), tone: StatusTone::None }
+                                    }
+                                }
+                            }
+                            if signed_in {
+                                details { class: "inline-meta-edit",
+                                    summary { Icon { name: "edit".to_owned(), size: 12 } span { "Edit" } }
+                                    div { class: "stack meta-form",
+                                        input {
+                                            placeholder: "bug, enhancement",
+                                            value: "{labels_input}",
+                                            oninput: move |e| labels_input.set(e.value()),
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let cur_labels = patch.labels.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    onclick: move |_| {
+                                                        let wanted: Vec<String> = labels_input()
+                                                            .split(',')
+                                                            .map(|s| s.trim().to_owned())
+                                                            .filter(|s| !s.is_empty())
+                                                            .collect();
+                                                        let add: Vec<String> = wanted
+                                                            .iter()
+                                                            .filter(|l| !cur_labels.contains(l))
+                                                            .cloned()
+                                                            .collect();
+                                                        let remove: Vec<String> = cur_labels
+                                                            .iter()
+                                                            .filter(|l| !wanted.contains(l))
+                                                            .cloned()
+                                                            .collect();
+                                                        let req = LabelItemReq {
+                                                            id: pid.clone(),
+                                                            add,
+                                                            remove,
+                                                        };
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.label_patch(&client, &rname, req).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Save"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "gbox",
+                        div { class: "gbox-head",
+                            span { class: "inline-actions", Icon { name: "milestone".to_owned(), size: 15 } span { "Milestone" } }
+                        }
+                        div { class: "gbox-body",
+                            if let Some(ms) = &patch.milestone {
+                                Badge { label: ms.clone(), tone: StatusTone::None }
+                            } else {
+                                span { class: "mute", "No milestone" }
+                            }
+                            if signed_in {
+                                details { class: "inline-meta-edit",
+                                    summary { Icon { name: "edit".to_owned(), size: 12 } span { "Set" } }
+                                    div { class: "stack meta-form",
+                                        select {
+                                            value: "{milestone_sel}",
+                                            onchange: move |e| milestone_sel.set(e.value()),
+                                            option { value: "", "No milestone" }
+                                            for m in &repo.milestones {
+                                                option { value: "{m.title}", "{m.title}" }
+                                            }
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    onclick: move |_| {
+                                                        let ms = Some(milestone_sel().trim().to_owned())
+                                                            .filter(|s| !s.is_empty());
+                                                        let req = SetMilestoneReq {
+                                                            id: pid.clone(),
+                                                            milestone: ms,
+                                                        };
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.set_patch_milestone(&client, &rname, req).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Save"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if signed_in {
+                        div { class: "gbox",
+                            div { class: "gbox-head",
+                                span { class: "inline-actions", Icon { name: "lock".to_owned(), size: 14 } span { "Moderation" } }
+                            }
+                            div { class: "gbox-body",
+                                {
+                                    let rn = repo.full_name.clone();
+                                    let pid = patch_id.clone();
+                                    let next_lock = !patch.locked;
+                                    let c = transport.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "gbtn sm",
+                                            onclick: move |_| {
+                                                let client = c.clone();
+                                                let rname = rn.clone();
+                                                let req = SetLockReq { id: pid.clone(), locked: next_lock };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.set_patch_lock(&client, &rname, req).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                            if patch.locked { "Unlock conversation" } else { "Lock conversation" }
+                                        }
                                     }
                                 }
                             }
@@ -2262,6 +3324,11 @@ fn ReleasesSection(
     let mut link_sha256 = use_signal(String::new);
     let mut link_size = use_signal(String::new);
     let mut link_ct = use_signal(String::new);
+    let mut edit_tag = use_signal(|| None::<String>);
+    let mut edit_title = use_signal(String::new);
+    let mut edit_body = use_signal(String::new);
+    let mut edit_draft = use_signal(|| false);
+    let mut edit_prerelease = use_signal(|| false);
 
     let releases = store.read().releases.data().cloned().unwrap_or_default();
     let c_tags = transport.clone();
@@ -2395,6 +3462,14 @@ fn ReleasesSection(
                         let tag_for_link = rel.tag_name.clone();
                         let tag_for_link_btn = rel.tag_name.clone();
                         let is_link_open = link_tag().as_deref() == Some(rel.tag_name.as_str());
+                        let is_edit_open = edit_tag().as_deref() == Some(rel.tag_name.as_str());
+                        let tag_for_edit = rel.tag_name.clone();
+                        let tag_for_edit_btn = rel.tag_name.clone();
+                        let edit_init_title = rel.title.clone();
+                        let edit_init_body = rel.body.clone();
+                        let edit_init_draft = rel.draft;
+                        let edit_init_pre = rel.prerelease;
+                        let tag_for_upload = rel.tag_name.clone();
                         rsx! {
                             article { class: "release-entry",
                                 div { class: "release-meta-col",
@@ -2425,21 +3500,116 @@ fn ReleasesSection(
                                             if rel.draft { Badge { label: "draft".to_owned(), tone: StatusTone::None } }
                                         }
                                         if signed_in {
-                                            ConfirmButton {
-                                                label: "Delete".to_owned(),
-                                                on_confirm: move |_| {
-                                                    let client = c2.clone();
-                                                    let rname = rn.clone();
-                                                    let tg = tag_del.clone();
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.delete_release(&client, &rname, &tg).await {
-                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                            div { class: "inline-actions", style: "gap:6px",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm",
+                                                    onclick: move |_| {
+                                                        if edit_tag().as_deref() == Some(tag_for_edit_btn.as_str()) {
+                                                            edit_tag.set(None);
+                                                        } else {
+                                                            edit_title.set(edit_init_title.clone());
+                                                            edit_body.set(edit_init_body.clone());
+                                                            edit_draft.set(edit_init_draft);
+                                                            edit_prerelease.set(edit_init_pre);
+                                                            edit_tag.set(Some(tag_for_edit_btn.clone()));
                                                         }
-                                                        store.set(st);
-                                                    });
-                                                },
+                                                    },
+                                                    Icon { name: "edit".to_owned(), size: 13 }
+                                                    span { "Edit" }
+                                                }
+                                                ConfirmButton {
+                                                    label: "Delete".to_owned(),
+                                                    on_confirm: move |_| {
+                                                        let client = c2.clone();
+                                                        let rname = rn.clone();
+                                                        let tg = tag_del.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.delete_release(&client, &rname, &tg).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if signed_in && is_edit_open {
+                                        div { class: "gbox", style: "margin-bottom:var(--s3)",
+                                            div { class: "gbox-head",
+                                                span { "Edit Release {rel.tag_name}" }
+                                                button { r#type: "button", class: "blob-icon-btn", onclick: move |_| edit_tag.set(None),
+                                                    Icon { name: "x".to_owned(), size: 14 }
+                                                }
+                                            }
+                                            div { class: "gbox-body",
+                                                div { class: "stack",
+                                                    div { class: "fields",
+                                                        label { "title" }
+                                                        input { value: "{edit_title}", oninput: move |e| edit_title.set(e.value()) }
+                                                    }
+                                                    textarea {
+                                                        placeholder: "Release notes in Markdown…",
+                                                        value: "{edit_body}",
+                                                        oninput: move |e| edit_body.set(e.value()),
+                                                    }
+                                                    div { class: "options",
+                                                        label { class: "choice",
+                                                            input { r#type: "checkbox", checked: edit_prerelease(), onchange: move |_| edit_prerelease.set(!edit_prerelease()) }
+                                                            b { "Pre-release" }
+                                                            span { "mark this release as not production ready" }
+                                                        }
+                                                        label { class: "choice",
+                                                            input { r#type: "checkbox", checked: edit_draft(), onchange: move |_| edit_draft.set(!edit_draft()) }
+                                                            b { "Draft" }
+                                                            span { "save without publishing publicly" }
+                                                        }
+                                                    }
+                                                    div { class: "actions",
+                                                        {
+                                                            let rn_ed = repo.full_name.clone();
+                                                            let tg_ed = tag_for_edit.clone();
+                                                            let c_ed = transport.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    onclick: move |_| {
+                                                                        let req = EditReleaseReq {
+                                                                            tag_name: tg_ed.clone(),
+                                                                            title: edit_title().trim().to_owned(),
+                                                                            body: edit_body(),
+                                                                            draft: Some(edit_draft()),
+                                                                            prerelease: Some(edit_prerelease()),
+                                                                        };
+                                                                        let client = c_ed.clone();
+                                                                        let rname = rn_ed.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.edit_release(&client, &rname, req).await {
+                                                                                Ok(r) => {
+                                                                                    edit_tag.set(None);
+                                                                                    on_flash.call(Flash::success(r.message));
+                                                                                }
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Save release"
+                                                                }
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "ghost",
+                                                            onclick: move |_| edit_tag.set(None),
+                                                            "Cancel"
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -2541,7 +3711,7 @@ fn ReleasesSection(
                                                 span { class: "mute nowrap", style: "font-size:var(--site-font-tiny)", "archive" }
                                             }
                                             if signed_in {
-                                                div { class: "gbox-row",
+                                                div { class: "gbox-row", style: "flex-wrap:wrap;gap:8px",
                                                     button {
                                                         r#type: "button",
                                                         class: "gbtn sm ghost",
@@ -2554,6 +3724,48 @@ fn ReleasesSection(
                                                         },
                                                         Icon { name: "link".to_owned(), size: 13 }
                                                         span { "Attach external link (bank binary)" }
+                                                    }
+                                                    {
+                                                        let rn_up = repo.full_name.clone();
+                                                        let tg_up = tag_for_upload.clone();
+                                                        let c_up = transport.clone();
+                                                        rsx! {
+                                                            label { class: "gbtn sm", style: "cursor:pointer",
+                                                                Icon { name: "upload".to_owned(), size: 13 }
+                                                                span { "Upload binary asset" }
+                                                                input {
+                                                                    r#type: "file",
+                                                                    style: "display:none",
+                                                                    onchange: move |ev| {
+                                                                        let client = c_up.clone();
+                                                                        let rname = rn_up.clone();
+                                                                        let tg = tg_up.clone();
+                                                                        spawn(async move {
+                                                                            if let Some(file) = ev.files().into_iter().next() {
+                                                                                let fname = file.name();
+                                                                                match file.read_bytes().await {
+                                                                                    Ok(bytes) => {
+                                                                                        match VecoStore::upload_release_asset_raw(&client, &rname, &tg, &fname, bytes.to_vec()).await {
+                                                                                            Ok(r) => {
+                                                                                                if let Ok(rels) = VecoStore::fetch_releases(&client, &rname).await {
+                                                                                                    let mut st = store.write();
+                                                                                                    if st.active_repo.as_ref().is_some_and(|cur| cur.full_name == rname) {
+                                                                                                        st.releases = LoadState::Ready(rels);
+                                                                                                    }
+                                                                                                }
+                                                                                                on_flash.call(Flash::success(r.message));
+                                                                                            }
+                                                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                                        }
+                                                                                    }
+                                                                                    Err(_) => on_flash.call(Flash::error("Failed to read selected file")),
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

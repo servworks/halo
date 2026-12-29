@@ -431,6 +431,7 @@ pub fn RepoSettingsSection(
     let mut bp_force = use_signal(|| true);
     let mut bp_approvals = use_signal(|| "1".to_owned());
     let mut bp_ci = use_signal(|| false);
+    let mut bp_signed = use_signal(|| false);
 
     let mut lbl_name = use_signal(String::new);
     let mut lbl_color = use_signal(|| "#3b82f6".to_owned());
@@ -950,12 +951,19 @@ pub fn RepoSettingsSection(
                                             rsx! {
                                                 div { class: "gbox-row",
                                                     div { style: "display:grid;gap:4px",
-                                                        code { "{rule.branch_pattern}" }
+                                                        div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                            code { "{rule.branch_pattern}" }
+                                                            if rule.require_signed_commits {
+                                                                Badge { label: "signed commits".to_owned(), tone: StatusTone::Ok }
+                                                            }
+                                                        }
                                                         div { class: "mute", style: "font-size:var(--site-font-tiny)",
                                                             "force-push: "
                                                             if rule.block_force_push { "blocked" } else { "allowed" }
                                                             " · approvals: {rule.require_approvals} · CI required: "
                                                             if rule.require_ci { "yes" } else { "no" }
+                                                            " · signed commits: "
+                                                            if rule.require_signed_commits { "yes" } else { "no" }
                                                         }
                                                     }
                                                     ConfirmButton {
@@ -1002,6 +1010,11 @@ pub fn RepoSettingsSection(
                                                 b { "Require passing CI" }
                                                 span { "require status checks to pass before merging" }
                                             }
+                                            label { class: "choice",
+                                                input { r#type: "checkbox", checked: bp_signed(), onchange: move |_| bp_signed.set(!bp_signed()) }
+                                                b { "Require signed commits" }
+                                                span { "require verified commit signatures on matching branches" }
+                                            }
                                         }
                                         div { class: "actions",
                                             {
@@ -1016,6 +1029,7 @@ pub fn RepoSettingsSection(
                                                                 block_force_push: bp_force(),
                                                                 require_approvals: bp_approvals().trim().parse::<u32>().unwrap_or(0),
                                                                 require_ci: bp_ci(),
+                                                                require_signed_commits: bp_signed(),
                                                             };
                                                             if req.branch_pattern.is_empty() {
                                                                 return;
@@ -2677,7 +2691,6 @@ pub fn UserSettingsPage(
     let mut trash_restore_paths = use_signal(BTreeMap::<String, String>::new);
 
     let mut gpg_id = use_signal(String::new);
-    let mut gpg_email = use_signal(String::new);
     let mut gpg_pub = use_signal(String::new);
 
     let current = store.read().clone();
@@ -2695,11 +2708,10 @@ pub fn UserSettingsPage(
     let mut prof_bio = use_signal(|| me.as_ref().map(|u| u.bio.clone()).unwrap_or_default());
     let mut prof_loc = use_signal(|| me.as_ref().map(|u| u.location.clone()).unwrap_or_default());
     let mut prof_web = use_signal(|| me.as_ref().map(|u| u.website.clone()).unwrap_or_default());
-    let mut prof_did = use_signal(|| {
-        me.as_ref()
-            .and_then(|u| u.radicle_did.clone())
-            .unwrap_or_default()
-    });
+    let radicle_did = me
+        .as_ref()
+        .and_then(|u| u.radicle_did.clone())
+        .unwrap_or_default();
     let mut user_mirror_ns = use_signal(|| {
         me.as_ref()
             .and_then(|u| u.mirror_namespace.clone())
@@ -2876,8 +2888,6 @@ pub fn UserSettingsPage(
                                         div { class: "fields",
                                             label { "key id" }
                                             input { placeholder: "0xDEADBEEF...", value: "{gpg_id}", oninput: move |e| gpg_id.set(e.value()) }
-                                            label { "email" }
-                                            input { placeholder: "you@example.com", value: "{gpg_email}", oninput: move |e| gpg_email.set(e.value()) }
                                         }
                                         textarea { rows: 4, placeholder: "-----BEGIN PGP PUBLIC KEY BLOCK-----", value: "{gpg_pub}", oninput: move |e| gpg_pub.set(e.value()) }
                                         div { class: "actions",
@@ -2890,7 +2900,7 @@ pub fn UserSettingsPage(
                                                             let req = AddGpgKeyReq {
                                                                 key_id: gpg_id().trim().to_owned(),
                                                                 public_key: gpg_pub().trim().to_owned(),
-                                                                email: gpg_email().trim().to_owned(),
+                                                                email: String::new(),
                                                             };
                                                             let client = c.clone();
                                                             spawn(async move {
@@ -3177,12 +3187,12 @@ pub fn UserSettingsPage(
                                 dt { "Role" } dd { if is_admin { "Administrator" } else { "Member" } }
                                 dt { "Authentication" } dd { "Gate OIDC / SSH / PAT" }
                                 dt { "Radicle DID" } dd {
-                                    if prof_did().trim().is_empty() {
-                                        span { class: "mute", "Not linked (run `rad self --did` to find yours)" }
+                                    if radicle_did.trim().is_empty() {
+                                        span { class: "mute", "Not linked (managed via Radicle identity)" }
                                     } else {
                                         div { class: "inline-actions", style: "gap:6px",
-                                            code { "{prof_did()}" }
-                                            CopyButton { text: prof_did(), title: "Copy Radicle DID".to_owned() }
+                                            code { "{radicle_did}" }
+                                            CopyButton { text: radicle_did.clone(), title: "Copy Radicle DID".to_owned() }
                                         }
                                     }
                                 }
@@ -3202,8 +3212,6 @@ pub fn UserSettingsPage(
                                     input { placeholder: "City, Country", value: "{prof_loc}", oninput: move |e| prof_loc.set(e.value()) }
                                     label { "website" }
                                     input { placeholder: "https://example.com", value: "{prof_web}", oninput: move |e| prof_web.set(e.value()) }
-                                    label { "radicle DID" }
-                                    input { placeholder: "did:key:z6Mk... (from `rad self --did`)", value: "{prof_did}", oninput: move |e| prof_did.set(e.value()) }
                                 }
                                 div { class: "actions",
                                     {
@@ -3217,7 +3225,7 @@ pub fn UserSettingsPage(
                                                         bio: Some(prof_bio()),
                                                         location: Some(prof_loc()),
                                                         website: Some(prof_web()),
-                                                        radicle_did: Some(prof_did()),
+                                                        radicle_did: None,
                                                     };
                                                     let client = c.clone();
                                                     spawn(async move {

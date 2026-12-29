@@ -211,6 +211,8 @@ pub struct BranchProtection {
     pub require_approvals: u32,
     #[serde(default)]
     pub require_ci: bool,
+    #[serde(default)]
+    pub require_signed_commits: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1211,6 +1213,8 @@ pub struct IssueComment {
     #[serde(default)]
     pub body_html: Option<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub edited_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1229,6 +1233,14 @@ pub struct GitIssue {
     pub labels: Vec<String>,
     #[serde(default)]
     pub assignees: Vec<String>,
+    #[serde(default)]
+    pub milestone: Option<String>,
+    #[serde(default)]
+    pub close_reason: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub locked: bool,
     #[serde(default)]
     pub comments: Vec<IssueComment>,
     pub created_at: String,
@@ -1306,6 +1318,10 @@ pub struct GitPatch {
     pub base_branch: String,
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub milestone: Option<String>,
+    #[serde(default)]
+    pub locked: bool,
     #[serde(default)]
     pub mergeable: bool,
     #[serde(default)]
@@ -1844,6 +1860,8 @@ pub struct CommentIssueReq {
 pub struct SetStateReq {
     pub id: String,
     pub state: String,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1852,6 +1870,8 @@ pub struct UpdateIssueMetaReq {
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
     pub add_labels: Vec<String>,
     #[serde(default)]
     pub remove_labels: Vec<String>,
@@ -1859,6 +1879,107 @@ pub struct UpdateIssueMetaReq {
     pub add_assignees: Vec<String>,
     #[serde(default)]
     pub remove_assignees: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditIssueReq {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetMilestoneReq {
+    pub id: String,
+    #[serde(default)]
+    pub milestone: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPinReq {
+    pub id: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetLockReq {
+    pub id: String,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditCommentReq {
+    pub id: String,
+    pub comment_id: String,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemIdReq {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferIssueReq {
+    pub id: String,
+    pub dst: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPatchReq {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelItemReq {
+    pub id: String,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePatchBranchReq {
+    pub id: String,
+    #[serde(default)]
+    pub rebase: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelCiRunReq {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerSearchOptions {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub milestone: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1917,6 +2038,18 @@ pub struct CreateReleaseReq {
     pub draft: bool,
     #[serde(default)]
     pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditReleaseReq {
+    pub tag_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    #[serde(default)]
+    pub prerelease: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2018,6 +2151,8 @@ pub struct BranchProtectionReq {
     pub require_approvals: u32,
     #[serde(default)]
     pub require_ci: bool,
+    #[serde(default)]
+    pub require_signed_commits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
