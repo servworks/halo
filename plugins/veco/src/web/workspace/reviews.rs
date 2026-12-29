@@ -143,13 +143,50 @@ fn Readiness(patch: Value, open: bool) -> Element {
     let queue = &patch["merge_queue"];
     let queued = matches!(field(queue, "status"), "checking" | "queued");
     let auto = patch["auto_merge"]["enabled"] == true;
+    let require_co = data["require_codeowners"] == true;
+    let co_ok = data["codeowners_satisfied"] == true;
+    let matched_co: Vec<String> = list(&data["matched_codeowners"])
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let missing_co: Vec<String> = list(&data["missing_codeowners"])
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let show_co_row = require_co || !matched_co.is_empty();
     rsx! {
         section{class:"gbox",
             h3{class:"ws-title",if !open{"Patch {field(&patch,\"state\")}"}else if data["ready"]==true{"Ready to merge"}else{"Merge checks"}}
-            for item in list(&data["items"]){
+            for item in list(&data["items"]).iter().filter(|it| !(show_co_row && field(it, "key") == "codeowners")){
                 div{class:"ws-row",
                     div{"{field(item,\"detail\")}" if item["required"]==false{small{"Optional"}}}
                     if item["passed"]==true{span{class:"ws-check","Pass"}}else{span{class:"ws-check failed","Blocked"}}
+                }
+            }
+            if show_co_row {
+                div{class:"ws-row",
+                    div{
+                        strong{"CODEOWNERS"}
+                        if !matched_co.is_empty() {
+                            div{class:"tag-list",style:"margin-top:4px",
+                                for owner in &matched_co {
+                                    span{class:"codeowner-badge","@{owner}"}
+                                }
+                            }
+                        }
+                        if require_co && !co_ok && !missing_co.is_empty() {
+                            small{"Waiting on: {missing_co.join(\", \")}"}
+                        }
+                    }
+                    if require_co {
+                        if co_ok {
+                            span{class:"ws-check","Pass"}
+                        } else {
+                            span{class:"ws-check failed","Blocked"}
+                        }
+                    } else {
+                        small{"Optional"}
+                    }
                 }
             }
             if queue.is_object(){
@@ -202,7 +239,20 @@ fn Reviewers(requested: Vec<Value>, open: bool) -> Element {
                     Ok(rows)=>rsx!{for row in list(&rows).iter().filter(|r|!requested.contains(&r["username"])){
                         {
                             let user=field(row,"username").to_owned();
-                            rsx!{div{class:"ws-row",div{strong{"{user}"}small{"{number(row,\"commit_count\")} commits on these files"}}
+                            let is_co=row["is_codeowner"]==true;
+                            let commits=number(row,"commit_count");
+                            rsx!{div{class:"ws-row",
+                                div{
+                                    div{class:"inline-actions",style:"gap:6px",
+                                        strong{"{user}"}
+                                        if is_co{span{class:"codeowner-badge","CODEOWNER"}}
+                                    }
+                                    if is_co && commits==0{
+                                        small{"Matched via CODEOWNERS"}
+                                    }else{
+                                        small{"{commits} commits on these files"}
+                                    }
+                                }
                                 button{class:"gbtn sm",onclick:move |_|name.set(user.clone()),"Select"}
                             }}
                         }

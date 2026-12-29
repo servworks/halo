@@ -1032,6 +1032,7 @@ pub fn VecoView(
                 | RepoTab::Search
                 | RepoTab::Activity => rsx! {
                     code::RepoCodeSection {
+                        key: "{active.full_name}",
                         repo: active,
                         signed_in,
                         can_admin,
@@ -1042,6 +1043,7 @@ pub fn VecoView(
                 },
                 RepoTab::Issues | RepoTab::Patches | RepoTab::Releases | RepoTab::Wiki => rsx! {
                     collab::RepoCollabSection {
+                        key: "{active.full_name}",
                         repo: active,
                         signed_in,
                         transport: transport.clone(),
@@ -1051,6 +1053,7 @@ pub fn VecoView(
                 },
                 RepoTab::Mirrors | RepoTab::Radicle | RepoTab::Settings => rsx! {
                     settings::RepoSettingsSection {
+                        key: "{active.full_name}",
                         repo: active,
                         can_admin,
                         active_sub: active_settings_sub,

@@ -52,15 +52,46 @@ pub(in crate::web) fn Insights(repo: String, section: String) -> Element {
                     }
                 }
             }else if section=="ownership"{
+                if !field(&data,"codeowners_path").is_empty() || !list(&data["codeowners_rules"]).is_empty() {
+                    div{class:"ws-item",
+                        div{class:"inline-actions",style:"gap:8px;flex-wrap:wrap",
+                            strong{"CODEOWNERS"}
+                            if !field(&data,"codeowners_path").is_empty(){
+                                code{"{field(&data,\"codeowners_path\")}"}
+                            }
+                        }
+                        for rule in list(&data["codeowners_rules"]){
+                            div{class:"ws-row",
+                                code{"{field(rule,\"pattern\")}"}
+                                div{class:"tag-list",
+                                    for owner in list(&rule["owners"]){
+                                        if let Some(name)=owner.as_str(){
+                                            span{class:"codeowner-badge","{name}"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 div{class:"ws-item",
                     strong{"Directory activity · {number(&data,\"scanned_commits\")} commits"}
                     for d in list(&data["dir_ownership"]).iter().take(50){
                         {
                             let name=field(d,"directory");
                             let owners=list(&d["contributors"]).iter().take(3).map(|v|field(v,"author")).collect::<Vec<_>>().join(", ");
+                            let co_list: Vec<String>=list(&d["codeowners"]).iter().filter_map(|v|v.as_str().map(str::to_owned)).collect();
                             let n=number(d,"total_commits");
                             rsx!{div{class:"ws-row",
-                                div{code{"{name}"} small{"{owners}"}}
+                                div{
+                                    div{class:"inline-actions",style:"gap:6px;flex-wrap:wrap",
+                                        code{"{name}"}
+                                        for co in &co_list{
+                                            span{class:"codeowner-badge","{co}"}
+                                        }
+                                    }
+                                    small{"{owners}"}
+                                }
                                 progress{max:number(&data,"scanned_commits").max(1).to_string(),value:n.to_string(),aria_label:"{name} commits"}
                                 small{"{n} commits"}
                             }}

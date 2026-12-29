@@ -213,6 +213,8 @@ pub struct BranchProtection {
     pub require_ci: bool,
     #[serde(default)]
     pub require_signed_commits: bool,
+    #[serde(default)]
+    pub require_codeowners: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1245,6 +1247,8 @@ pub struct IssueComment {
     pub created_at: String,
     #[serde(default)]
     pub edited_at: Option<String>,
+    #[serde(default)]
+    pub reactions: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1273,6 +1277,8 @@ pub struct GitIssue {
     pub locked: bool,
     #[serde(default)]
     pub comments: Vec<IssueComment>,
+    #[serde(default)]
+    pub reactions: BTreeMap<String, Vec<String>>,
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -1347,6 +1353,10 @@ pub struct GitPatch {
     pub head_branch: String,
     pub base_branch: String,
     #[serde(default)]
+    pub head_repo_uuid: Option<String>,
+    #[serde(default)]
+    pub head_repo_path: Option<String>,
+    #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
     pub milestone: Option<String>,
@@ -1363,6 +1373,8 @@ pub struct GitPatch {
     #[serde(default)]
     pub comments: Vec<IssueComment>,
     #[serde(default)]
+    pub reactions: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub checks: Vec<CiCheck>,
     #[serde(default)]
     pub files: Vec<PatchFileDiff>,
@@ -1377,6 +1389,129 @@ pub struct GitPatch {
     pub stack_parent_change_id: Option<String>,
     #[serde(default)]
     pub divergent: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchReadinessItem {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchReadiness {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub items: Vec<PatchReadinessItem>,
+    #[serde(default)]
+    pub require_codeowners: bool,
+    #[serde(default)]
+    pub codeowners_satisfied: bool,
+    #[serde(default)]
+    pub matched_codeowners: Vec<String>,
+    #[serde(default)]
+    pub missing_codeowners: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewerSuggestion {
+    pub username: String,
+    #[serde(default)]
+    pub commit_count: u64,
+    #[serde(default)]
+    pub score: u64,
+    #[serde(default)]
+    pub is_codeowner: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoTemplate {
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoTemplates {
+    #[serde(default)]
+    pub issue_templates: Vec<RepoTemplate>,
+    #[serde(default)]
+    pub patch_templates: Vec<RepoTemplate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactReq {
+    #[serde(default)]
+    pub comment_id: Option<String>,
+    pub emoji: String,
+    pub add: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsLockInfo {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub locked_at: String,
+    #[serde(default)]
+    pub owner: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LfsPointer {
+    pub oid: String,
+    pub size: u64,
+}
+
+/// Parses a Git LFS v1 pointer file, returning its SHA-256 OID and byte size.
+pub fn parse_lfs_pointer(content: &str) -> Option<LfsPointer> {
+    if content.len() > 1024 {
+        return None;
+    }
+    let mut lines = content.lines().map(|l| l.trim_end_matches('\r'));
+    if lines.next()? != "version https://git-lfs.github.com/spec/v1" {
+        return None;
+    }
+    let mut oid: Option<String> = None;
+    let mut size: Option<u64> = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("oid sha256:") {
+            if rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                oid = Some(rest.to_ascii_lowercase());
+            } else {
+                return None;
+            }
+        } else if let Some(rest) = line.strip_prefix("size ") {
+            size = Some(rest.parse::<u64>().ok()?);
+        } else if line.starts_with("ext-") && line.contains(' ') {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    Some(LfsPointer {
+        oid: oid?,
+        size: size?,
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2213,6 +2348,12 @@ pub struct CreatePatchReq {
     pub body: String,
     pub head_branch: String,
     pub base_branch: String,
+    #[serde(default)]
+    pub head_repo: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2377,6 +2518,8 @@ pub struct BranchProtectionReq {
     pub require_ci: bool,
     #[serde(default)]
     pub require_signed_commits: bool,
+    #[serde(default)]
+    pub require_codeowners: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2790,5 +2933,145 @@ mod tests {
         assert!(commit.divergent);
         assert_eq!(commit.jj_conflicts.len(), 1);
         assert_eq!(commit.jj_conflicts[0].adds.len(), 2);
+    }
+
+    #[test]
+    fn phase3_dtos_deserialize_with_defaults() {
+        let templates: RepoTemplates = serde_json::from_value(serde_json::json!({
+            "issue_templates": [{
+                "name": "Bug report",
+                "about": "File a reproducible bug",
+                "title": "bug: ",
+                "labels": ["bug", "triage"],
+                "body": "## Steps\n1. ",
+                "path": ".veco/ISSUE_TEMPLATE/bug.md"
+            }],
+            "patch_templates": [{
+                "name": "Standard patch",
+                "about": "Default PR template",
+                "title": "",
+                "labels": ["needs-review"],
+                "body": "## Summary\n",
+                "path": ".veco/PATCH_TEMPLATE.md"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(templates.issue_templates.len(), 1);
+        assert_eq!(templates.issue_templates[0].labels, vec!["bug", "triage"]);
+        assert_eq!(templates.patch_templates.len(), 1);
+        assert_eq!(templates.patch_templates[0].name, "Standard patch");
+
+        let lock: LfsLockInfo = serde_json::from_value(serde_json::json!({
+            "id": "lk-1",
+            "path": "assets/model.bin",
+            "locked_at": "2026-04-01T12:00:00Z",
+            "owner": "alice"
+        }))
+        .unwrap();
+        assert_eq!(lock.owner, "alice");
+        assert_eq!(lock.path, "assets/model.bin");
+
+        let issue: GitIssue = serde_json::from_value(serde_json::json!({
+            "id": "i1",
+            "number": 7,
+            "title": "Reaction check",
+            "state": "open",
+            "author": "alice",
+            "created_at": "2026-04-01T00:00:00Z",
+            "reactions": { "+1": ["alice", "bob"], "rocket": ["alice"] },
+            "comments": [{
+                "id": "c1",
+                "author": "bob",
+                "body": "nice",
+                "created_at": "2026-04-01T01:00:00Z",
+                "reactions": { "heart": ["alice"] }
+            }]
+        }))
+        .unwrap();
+        assert_eq!(issue.reactions.get("+1").unwrap(), &vec!["alice", "bob"]);
+        assert_eq!(
+            issue.comments[0].reactions.get("heart").unwrap(),
+            &vec!["alice"]
+        );
+
+        let patch: GitPatch = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "number": 12,
+            "title": "Cross-fork feature",
+            "state": "open",
+            "author": "bob",
+            "head_branch": "feat/x",
+            "base_branch": "main",
+            "head_repo_uuid": "0b4920a0-918e-4e31-b13b-2e188ce0112b",
+            "head_repo_path": "bob/demo",
+            "reactions": { "eyes": ["alice"] },
+            "created_at": "2026-04-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(patch.head_repo_path.as_deref(), Some("bob/demo"));
+        assert_eq!(
+            patch.head_repo_uuid.as_deref(),
+            Some("0b4920a0-918e-4e31-b13b-2e188ce0112b")
+        );
+        assert_eq!(patch.reactions.get("eyes").unwrap(), &vec!["alice"]);
+
+        let bp: BranchProtection = serde_json::from_value(serde_json::json!({
+            "id": "r1",
+            "branch_pattern": "main",
+            "require_codeowners": true
+        }))
+        .unwrap();
+        assert!(bp.require_codeowners);
+
+        let readiness: PatchReadiness = serde_json::from_value(serde_json::json!({
+            "ready": false,
+            "require_codeowners": true,
+            "codeowners_satisfied": false,
+            "matched_codeowners": ["alice", "bob"],
+            "missing_codeowners": ["bob"]
+        }))
+        .unwrap();
+        assert!(readiness.require_codeowners);
+        assert!(!readiness.codeowners_satisfied);
+        assert_eq!(readiness.missing_codeowners, vec!["bob"]);
+
+        let reviewer: ReviewerSuggestion = serde_json::from_value(serde_json::json!({
+            "username": "alice",
+            "commit_count": 4,
+            "is_codeowner": true
+        }))
+        .unwrap();
+        assert!(reviewer.is_codeowner);
+    }
+
+    #[test]
+    fn parse_lfs_pointer_valid_and_invalid() {
+        let oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+        let valid =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12345\n");
+        let ptr = parse_lfs_pointer(&valid).unwrap();
+        assert_eq!(ptr.oid, oid);
+        assert_eq!(ptr.size, 12345);
+
+        let crlf_ext = format!(
+            "version https://git-lfs.github.com/spec/v1\r\next-0-foo sha256:{oid}\r\noid sha256:{oid}\r\nsize 987654321\r\n"
+        );
+        let ptr2 = parse_lfs_pointer(&crlf_ext).unwrap();
+        assert_eq!(ptr2.size, 987654321);
+
+        assert!(parse_lfs_pointer("fn main() {}\n").is_none());
+        assert!(
+            parse_lfs_pointer(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:short\nsize 10\n"
+            )
+            .is_none()
+        );
+        assert!(
+            parse_lfs_pointer(&format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\n"
+            ))
+            .is_none()
+        );
+        assert!(parse_lfs_pointer(&format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 10\nextra text\n")).is_none());
     }
 }

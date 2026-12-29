@@ -10,21 +10,22 @@ use crate::protocol::{
     DailyCount, DeleteFileReq, DoctorReport, EditCommentReq, EditIssueReq, EditPatchReq,
     EditReleaseReq, EvologReport, ForkRepoReq, GitCommitItem, GitIssue, GitPatch, GitRelease,
     GitRepoSummary, GlobalIssueItem, GlobalPatchItem, GraphCommitItem, InterdiffResult, ItemIdReq,
-    JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, LabelItemReq, MarkdownPreviewReq,
-    MarkdownPreviewResp, MergePatchReq, MirrorLink, MirrorNamespaceReq, MirrorProbeResult,
-    MoveRepoReq, OrgMemberReq, PatchMergeability, ProbeMirrorReq, RadicleConnectPeerReq,
-    RadicleDelegateReq, RadicleExternalBlobView, RadicleExternalRepoDetail,
-    RadicleExternalTreeEntry, RadicleFetchExternalReq, RadicleFollowPeerReq,
-    RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq,
-    RadicleRepoState, RadicleSeedExternalReq, RadicleThresholdReq, RenameFolderReq,
-    ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoEcosystemView, RepoPulse,
-    RepoSettingsView, RepoTab, RepoTreeView, RestoreTrashReq, ReviewPatchReq, SaveFileReq,
-    SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq,
-    SetRadicleReq, SetStateReq, StackMergeReport, StackMergeReq, StackRestackReport,
-    StackRestackReq, StackSyncReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
-    TrackerSearchOptions, TransferIssueReq, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
-    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq,
-    UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
+    JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, LabelItemReq, LfsLockInfo,
+    MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink, MirrorNamespaceReq,
+    MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability, PatchReadiness,
+    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
+    RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
+    RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
+    RadicleProposalActionReq, RadicleRepoState, RadicleSeedExternalReq, RadicleThresholdReq,
+    ReactReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter,
+    RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTemplates, RepoTreeView,
+    RestoreTrashReq, ReviewPatchReq, ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq,
+    SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq,
+    StackMergeReport, StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem,
+    TagInfo, TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TreemapResponse,
+    TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq,
+    UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview,
+    WebhookDelivery, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -1515,6 +1516,147 @@ impl VecoStore {
         self.load_active_tab(api).await;
         self.reload_active_summary(api).await;
         Ok(res)
+    }
+
+    pub async fn post_react_issue<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: &ReactReq,
+    ) -> Result<GitIssue, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/issues/{}/react",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        api.post_json(&url, req).await
+    }
+
+    pub fn apply_issue_update(&mut self, updated: GitIssue) {
+        if let LoadState::Ready(items) = &mut self.issues
+            && let Some(slot) = items.iter_mut().find(|i| {
+                (!updated.id.is_empty() && i.id == updated.id) || i.number == updated.number
+            })
+        {
+            *slot = updated;
+        }
+    }
+
+    pub async fn react_issue<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: ReactReq,
+    ) -> Result<GitIssue, UiError> {
+        let updated = Self::post_react_issue(api, repo, id, &req).await?;
+        self.apply_issue_update(updated.clone());
+        Ok(updated)
+    }
+
+    pub async fn fetch_repo_forks<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+    ) -> Result<Vec<GitRepoSummary>, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/forks", encode_repo_id(repo));
+        api.get_json(&url).await
+    }
+
+    pub async fn fetch_repo_branches<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+    ) -> Result<Vec<BranchInfo>, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/branches", encode_repo_id(repo));
+        api.get_json(&url).await
+    }
+
+    pub async fn fetch_repo_templates<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> Result<RepoTemplates, UiError> {
+        let mut url = format!("/bff/v1/veco/repo/{}/templates", encode_repo_id(repo));
+        if let Some(r) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?ref=");
+            url.push_str(&encode_segment(r));
+        }
+        api.get_json(&url).await
+    }
+
+    pub async fn fetch_lfs_locks<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+    ) -> Result<Vec<LfsLockInfo>, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/lfs/locks", encode_repo_id(repo));
+        api.get_json(&url).await
+    }
+
+    pub async fn fetch_patch_readiness<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        id: &str,
+    ) -> Result<PatchReadiness, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/patches/{}/readiness",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        api.get_json(&url).await
+    }
+
+    pub async fn fetch_patch_suggested_reviewers<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        id: &str,
+    ) -> Result<Vec<ReviewerSuggestion>, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/patches/{}/suggested-reviewers",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        api.get_json(&url).await
+    }
+
+    pub async fn post_react_patch<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: &ReactReq,
+    ) -> Result<GitPatch, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/patches/{}/react",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        api.post_json(&url, req).await
+    }
+
+    pub fn apply_patch_update(&mut self, mut updated: GitPatch) {
+        if let LoadState::Ready(items) = &mut self.patches
+            && let Some(slot) = items.iter_mut().find(|p| {
+                (!updated.id.is_empty() && p.id == updated.id) || p.number == updated.number
+            })
+        {
+            if updated.checks.is_empty() {
+                updated.checks = slot.checks.clone();
+            }
+            if updated.files.is_empty() {
+                updated.files = slot.files.clone();
+            }
+            *slot = updated;
+        }
+    }
+
+    pub async fn react_patch<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: ReactReq,
+    ) -> Result<GitPatch, UiError> {
+        let updated = Self::post_react_patch(api, repo, id, &req).await?;
+        self.apply_patch_update(updated.clone());
+        Ok(updated)
     }
 
     // ---- Patches ----

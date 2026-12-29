@@ -89,6 +89,12 @@ impl Work {
     }
 }
 
+pub(in crate::web) fn viewer_name() -> String {
+    try_use_context::<Work>()
+        .map(|w| (w.viewer)())
+        .unwrap_or_default()
+}
+
 pub(super) fn use_workspace(
     transport: BrowserTransport,
     store: Signal<VecoStore>,

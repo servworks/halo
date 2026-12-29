@@ -433,6 +433,7 @@ pub fn RepoSettingsSection(
     let mut bp_approvals = use_signal(|| "1".to_owned());
     let mut bp_ci = use_signal(|| false);
     let mut bp_signed = use_signal(|| false);
+    let mut bp_codeowners = use_signal(|| false);
 
     let mut lbl_name = use_signal(String::new);
     let mut lbl_color = use_signal(|| "#3b82f6".to_owned());
@@ -972,6 +973,9 @@ pub fn RepoSettingsSection(
                                                             if rule.require_signed_commits {
                                                                 Badge { label: "signed commits".to_owned(), tone: StatusTone::Ok }
                                                             }
+                                                            if rule.require_codeowners {
+                                                                Badge { label: "CODEOWNERS".to_owned(), tone: StatusTone::Ok }
+                                                            }
                                                         }
                                                         div { class: "mute", style: "font-size:var(--site-font-tiny)",
                                                             "force-push: "
@@ -980,6 +984,8 @@ pub fn RepoSettingsSection(
                                                             if rule.require_ci { "yes" } else { "no" }
                                                             " · signed commits: "
                                                             if rule.require_signed_commits { "yes" } else { "no" }
+                                                            " · CODEOWNERS: "
+                                                            if rule.require_codeowners { "yes" } else { "no" }
                                                         }
                                                     }
                                                     ConfirmButton {
@@ -1031,6 +1037,11 @@ pub fn RepoSettingsSection(
                                                 b { "Require signed commits" }
                                                 span { "require verified commit signatures on matching branches" }
                                             }
+                                            label { class: "choice",
+                                                input { r#type: "checkbox", checked: bp_codeowners(), onchange: move |_| bp_codeowners.set(!bp_codeowners()) }
+                                                b { "Require CODEOWNERS approval" }
+                                                span { "require approval from matched CODEOWNERS before merging" }
+                                            }
                                         }
                                         div { class: "actions",
                                             {
@@ -1046,6 +1057,7 @@ pub fn RepoSettingsSection(
                                                                 require_approvals: bp_approvals().trim().parse::<u32>().unwrap_or(0),
                                                                 require_ci: bp_ci(),
                                                                 require_signed_commits: bp_signed(),
+                                                                require_codeowners: bp_codeowners(),
                                                             };
                                                             if req.branch_pattern.is_empty() {
                                                                 return;

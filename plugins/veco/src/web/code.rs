@@ -5,8 +5,8 @@ use super::review::DiffReview;
 use crate::highlight::{detect_language, highlight_line, lang_display_name};
 use crate::protocol::{
     BranchInfo, CreateBranchReq, CreatePatchReq, CreateTagReq, DeleteFileReq, GitCommitItem,
-    GitRepoSummary, RepoBlobView, RepoDocument, RepoTab, RepoTreeView, SaveFileReq, SearchOptions,
-    TagInfo, TriggerCiReq,
+    GitRepoSummary, LfsLockInfo, RepoBlobView, RepoDocument, RepoTab, RepoTreeView, SaveFileReq,
+    SearchOptions, TagInfo, TriggerCiReq, parse_lfs_pointer,
 };
 use crate::source::blob_path;
 use crate::state::{LoadState, VecoStore};
@@ -17,10 +17,13 @@ use crate::web::{
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, Icon, copy_with_feedback},
+    kit::{Badge, ConfirmButton, CopyButton, Icon, copy_with_feedback},
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{
+    Flash, StatusTone,
+    routes::{encode_repo_id, encode_segment},
+};
 use std::collections::BTreeMap;
 
 #[component]
@@ -1925,11 +1928,17 @@ fn BlobView(
     let is_svg = lower_path.ends_with(".svg");
     let is_csv = lower_path.ends_with(".csv") || lower_path.ends_with(".tsv");
     let is_json = lower_path.ends_with(".json");
+    let lfs_ptr = (!blob.is_binary)
+        .then(|| blob.raw_text.as_deref().and_then(parse_lfs_pointer))
+        .flatten();
+    let is_lfs = lfs_ptr.is_some();
     let has_rich_preview = is_svg || is_csv || is_json;
     let lines_n = blob.raw_text.as_deref().map_or(0, |s| s.lines().count());
     let mut selected_range = use_signal(|| {
         reader::initial_range(&blob_path(&repo.full_name, &cur_ref, &blob.path), lines_n)
     });
+    let mut lfs_card_view = use_signal(|| is_lfs && selected_range.peek().is_none());
+    let mut lfs_locks = use_signal(Vec::<LfsLockInfo>::new);
     let mut md_rendered = use_signal(|| is_md && selected_range.peek().is_none());
     let mut rich_preview = use_signal(|| (is_svg || is_csv) && selected_range.peek().is_none());
     let mut svg_checker = use_signal(|| true);
@@ -1978,6 +1987,23 @@ fn BlobView(
             spawn(async move {
                 let items = VecoStore::fetch_symbols(&client, &rname, Some(&rref), &path).await;
                 loaded_symbols.set(items);
+            });
+        });
+    }
+
+    {
+        let rn_lfs = repo.full_name.clone();
+        let tr_lfs = transport.clone();
+        use_effect(move || {
+            if !is_lfs {
+                return;
+            }
+            let client = tr_lfs.clone();
+            let rname = rn_lfs.clone();
+            spawn(async move {
+                if let Ok(locks) = VecoStore::fetch_lfs_locks(&client, &rname).await {
+                    lfs_locks.set(locks);
+                }
             });
         });
     }
@@ -2047,7 +2073,18 @@ fn BlobView(
     let permalink =
         crate::source::permalink_path(&repo.full_name, &repo.uuid, &permalink_ref, &blob.path);
     let copy_url = permalink.clone();
-    let in_source = show_blame() || !(md_rendered() || (has_rich_preview && rich_preview()));
+    let in_source = show_blame()
+        || !(md_rendered() || (has_rich_preview && rich_preview()) || (is_lfs && lfs_card_view()));
+    let active_lfs_lock = is_lfs
+        .then(|| {
+            let norm = blob.path.trim_start_matches('/');
+            lfs_locks
+                .read()
+                .iter()
+                .find(|l| l.path.trim_start_matches('/') == norm)
+                .cloned()
+        })
+        .flatten();
 
     rsx! {
         div { class: if show_tree() { "repo-tree-layout" } else { "repo-tree-layout tree-collapsed" },
@@ -2261,7 +2298,31 @@ fn BlobView(
                             span { "{lang_name}" }
                         }
                         div { class: "inline-actions", style: "gap:6px",
-                            if is_md {
+                            if is_lfs {
+                                div { class: "blob-btn-group", role: "group",
+                                    button {
+                                        r#type: "button",
+                                        class: if lfs_card_view() && !show_blame() { "on" } else { "" },
+                                        title: "Display Git LFS card",
+                                        onclick: move |_| {
+                                            selected_range.set(None);
+                                            lfs_card_view.set(true);
+                                            show_blame.set(false);
+                                        },
+                                        "LFS"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: if !lfs_card_view() && !show_blame() { "on" } else { "" },
+                                        title: "View raw pointer text",
+                                        onclick: move |_| {
+                                            lfs_card_view.set(false);
+                                            show_blame.set(false);
+                                        },
+                                        "Pointer"
+                                    }
+                                }
+                            } else if is_md {
                                 div { class: "blob-btn-group", role: "group",
                                     button {
                                         r#type: "button",
@@ -2487,6 +2548,78 @@ fn BlobView(
                             }
                         } else {
                             div { class: "gbox-body empty", "Binary file ({format_bytes(blob.size)})." }
+                        }
+                    } else if let Some(ptr) = lfs_ptr.as_ref().filter(|_| lfs_card_view() && !show_blame()) {
+                        {
+                            let short_oid: String = ptr.oid.chars().take(12).collect();
+                            let full_oid = ptr.oid.clone();
+                            let file_name = blob.path.rsplit('/').next().unwrap_or(&blob.path);
+                            let lfs_dl_url = format!(
+                                "/bff/v1/veco/repo/{}/lfs/download?oid={}&size={}&name={}",
+                                encode_repo_id(&repo.full_name),
+                                encode_segment(&ptr.oid),
+                                ptr.size,
+                                encode_segment(file_name),
+                            );
+                            rsx! {
+                                div { class: "gbox-body",
+                                    div { class: "lfs-card",
+                                        div { class: "lfs-card-head",
+                                            div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                                Badge { label: "Stored with Git LFS".to_owned(), tone: StatusTone::Ok }
+                                                if let Some(lock) = &active_lfs_lock {
+                                                    span {
+                                                        class: "lfs-lock-badge",
+                                                        title: if lock.locked_at.is_empty() {
+                                                            format!("Locked by @{}", lock.owner)
+                                                        } else {
+                                                            format!("Locked by @{} ({})", lock.owner, fmt_when(&lock.locked_at))
+                                                        },
+                                                        Icon { name: "lock".to_owned(), size: 12 }
+                                                        span { "Locked by @{lock.owner}" }
+                                                    }
+                                                }
+                                            }
+                                            span { class: "lfs-size", "{format_bytes(ptr.size)}" }
+                                        }
+                                        dl { class: "kv lfs-kv",
+                                            dt { "SHA-256" }
+                                            dd {
+                                                div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                    code { title: "{full_oid}", "{short_oid}…" }
+                                                    CopyButton { text: full_oid.clone(), title: "Copy full SHA-256 OID".to_owned() }
+                                                }
+                                            }
+                                            dt { "Size" }
+                                            dd { "{format_bytes(ptr.size)} ({ptr.size} bytes)" }
+                                            if let Some(lock) = &active_lfs_lock {
+                                                dt { "Lock owner" }
+                                                dd {
+                                                    span { "@{lock.owner}" }
+                                                    if !lock.locked_at.is_empty() {
+                                                        span { class: "mute", " · {rel_time(&lock.locked_at)}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "inline-actions", style: "gap:8px;margin-top:var(--s3)",
+                                            a {
+                                                class: "gbtn sm primary",
+                                                href: "{lfs_dl_url}",
+                                                Icon { name: "download".to_owned(), size: 13 }
+                                                span { "Download" }
+                                            }
+                                            a {
+                                                class: "gbtn sm",
+                                                href: "{raw_url}",
+                                                target: "_blank",
+                                                rel: "noopener",
+                                                "View raw pointer"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else if md_rendered() && !show_blame() && let Some(md) = &blob.markdown_html {
                         div { class: "readme-body prose", onmounted: move |_| halo_plugin::kit::document_mounted(), dangerous_inner_html: "{md}" }
@@ -3911,12 +4044,83 @@ fn CompareView(
         }
     };
     let mut base_ref = use_signal(|| init_base);
-    let mut head_ref = use_signal(|| init_head);
+    let mut head_ref = use_signal(|| init_head.clone());
+    let mut saved_upstream_head = use_signal(|| init_head);
+    let mut cross_fork = use_signal(|| false);
+    let mut forks_list = use_signal(Vec::<GitRepoSummary>::new);
+    let mut forks_loaded = use_signal(|| false);
+    let mut forks_loading = use_signal(|| false);
+    let mut selected_fork = use_signal(String::new);
+    let mut fork_branches = use_signal(Vec::<BranchInfo>::new);
+    let mut fork_branches_loading = use_signal(|| false);
     let mut title = use_signal(String::new);
     let mut body = use_signal(String::new);
+
+    {
+        let rn_fk = repo.full_name.clone();
+        let t_fk = transport.clone();
+        use_effect(move || {
+            if !cross_fork() || *forks_loaded.peek() {
+                return;
+            }
+            let client = t_fk.clone();
+            let rname = rn_fk.clone();
+            forks_loading.set(true);
+            spawn(async move {
+                match VecoStore::fetch_repo_forks(&client, &rname).await {
+                    Ok(items) => {
+                        if selected_fork.peek().is_empty()
+                            && let Some(first) = items.first()
+                        {
+                            selected_fork.set(first.full_name.clone());
+                        }
+                        forks_list.set(items);
+                        forks_loaded.set(true);
+                    }
+                    Err(e) => on_flash.call(Flash::error(e.message)),
+                }
+                forks_loading.set(false);
+            });
+        });
+    }
+
+    {
+        let t_fb = transport.clone();
+        use_effect(move || {
+            if !cross_fork() {
+                fork_branches_loading.set(false);
+                return;
+            }
+            let fk = selected_fork().trim().to_owned();
+            fork_branches.set(Vec::new());
+            if fk.is_empty() || !fk.contains('/') {
+                fork_branches_loading.set(false);
+                return;
+            }
+            fork_branches_loading.set(true);
+            let client = t_fb.clone();
+            spawn(async move {
+                let res = VecoStore::fetch_repo_branches(&client, &fk).await;
+                if selected_fork.peek().trim() != fk {
+                    return;
+                }
+                if let Ok(brs) = res {
+                    if let Some(def) = brs.iter().find(|b| b.is_default).or_else(|| brs.first()) {
+                        head_ref.set(def.name.clone());
+                    }
+                    fork_branches.set(brs);
+                }
+                fork_branches_loading.set(false);
+            });
+        });
+    }
+
     let rn_eff = repo.full_name.clone();
     let t_eff = transport.clone();
     use_effect(move || {
+        if cross_fork() {
+            return;
+        }
         let b = base_ref();
         let h = head_ref();
         if b.is_empty() || h.is_empty() || b == h {
@@ -3932,6 +4136,17 @@ fn CompareView(
     });
 
     let cmp_state = store.read().compare.clone();
+    let active_fork = selected_fork().trim().to_owned();
+    let can_open_patch = if cross_fork() {
+        !active_fork.is_empty() && !head_ref().trim().is_empty() && !base_ref().is_empty()
+    } else {
+        base_ref() != head_ref()
+    };
+    let head_display = if cross_fork() && !active_fork.is_empty() {
+        format!("{active_fork}:{}", head_ref())
+    } else {
+        head_ref()
+    };
 
     rsx! {
         div { class: "gbox", style: "margin-bottom:var(--s4)",
@@ -3939,6 +4154,24 @@ fn CompareView(
                 span { class: "inline-actions", style: "gap:6px",
                     Icon { name: "compare".to_owned(), size: 15 }
                     span { "Compare changes" }
+                }
+                label { class: "inline-actions", style: "gap:6px;font-size:var(--site-font-tiny);font-weight:400",
+                    input {
+                        r#type: "checkbox",
+                        checked: cross_fork(),
+                        onchange: move |_| {
+                            let next = !cross_fork();
+                            if next {
+                                saved_upstream_head.set(head_ref());
+                            } else {
+                                fork_branches.set(Vec::new());
+                                fork_branches_loading.set(false);
+                                head_ref.set(saved_upstream_head());
+                            }
+                            cross_fork.set(next);
+                        },
+                    }
+                    span { "Compare across forks" }
                 }
             }
             div { class: "gbox-body",
@@ -3952,22 +4185,67 @@ fn CompareView(
                         store,
                     }
                     span { class: "mute", "←" }
-                    RefPicker {
-                        repo: repo.clone(),
-                        cur_ref: head_ref(),
-                        prefix: "head:".to_owned(),
-                        on_select: EventHandler::new(move |r| head_ref.set(r)),
-                        transport: transport.clone(),
-                        store,
+                    if cross_fork() {
+                        if forks_loading() {
+                            span { class: "mute", "Loading forks…" }
+                        } else if forks_list.read().is_empty() {
+                            input {
+                                aria_label: "Head fork repository",
+                                placeholder: "owner/fork-repo",
+                                value: "{selected_fork}",
+                                oninput: move |e| selected_fork.set(e.value()),
+                            }
+                        } else {
+                            select {
+                                aria_label: "Head fork repository",
+                                value: "{selected_fork}",
+                                onchange: move |e| selected_fork.set(e.value()),
+                                for f in forks_list.read().iter() {
+                                    option { value: "{f.full_name}", "fork: {f.full_name}" }
+                                }
+                            }
+                        }
+                        if fork_branches_loading() {
+                            span { class: "mute", "Loading branches…" }
+                        } else if !fork_branches.read().is_empty() {
+                            select {
+                                aria_label: "Head fork branch",
+                                value: "{head_ref}",
+                                onchange: move |e| head_ref.set(e.value()),
+                                for b in fork_branches.read().iter() {
+                                    option { value: "{b.name}", "{b.name}" }
+                                }
+                            }
+                        } else if !forks_loading() {
+                            input {
+                                aria_label: "Head fork branch",
+                                placeholder: "feat/change",
+                                value: "{head_ref}",
+                                oninput: move |e| head_ref.set(e.value()),
+                            }
+                        }
+                    } else {
+                        RefPicker {
+                            repo: repo.clone(),
+                            cur_ref: head_ref(),
+                            prefix: "head:".to_owned(),
+                            on_select: EventHandler::new(move |r| head_ref.set(r)),
+                            transport: transport.clone(),
+                            store,
+                        }
                     }
                 }
             }
         }
 
-        if base_ref() == head_ref() {
+        if !can_open_patch {
             div { class: "gbox",
                 div { class: "gbox-body empty",
-                    "Base and head both point to {base_ref}. Select a different head branch to compare and open a patch."
+                    if cross_fork() {
+                        "Select a fork repository and head branch to open a cross-fork patch."
+                    } else {
+                        "Base and head both point to {base_ref}. Select a different head branch to compare and open a patch."
+                    }
                 }
             }
         } else {
@@ -3976,7 +4254,7 @@ fn CompareView(
                     div { class: "gbox-head",
                         span { class: "inline-actions", style: "gap:6px",
                             Icon { name: "pr".to_owned(), size: 15 }
-                            span { "Create Patch from {head_ref} → {base_ref}" }
+                            span { "Create Patch from {head_display} → {base_ref}" }
                         }
                     }
                     div { class: "gbox-body",
@@ -3984,7 +4262,7 @@ fn CompareView(
                             div { class: "fields",
                                 label { "title" }
                                 input {
-                                    placeholder: "Merge {head_ref} into {base_ref}",
+                                    placeholder: "Merge {head_display} into {base_ref}",
                                     value: "{title}",
                                     oninput: move |e| title.set(e.value()),
                                 }
@@ -3998,19 +4276,26 @@ fn CompareView(
                                 {
                                     let rn = repo.full_name.clone();
                                     let c = transport.clone();
+                                    let hd = head_display.clone();
                                     rsx! {
                                         button {
                                             r#type: "button",
+                                            disabled: cross_fork() && fork_branches_loading(),
                                             onclick: move |_| {
                                                 let req = CreatePatchReq {
                                                     title: if title().trim().is_empty() {
-                                                        format!("Merge {} into {}", head_ref(), base_ref())
+                                                        format!("Merge {} into {}", hd, base_ref())
                                                     } else {
                                                         title().trim().to_owned()
                                                     },
                                                     body: body(),
-                                                    head_branch: head_ref(),
+                                                    head_branch: head_ref().trim().to_owned(),
                                                     base_branch: base_ref(),
+                                                    head_repo: cross_fork()
+                                                        .then(|| selected_fork().trim().to_owned())
+                                                        .filter(|s| !s.is_empty()),
+                                                    labels: Vec::new(),
+                                                    draft: false,
                                                 };
                                                 let client = c.clone();
                                                 let rname = rn.clone();
@@ -4033,6 +4318,13 @@ fn CompareView(
                 }
             }
 
+            if cross_fork() {
+                div { class: "gbox",
+                    div { class: "gbox-body empty",
+                        "Cross-fork diff and mergeability are computed on the server as soon as you open the patch."
+                    }
+                }
+            } else {
             match cmp_state {
                 LoadState::Loading => rsx! {
                     div { class: "gbox", div { class: "gbox-body empty", "Comparing {base_ref}…{head_ref}…" } }
@@ -4101,6 +4393,7 @@ fn CompareView(
                     }
                 },
                 LoadState::Idle => rsx! {},
+            }
             }
         }
     }

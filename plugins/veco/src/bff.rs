@@ -22,25 +22,27 @@ use crate::protocol::{
     GitRelease, GitRepoSummary, GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem,
     GraphCommitItem, GraphRef, InterdiffResult, IssueComment, ItemIdReq, JjBookmarkDelta,
     JjConflictTerm, JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, KnownHostEntry,
-    LabelItemReq, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
+    LabelItemReq, LfsLockInfo, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
     MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam, PatchFileDiff,
-    PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq, RadicleConnectPeerReq,
-    RadicleDelegateReq, RadicleExternalBlobView, RadicleExternalCommit, RadicleExternalRepoDetail,
-    RadicleExternalTreeEntry, RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
+    PatchMergeability, PatchReadiness, PatchReadinessItem, PatchReview, PatchRevision,
+    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
+    RadicleExternalCommit, RadicleExternalRepoDetail, RadicleExternalTreeEntry,
+    RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
     RadicleHeartwoodCommentView, RadicleHeartwoodIssueView, RadicleHeartwoodPatchView,
     RadicleHeartwoodReviewView, RadicleHeartwoodRevisionView, RadicleImportExternalReq,
     RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq, RadicleRemoteView,
     RadicleRepoSeedStatusView, RadicleRepoState, RadicleRoutingEntryView, RadicleSeedExternalReq,
-    RadicleSeededRepoView, RadicleThresholdReq, ReleaseAsset, ReleaseLink, RenameFolderReq,
-    ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator, RepoEcosystemView,
-    RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTreeView, RepoWebhook,
-    RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
-    SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq,
-    StackMergeReport, StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem,
-    TagInfo, TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TrashEntry,
-    TreeEntry, TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq,
-    UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq,
-    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage, compute_language_shares,
+    RadicleSeededRepoView, RadicleThresholdReq, ReactReq, ReleaseAsset, ReleaseLink,
+    RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
+    RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTemplate,
+    RepoTemplates, RepoTreeView, RepoWebhook, RestoreTrashReq, ReviewPatchReq, ReviewerSuggestion,
+    SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq,
+    SetPinReq, SetRadicleReq, SetStateReq, StackMergeReport, StackMergeReq, StackRestackReport,
+    StackRestackReq, StackSyncReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
+    TrackerSearchOptions, TransferIssueReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq,
+    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq,
+    UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
+    compute_language_shares,
 };
 use axum::{
     Json, Router,
@@ -249,6 +251,16 @@ impl HaloBffPlugin for VecoPlugin {
             .route("/bff/v1/veco/repo/{repo}/star", post(veco_toggle_star))
             .route("/bff/v1/veco/repo/{repo}/watch", post(veco_toggle_watch))
             .route("/bff/v1/veco/repo/{repo}/fork", post(veco_fork_repo))
+            .route("/bff/v1/veco/repo/{repo}/forks", get(veco_repo_forks))
+            .route(
+                "/bff/v1/veco/repo/{repo}/templates",
+                get(veco_repo_templates),
+            )
+            .route("/bff/v1/veco/repo/{repo}/lfs/locks", get(veco_lfs_locks))
+            .route(
+                "/bff/v1/veco/repo/{repo}/lfs/download",
+                get(veco_lfs_download),
+            )
             .route("/bff/v1/veco/repo/{repo}/sync-fork", post(veco_sync_fork))
             .route("/bff/v1/veco/repo/{repo}/move", post(veco_move_repo))
             .route("/bff/v1/veco/repo/{repo}/trash", post(veco_trash_repo))
@@ -362,8 +374,24 @@ impl HaloBffPlugin for VecoPlugin {
                 post(veco_transfer_issue),
             )
             .route(
+                "/bff/v1/veco/repo/{repo}/issues/{id}/react",
+                post(veco_react_issue),
+            )
+            .route(
                 "/bff/v1/veco/repo/{repo}/patches",
                 get(veco_patches).post(veco_create_patch),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/{id}/react",
+                post(veco_react_patch),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/{id}/readiness",
+                get(veco_patch_readiness),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/{id}/suggested-reviewers",
+                get(veco_patch_suggested_reviewers),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/patches/mergeable",
@@ -1898,6 +1926,188 @@ async fn veco_transfer_issue(
 ) -> BffResult<Json<ActionResult>> {
     let id = state.host.require_mutation(&headers)?;
     Ok(Json(state.backend.transfer_issue(&id, &repo, &req).await?))
+}
+
+async fn veco_react_issue(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, issue_id)): Path<(String, String)>,
+    Json(req): Json<ReactReq>,
+) -> BffResult<Json<GitIssue>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let issue_id = decode_percent(&issue_id);
+    Ok(Json(
+        state
+            .backend
+            .react_issue(&id, &repo, &issue_id, &req)
+            .await?,
+    ))
+}
+
+async fn veco_repo_forks(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+) -> BffResult<Json<Vec<GitRepoSummary>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.repo_forks(&id, &repo).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct TemplatesQuery {
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+}
+
+async fn veco_repo_templates(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<TemplatesQuery>,
+) -> BffResult<Json<RepoTemplates>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .repo_templates(&id, &repo, q.git_ref.as_deref())
+            .await?,
+    ))
+}
+
+async fn veco_lfs_locks(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+) -> BffResult<Json<Vec<LfsLockInfo>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.lfs_locks(&id, &repo).await?))
+}
+
+#[derive(Deserialize)]
+struct LfsDownloadQuery {
+    oid: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn veco_lfs_download(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<LfsDownloadQuery>,
+) -> BffResult<Response> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let filename = q
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit('/').next().unwrap_or(s))
+        .unwrap_or(&q.oid);
+    match state
+        .backend
+        .lfs_download(&id, &repo, &q.oid, q.size)
+        .await?
+    {
+        UpstreamAssetResponse::Redirect(loc) => {
+            let mut rh = HeaderMap::new();
+            if let Ok(lv) = HeaderValue::from_str(&loc) {
+                rh.insert(axum_header::LOCATION, lv);
+            }
+            rh.insert(
+                axum_header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            Ok((StatusCode::TEMPORARY_REDIRECT, rh).into_response())
+        }
+        UpstreamAssetResponse::Bytes {
+            bytes,
+            content_type,
+        } => {
+            let mut rh = HeaderMap::new();
+            let ct = content_type
+                .as_deref()
+                .and_then(|s| HeaderValue::from_str(s).ok())
+                .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
+            rh.insert(axum_header::CONTENT_TYPE, ct);
+            rh.insert(
+                axum_header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            rh.insert(
+                axum_header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            let safe_name: String = filename
+                .chars()
+                .map(|c| {
+                    if c == '"' || c == '\\' || c.is_control() {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
+            {
+                rh.insert(axum_header::CONTENT_DISPOSITION, cd);
+            }
+            Ok((StatusCode::OK, rh, bytes).into_response())
+        }
+    }
+}
+
+async fn veco_react_patch(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, patch_id)): Path<(String, String)>,
+    Json(req): Json<ReactReq>,
+) -> BffResult<Json<GitPatch>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let patch_id = decode_percent(&patch_id);
+    Ok(Json(
+        state
+            .backend
+            .react_patch(&id, &repo, &patch_id, &req)
+            .await?,
+    ))
+}
+
+async fn veco_patch_readiness(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, patch_id)): Path<(String, String)>,
+) -> BffResult<Json<PatchReadiness>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let patch_id = decode_percent(&patch_id);
+    Ok(Json(
+        state.backend.patch_readiness(&id, &repo, &patch_id).await?,
+    ))
+}
+
+async fn veco_patch_suggested_reviewers(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, patch_id)): Path<(String, String)>,
+) -> BffResult<Json<Vec<ReviewerSuggestion>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let patch_id = decode_percent(&patch_id);
+    Ok(Json(
+        state
+            .backend
+            .patch_suggested_reviewers(&id, &repo, &patch_id)
+            .await?,
+    ))
 }
 
 async fn veco_patches(
@@ -6793,19 +7003,456 @@ impl VecoBackend {
         repo: &str,
         req: &CreatePatchReq,
     ) -> BffResult<ActionResult> {
+        require_repo_path(repo)?;
         let path = format!("/api/v1/veco/repo/{}/-/patches", encode_path_segments(repo));
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "title": req.title,
             "body": req.body,
+            "description": req.body,
             "head": req.head_branch,
+            "head_branch": req.head_branch,
             "base": req.base_branch,
+            "base_branch": req.base_branch,
+            "labels": req.labels,
+            "draft": req.draft,
         });
+        if let Some(hr) = req
+            .head_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            require_repo_path(hr)?;
+            body["head_repo"] = serde_json::Value::String(hr.to_owned());
+        }
         let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
         Ok(ActionResult {
             ok: true,
             message: "patch opened".to_owned(),
             redirect: None,
         })
+    }
+
+    pub async fn repo_forks(
+        &self,
+        caller: &Identity,
+        repo: &str,
+    ) -> BffResult<Vec<GitRepoSummary>> {
+        require_repo_path(repo)?;
+        let path = format!("/api/v1/veco/repo/{}/-/forks", encode_path_segments(repo));
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let raw = if val.is_array() {
+            val.as_array().cloned().unwrap_or_default()
+        } else {
+            let from_forks = arr_from(Some(val.clone()), "forks");
+            if !from_forks.is_empty() {
+                from_forks
+            } else {
+                arr_from(Some(val), "repos")
+            }
+        };
+        Ok(raw
+            .into_iter()
+            .map(|r| parse_repo_summary(r, caller.user.as_deref()))
+            .collect())
+    }
+
+    pub async fn repo_templates(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        git_ref: Option<&str>,
+    ) -> BffResult<RepoTemplates> {
+        require_repo_path(repo)?;
+        let mut path = format!(
+            "/api/v1/veco/repo/{}/-/templates",
+            encode_path_segments(repo)
+        );
+        if let Some(r) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("?rev=");
+            path.push_str(&encode_segment(r));
+        }
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let parse_list = |key: &str| -> Vec<RepoTemplate> {
+            val.get(key)
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|t| RepoTemplate {
+                            name: s(t, "name"),
+                            about: s(t, "about"),
+                            title: s(t, "title"),
+                            labels: s_arr(t.get("labels")),
+                            body: s(t, "body"),
+                            path: s(t, "path"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Ok(RepoTemplates {
+            issue_templates: parse_list("issue_templates"),
+            patch_templates: parse_list("patch_templates"),
+        })
+    }
+
+    pub async fn lfs_locks(&self, caller: &Identity, repo: &str) -> BffResult<Vec<LfsLockInfo>> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/lfs/locks",
+            encode_path_segments(repo)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_lfs_locks(val))
+    }
+
+    pub async fn lfs_download(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        oid: &str,
+        size: u64,
+    ) -> BffResult<UpstreamAssetResponse> {
+        require_repo_path(repo)?;
+        let oid = oid.trim().to_ascii_lowercase();
+        if oid.len() != 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(BffError::bad_request("invalid Git LFS SHA-256 OID"));
+        }
+        let batch_body = serde_json::to_vec(&serde_json::json!({
+            "operation": "download",
+            "transfers": ["basic"],
+            "objects": [{ "oid": oid, "size": size }],
+        }))
+        .map_err(|e| BffError::internal(format!("failed to encode LFS batch request: {e}")))?;
+
+        let batch_path = format!("/{}.git/info/lfs/objects/batch", encode_path_segments(repo));
+        let batch_val = self.post_lfs_batch(&batch_path, caller, batch_body).await?;
+
+        let obj = batch_val
+            .get("objects")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .ok_or_else(|| BffError::not_found("LFS object not found in batch response"))?;
+        if let Some(err) = obj.get("error") {
+            let code = err.get("code").and_then(|c| c.as_u64()).unwrap_or(404) as u16;
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("LFS object download failed");
+            return Err(BffError::from_upstream_response(
+                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+                msg,
+            ));
+        }
+        let dl = obj
+            .get("actions")
+            .and_then(|a| a.get("download"))
+            .ok_or_else(|| BffError::not_found("LFS object has no download action"))?;
+        let href = dl
+            .get("href")
+            .and_then(|h| h.as_str())
+            .filter(|h| h.starts_with("http://") || h.starts_with("https://"))
+            .ok_or_else(|| BffError::upstream("invalid LFS download URL"))?;
+        let extra_headers: Vec<(String, String)> = dl
+            .get("header")
+            .and_then(|h| h.as_object())
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if extra_headers.is_empty() {
+            return Ok(UpstreamAssetResponse::Redirect(href.to_owned()));
+        }
+
+        let mut req = self.http.get(href);
+        for (k, v) in &extra_headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| BffError::upstream(format!("LFS object fetch failed: {e}")))?;
+        let st = res.status();
+        let ct = res
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = res
+            .bytes()
+            .await
+            .map_err(|e| BffError::upstream(format!("LFS object read failed: {e}")))?;
+        if !st.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(BffError::from_upstream_response(st, &text));
+        }
+        Ok(UpstreamAssetResponse::Bytes {
+            bytes,
+            content_type: ct,
+        })
+    }
+
+    async fn post_lfs_batch(
+        &self,
+        batch_path: &str,
+        caller: &Identity,
+        body: Vec<u8>,
+    ) -> BffResult<serde_json::Value> {
+        const LFS_MIME: &str = "application/vnd.git-lfs+json";
+        let hdrs = self.build_headers(caller, Some(LFS_MIME)).await;
+        let not_configured_msg = "Git LFS backend is not configured for this repository; use 'View raw pointer' to inspect the pointer file";
+
+        let raw_bytes = if let Some(base) = &self.http_url {
+            let url = format!("{}{}", base.trim_end_matches('/'), batch_path);
+            let mut req = self
+                .http
+                .post(&url)
+                .header(reqwest::header::ACCEPT, LFS_MIME);
+            for (k, v) in &hdrs {
+                if !k.eq_ignore_ascii_case("accept") {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+            }
+            let res = req
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("LFS batch request failed: {e}")))?;
+            let st = res.status();
+            let bytes = res
+                .bytes()
+                .await
+                .map_err(|e| BffError::upstream(format!("LFS batch read failed: {e}")))?;
+            if st == StatusCode::NOT_FOUND {
+                return Err(BffError::not_found(not_configured_msg));
+            }
+            if !st.is_success() {
+                let text = String::from_utf8_lossy(&bytes);
+                return Err(BffError::from_upstream_response(st, &text));
+            }
+            bytes
+        } else {
+            let sock = self
+                .socket_path
+                .as_ref()
+                .ok_or_else(|| BffError::internal("VECO_SOCKET or VECO_URL must be configured"))?;
+            let stream = UnixStream::connect(sock).await.map_err(|e| {
+                BffError::upstream(format!("failed to connect to {}: {e}", sock.display()))
+            })?;
+            let io = TokioIo::new(stream);
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+                .await
+                .map_err(|e| BffError::upstream(format!("veco UDS handshake failed: {e}")))?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(batch_path)
+                .header(header::HOST, "veco.local")
+                .header(header::ACCEPT, LFS_MIME)
+                .header(header::CONTENT_LENGTH, body.len());
+            for (k, v) in &hdrs {
+                if !k.eq_ignore_ascii_case("accept") {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+            }
+            let req = builder
+                .body(Full::new(Bytes::from(body.clone())))
+                .map_err(|e| BffError::internal(format!("failed to build LFS UDS request: {e}")))?;
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| BffError::upstream(format!("veco UDS LFS request failed: {e}")))?;
+            let status = resp.status();
+            if status.is_redirection()
+                && let Some(loc) = resp
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            {
+                let res = self
+                    .http
+                    .post(loc)
+                    .header(reqwest::header::CONTENT_TYPE, LFS_MIME)
+                    .header(reqwest::header::ACCEPT, LFS_MIME)
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        BffError::upstream(format!("LFS redirect batch request failed: {e}"))
+                    })?;
+                let st = res.status();
+                let bytes = res
+                    .bytes()
+                    .await
+                    .map_err(|e| BffError::upstream(format!("LFS batch read failed: {e}")))?;
+                if st == StatusCode::NOT_FOUND {
+                    return Err(BffError::not_found(not_configured_msg));
+                }
+                if !st.is_success() {
+                    let text = String::from_utf8_lossy(&bytes);
+                    return Err(BffError::from_upstream_response(st, &text));
+                }
+                bytes
+            } else {
+                let bytes = resp
+                    .into_body()
+                    .collect()
+                    .await
+                    .map_err(|e| BffError::upstream(format!("veco UDS LFS read failed: {e}")))?
+                    .to_bytes();
+                let st = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                if st == StatusCode::NOT_FOUND {
+                    return Err(BffError::not_found(not_configured_msg));
+                }
+                if !st.is_success() {
+                    let text = String::from_utf8_lossy(&bytes);
+                    return Err(BffError::from_upstream_response(st, &text));
+                }
+                bytes
+            }
+        };
+
+        serde_json::from_slice(&raw_bytes)
+            .map_err(|e| BffError::upstream(format!("invalid LFS batch JSON response: {e}")))
+    }
+
+    pub async fn react_issue(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        issue_id: &str,
+        req: &ReactReq,
+    ) -> BffResult<GitIssue> {
+        require_repo_path(repo)?;
+        let emoji = req.emoji.trim();
+        if emoji.is_empty() {
+            return Err(BffError::bad_request("reaction emoji is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/issues/react",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({
+            "id": issue_id,
+            "comment_id": req.comment_id,
+            "emoji": emoji,
+            "add": req.add,
+        });
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(parse_issue_item(&val))
+    }
+
+    pub async fn react_patch(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        patch_id: &str,
+        req: &ReactReq,
+    ) -> BffResult<GitPatch> {
+        require_repo_path(repo)?;
+        let emoji = req.emoji.trim();
+        if emoji.is_empty() {
+            return Err(BffError::bad_request("reaction emoji is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/react",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({
+            "id": patch_id,
+            "comment_id": req.comment_id,
+            "emoji": emoji,
+            "add": req.add,
+        });
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(parse_patch_item(&val, &[]))
+    }
+
+    pub async fn patch_readiness(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        id: &str,
+    ) -> BffResult<PatchReadiness> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/readiness?id={}",
+            encode_path_segments(repo),
+            encode_segment(id)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let items = val
+            .get("items")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|it| PatchReadinessItem {
+                        key: s(it, "key"),
+                        detail: s(it, "detail"),
+                        required: it.get("required").and_then(|b| b.as_bool()).unwrap_or(true),
+                        passed: it.get("passed").and_then(|b| b.as_bool()).unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PatchReadiness {
+            ready: val.get("ready").and_then(|b| b.as_bool()).unwrap_or(false),
+            items,
+            require_codeowners: val
+                .get("require_codeowners")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            codeowners_satisfied: val
+                .get("codeowners_satisfied")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            matched_codeowners: s_arr(val.get("matched_codeowners")),
+            missing_codeowners: s_arr(val.get("missing_codeowners")),
+        })
+    }
+
+    pub async fn patch_suggested_reviewers(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        id: &str,
+    ) -> BffResult<Vec<ReviewerSuggestion>> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/reviewers/suggest?id={}",
+            encode_path_segments(repo),
+            encode_segment(id)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        let rows = arr_from(Some(val), "reviewers");
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let username = s(&r, "username");
+                if username.is_empty() {
+                    return None;
+                }
+                Some(ReviewerSuggestion {
+                    username,
+                    commit_count: r.get("commit_count").and_then(|n| n.as_u64()).unwrap_or(0),
+                    score: r.get("score").and_then(|n| n.as_u64()).unwrap_or(0),
+                    is_codeowner: r
+                        .get("is_codeowner")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false),
+                    reason: s(&r, "reason"),
+                })
+            })
+            .collect())
     }
 
     pub async fn patch_mergeable(
@@ -8808,6 +9455,7 @@ impl VecoBackend {
             "require_approvals": req.require_approvals,
             "require_ci": req.require_ci,
             "require_signed_commits": req.require_signed_commits,
+            "require_codeowners": req.require_codeowners,
         });
         let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
         Ok(ActionResult {
@@ -11396,6 +12044,52 @@ fn opt_str_field(v: &serde_json::Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn parse_reactions(v: &serde_json::Value) -> BTreeMap<String, Vec<String>> {
+    v.get("reactions")
+        .and_then(|m| m.as_object())
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, users)| {
+                    let list = s_arr(Some(users));
+                    (!list.is_empty()).then_some((k.clone(), list))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_lfs_locks(val: serde_json::Value) -> Vec<LfsLockInfo> {
+    let items = if val.is_array() {
+        val.as_array().cloned().unwrap_or_default()
+    } else {
+        arr_from(Some(val), "locks")
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let path = s(&item, "path");
+            if path.is_empty() {
+                return None;
+            }
+            let owner = item
+                .get("owner")
+                .and_then(|o| {
+                    o.get("name")
+                        .and_then(|n| n.as_str())
+                        .or_else(|| o.as_str())
+                })
+                .unwrap_or_default()
+                .to_owned();
+            Some(LfsLockInfo {
+                id: s(&item, "id"),
+                path,
+                locked_at: ts_field(&item, &["locked_at", "created_at"]),
+                owner,
+            })
+        })
+        .collect()
+}
+
 fn parse_issue_item(i: &serde_json::Value) -> GitIssue {
     let body = {
         let b = s(i, "body");
@@ -11415,6 +12109,7 @@ fn parse_issue_item(i: &serde_json::Value) -> GitIssue {
                         body: cb,
                         created_at: s(c, "created_at"),
                         edited_at: opt_str_field(c, "edited_at"),
+                        reactions: parse_reactions(c),
                     }
                 })
                 .collect()
@@ -11435,6 +12130,7 @@ fn parse_issue_item(i: &serde_json::Value) -> GitIssue {
         pinned: i.get("pinned").and_then(|b| b.as_bool()).unwrap_or(false),
         locked: i.get("locked").and_then(|b| b.as_bool()).unwrap_or(false),
         comments,
+        reactions: parse_reactions(i),
         created_at: s(i, "created_at"),
         updated_at: s(i, "updated_at"),
     }
@@ -11526,6 +12222,7 @@ fn parse_patch_item(p: &serde_json::Value, repo_checks: &[CiCheck]) -> GitPatch 
                     body: cb,
                     created_at: ts_field(c, &["created_at", "timestamp"]),
                     edited_at: opt_str_field(c, "edited_at"),
+                    reactions: parse_reactions(c),
                 });
             }
         }
@@ -11578,11 +12275,14 @@ fn parse_patch_item(p: &serde_json::Value, repo_checks: &[CiCheck]) -> GitPatch 
         author: s(p, "author"),
         head_branch: s(p, "head_branch"),
         base_branch: s(p, "base_branch"),
+        head_repo_uuid: opt_str_field(p, "head_repo_uuid"),
+        head_repo_path: opt_str_field(p, "head_repo_path"),
         labels: s_arr(p.get("labels")),
         milestone: opt_str_field(p, "milestone"),
         locked: p.get("locked").and_then(|b| b.as_bool()).unwrap_or(false),
         reviews,
         comments,
+        reactions: parse_reactions(p),
         checks,
         files: p
             .get("files")
@@ -11649,6 +12349,10 @@ fn parse_branch_protections(rec: &serde_json::Value) -> Vec<BranchProtection> {
                         .unwrap_or(false),
                     require_signed_commits: b
                         .get("require_signed_commits")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false),
+                    require_codeowners: b
+                        .get("require_codeowners")
                         .and_then(|x| x.as_bool())
                         .unwrap_or(false),
                 })
@@ -13939,6 +14643,7 @@ mod tests {
                             require_approvals: 1,
                             require_ci: false,
                             require_signed_commits: true,
+                            require_codeowners: false,
                         },
                     )
                     .await
@@ -14640,6 +15345,524 @@ mod tests {
         assert!(log.iter().any(|(m, k, v)| {
             m == "GET" && k == "graph" && v["rev"] == "all" && v["revset"] == "heads(all())"
         }));
+
+        bff_srv.abort();
+        up_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn router_wires_phase3_forge_routes_and_auth_guards() {
+        use axum::routing::{get, post};
+        use halo_plugin::bff::HostAuth;
+        use tokio::sync::Mutex;
+
+        struct MockAuth;
+        impl HostAuth for MockAuth {
+            fn resolve_identity(&self, headers: &HeaderMap) -> Identity {
+                let user = headers
+                    .get("x-test-user")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                Identity {
+                    user,
+                    roles: BTreeSet::new(),
+                }
+            }
+            fn check_same_origin(&self, _headers: &HeaderMap) -> BffResult<()> {
+                Ok(())
+            }
+            fn verify_csrf(&self, _headers: &HeaderMap) -> bool {
+                true
+            }
+        }
+
+        let captured: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let cap_patch = Arc::clone(&captured);
+        let cap_bp = Arc::clone(&captured);
+        let cap_ir = Arc::clone(&captured);
+        let cap_pr = Arc::clone(&captured);
+        let cap_tpl = Arc::clone(&captured);
+
+        let upstream = Router::new()
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/forks",
+                get(|| async {
+                    Json(serde_json::json!([
+                        {
+                            "path": "bob/demo",
+                            "default_branch": "main",
+                            "description": "Bob's fork",
+                            "private": false
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_patch);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "patches".into(), body));
+                        Json(serde_json::json!({ "id": "p9", "number": 9 }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/branch-protections",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_bp);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "branch-protections".into(), body));
+                        Json(serde_json::json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/readiness",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "ready": false,
+                        "items": [{ "key": "codeowners", "detail": "CODEOWNERS approval", "required": true, "passed": false }],
+                        "require_codeowners": true,
+                        "codeowners_satisfied": false,
+                        "matched_codeowners": ["alice", "carol"],
+                        "missing_codeowners": ["carol"]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/reviewers/suggest",
+                get(|| async {
+                    Json(serde_json::json!([
+                        { "username": "carol", "commit_count": 3, "is_codeowner": true },
+                        { "username": "dave", "commit_count": 5, "is_codeowner": false }
+                    ]))
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/templates",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let cap = Arc::clone(&cap_tpl);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("GET".into(), "templates".into(), serde_json::json!(q)));
+                        Json(serde_json::json!({
+                            "issue_templates": [{
+                                "name": "Bug",
+                                "about": "Report a bug",
+                                "title": "bug: ",
+                                "labels": ["bug"],
+                                "body": "Steps to reproduce",
+                                "path": ".veco/ISSUE_TEMPLATE/bug.md"
+                            }],
+                            "patch_templates": [{
+                                "name": "Feature",
+                                "about": "Feature PR",
+                                "title": "feat: ",
+                                "labels": ["enhancement"],
+                                "body": "## Changes",
+                                "path": ".veco/PATCH_TEMPLATE.md"
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/issues/react",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_ir);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "issues/react".into(), body));
+                        Json(serde_json::json!({
+                            "id": "i1",
+                            "number": 1,
+                            "title": "Sample issue",
+                            "state": "open",
+                            "author": "alice",
+                            "created_at": "2026-04-01T00:00:00Z",
+                            "reactions": { "+1": ["alice"] },
+                            "comments": [{
+                                "id": "c1",
+                                "author": "bob",
+                                "body": "hello",
+                                "created_at": "2026-04-01T01:00:00Z",
+                                "reactions": { "rocket": ["alice"] }
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/react",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_pr);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "patches/react".into(), body));
+                        Json(serde_json::json!({
+                            "id": "p1",
+                            "number": 1,
+                            "title": "Cross-fork PR",
+                            "state": "open",
+                            "author": "bob",
+                            "head_branch": "feat/x",
+                            "base_branch": "main",
+                            "head_repo_path": "bob/demo",
+                            "created_at": "2026-04-01T00:00:00Z",
+                            "reactions": { "heart": ["alice"] }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/lfs/locks",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "locks": [{
+                            "id": "lk1",
+                            "path": "assets/data.bin",
+                            "locked_at": "2026-04-01T12:00:00Z",
+                            "owner": { "name": "alice" }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/rawlocks/-/lfs/locks",
+                get(|| async {
+                    Json(serde_json::json!([
+                        {
+                            "id": "lk2",
+                            "path": "weights.safetensors",
+                            "locked_at": "2026-04-02T00:00:00Z",
+                            "owner": { "name": "bob" }
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/alice/demo.git/info/lfs/objects/batch",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let oid = body["objects"][0]["oid"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let size = body["objects"][0]["size"].as_u64().unwrap_or(0);
+                    Json(serde_json::json!({
+                        "transfer": "basic",
+                        "objects": [{
+                            "oid": oid,
+                            "size": size,
+                            "actions": {
+                                "download": {
+                                    "href": "https://lfs.example.invalid/objects/test-blob"
+                                }
+                            }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/alice/nolfs.git/info/lfs/objects/batch",
+                post(|| async { (StatusCode::NOT_FOUND, "Git LFS backend not configured") }),
+            );
+
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_srv = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let host = Arc::new(BffHost {
+            app_id: "halo-test".to_owned(),
+            mode_is_fixture: true,
+            http: reqwest::Client::new(),
+            cache: BffCache::new(Duration::from_secs(60), 64),
+            auth: Arc::new(MockAuth),
+        });
+        let plugin = VecoPlugin::new(VecoPluginConfig {
+            socket_path: None,
+            http_url: Some(format!("http://{up_addr}")),
+            ..Default::default()
+        });
+        let router = plugin.router(host).unwrap();
+
+        let bff_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bff_addr = bff_listener.local_addr().unwrap();
+        let bff_srv = tokio::spawn(async move {
+            let _ = axum::serve(bff_listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{bff_addr}");
+        let repo_enc = "alice%2Fdemo";
+
+        // 1. GET /forks
+        let forks: Vec<GitRepoSummary> = client
+            .get(format!("{base}/bff/v1/veco/repo/{repo_enc}/forks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(forks.len(), 1);
+        assert_eq!(forks[0].full_name, "bob/demo");
+
+        // 2. POST /patches forwards head_repo
+        let r_patch = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/patches"))
+            .header("x-test-user", "bob")
+            .json(&serde_json::json!({
+                "title": "From fork",
+                "body": "desc",
+                "head_branch": "feat/x",
+                "base_branch": "main",
+                "head_repo": "bob/demo",
+                "labels": ["enhancement"],
+                "draft": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_patch.status(), 200);
+
+        // 3. POST /branch-protections forwards require_codeowners
+        let r_bp = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/branch-protections"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "branch_pattern": "main",
+                "block_force_push": true,
+                "require_approvals": 1,
+                "require_ci": true,
+                "require_signed_commits": false,
+                "require_codeowners": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bp.status(), 200);
+
+        // 4. GET readiness & suggested-reviewers
+        let readiness: PatchReadiness = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/patches/p1/readiness"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(readiness.require_codeowners);
+        assert!(!readiness.codeowners_satisfied);
+        assert_eq!(readiness.matched_codeowners, vec!["alice", "carol"]);
+        assert_eq!(readiness.missing_codeowners, vec!["carol"]);
+
+        let reviewers: Vec<ReviewerSuggestion> = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/patches/p1/suggested-reviewers"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reviewers.len(), 2);
+        assert!(reviewers[0].is_codeowner);
+        assert!(!reviewers[1].is_codeowner);
+
+        // 5. GET /templates?ref=main
+        let tpls: RepoTemplates = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/templates?ref=main"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tpls.issue_templates.len(), 1);
+        assert_eq!(tpls.patch_templates.len(), 1);
+        assert_eq!(tpls.issue_templates[0].name, "Bug");
+
+        // 6. POST /issues/{id}/react & /patches/{id}/react require auth
+        let unauth_ir = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/issues/i1/react"
+            ))
+            .json(&serde_json::json!({ "emoji": "+1", "add": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_ir.status(), 401);
+
+        let unauth_pr = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/patches/p1/react"
+            ))
+            .json(&serde_json::json!({ "emoji": "heart", "add": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_pr.status(), 401);
+
+        let reacted_issue: GitIssue = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/issues/i1/react"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "comment_id": "c1", "emoji": "rocket", "add": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reacted_issue.reactions.get("+1").unwrap(), &vec!["alice"]);
+        assert_eq!(
+            reacted_issue.comments[0].reactions.get("rocket").unwrap(),
+            &vec!["alice"]
+        );
+
+        let reacted_patch: GitPatch = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/patches/p1/react"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "emoji": "heart", "add": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reacted_patch.head_repo_path.as_deref(), Some("bob/demo"));
+        assert_eq!(
+            reacted_patch.reactions.get("heart").unwrap(),
+            &vec!["alice"]
+        );
+
+        // 7. GET /lfs/locks parses both { "locks": [...] } and bare array
+        let locks_obj: Vec<LfsLockInfo> = client
+            .get(format!("{base}/bff/v1/veco/repo/{repo_enc}/lfs/locks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(locks_obj.len(), 1);
+        assert_eq!(locks_obj[0].owner, "alice");
+        assert_eq!(locks_obj[0].path, "assets/data.bin");
+
+        let locks_arr: Vec<LfsLockInfo> = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Frawlocks/lfs/locks"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(locks_arr.len(), 1);
+        assert_eq!(locks_arr[0].owner, "bob");
+        assert_eq!(locks_arr[0].path, "weights.safetensors");
+
+        // 8. GET /lfs/download resolves LFS batch redirect, validates OID, and handles unconfigured backend
+        let valid_oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+        let no_redirect = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let lfs_dl = no_redirect
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/lfs/download?oid={valid_oid}&size=4096&name=model.bin"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lfs_dl.status(), 307);
+        assert_eq!(
+            lfs_dl
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://lfs.example.invalid/objects/test-blob")
+        );
+
+        let bad_oid_dl = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/lfs/download?oid=not-a-sha&size=10"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_oid_dl.status(), 400);
+
+        let nolfs_dl = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fnolfs/lfs/download?oid={valid_oid}&size=10"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(nolfs_dl.status(), 404);
+
+        // 9. Invalid repo path rejected
+        let bad_react = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/alice%2F..%2Fevil/issues/i1/react"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "emoji": "+1", "add": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_react.status(), 400);
+
+        let log = captured.lock().await;
+        assert!(
+            log.iter()
+                .any(|(m, k, v)| m == "POST" && k == "patches" && v["head_repo"] == "bob/demo")
+        );
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST" && k == "branch-protections" && v["require_codeowners"] == true
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "issues/react"
+                && v["id"] == "i1"
+                && v["comment_id"] == "c1"
+                && v["emoji"] == "rocket"
+                && v["add"] == true
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "patches/react"
+                && v["id"] == "p1"
+                && v["emoji"] == "heart"
+                && v["add"] == true
+        }));
+        assert!(
+            log.iter()
+                .any(|(m, k, v)| m == "GET" && k == "templates" && v["rev"] == "main")
+        );
 
         bff_srv.abort();
         up_srv.abort();
