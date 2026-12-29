@@ -408,7 +408,12 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                             class: "clone-copy-btn",
                             title: "Copy",
                             onclick: move |_| {
-                                copy_with_feedback(&copy_val, on_flash, "Copied clone URL");
+                                let msg = if tab() == "radicle" {
+                                    "Copied Radicle clone command"
+                                } else {
+                                    "Copied clone URL"
+                                };
+                                copy_with_feedback(&copy_val, on_flash, msg);
                             },
                             Icon { name: "copy".to_owned(), size: 14 }
                         }
@@ -485,12 +490,18 @@ fn RepoRightSidebar(
     let mut open_badges = use_signal(|| false);
 
     let releases = store.read().releases.data().cloned().unwrap_or_default();
-    let rad_seeds = store
+    let rad_state = store.read().radicle.data().cloned();
+    let rad_global = store
         .read()
         .overview
         .data()
-        .map(|o| o.radicle_status.seeds.clone())
-        .unwrap_or_default();
+        .map(|o| {
+            (
+                o.radicle_online || o.radicle_status.node_online,
+                o.radicle_status.seeds.len(),
+            )
+        })
+        .unwrap_or((false, 0));
 
     let run_side_search = {
         let c = transport.clone();
@@ -646,8 +657,22 @@ fn RepoRightSidebar(
                     let rid_copy = rid.clone();
                     let clone_cmd = format!("rad clone {rid}");
                     let clone_copy = clone_cmd.clone();
-                    let seeds_n = rad_seeds.len();
-                    let pct = if seeds_n > 0 { 100 } else { 0 };
+                    let node_online = rad_state
+                        .as_ref()
+                        .map(|s| s.node_online)
+                        .unwrap_or(rad_global.0);
+                    let (synced_n, total_n) = match rad_state.as_ref() {
+                        Some(s) if s.total_seeds > 0 => (s.synced_seeds, s.total_seeds),
+                        _ => (0, rad_global.1),
+                    };
+                    let pct = (synced_n * 100).checked_div(total_n).unwrap_or(0);
+                    let dot_class = if !node_online {
+                        "sidebar-dot sidebar-dot-warn"
+                    } else if total_n == 0 || synced_n > 0 {
+                        "sidebar-dot sidebar-dot-ok"
+                    } else {
+                        "sidebar-dot sidebar-dot-warn"
+                    };
                     rsx! {
                         section {
                             class: if open_rad() { "sidebar-section" } else { "sidebar-section sidebar-closed" },
@@ -655,16 +680,21 @@ fn RepoRightSidebar(
                                 class: "sidebar-head sidebar-toggle",
                                 onclick: move |_| open_rad.set(!open_rad()),
                                 Icon { name: "radicle".to_owned(), size: 15 }
-                                span { class: "sidebar-dot sidebar-dot-ok" }
+                                span { class: "{dot_class}", title: if node_online { "Node online" } else { "Node offline" } }
                                 span { class: "sidebar-title", "Radicle" }
                                 span { class: "sidebar-arrow", Icon { name: "chevron-down".to_owned(), size: 14 } }
                             }
                             div { class: "sidebar-body",
                                 div { class: "sidebar-row",
+                                    span { class: "sidebar-key", "Node" }
+                                    span { class: "sidebar-value", if node_online { "Online" } else { "Offline" } }
+                                }
+                                div { class: "sidebar-row",
                                     span { class: "sidebar-key", "ID" }
                                     button {
                                         r#type: "button",
                                         class: "sidebar-copy",
+                                        title: "{rid}",
                                         onclick: move |_| {
                                             copy_with_feedback(&rid_copy, on_flash, "RID copied");
                                         },
@@ -672,12 +702,12 @@ fn RepoRightSidebar(
                                         Icon { name: "copy".to_owned(), size: 12 }
                                     }
                                 }
-                                if seeds_n > 0 {
+                                if total_n > 0 {
                                     div { class: "sidebar-row",
                                         span { class: "sidebar-key", "Seeds" }
                                         span { class: "sidebar-seeds",
                                             span { class: "sidebar-bar", span { style: "width:{pct}%" } }
-                                            span { "{seeds_n}/{seeds_n}" }
+                                            span { "{synced_n}/{total_n}" }
                                         }
                                     }
                                 }
@@ -705,10 +735,8 @@ fn RepoRightSidebar(
                                     span { class: "sidebar-key", "" }
                                     a {
                                         class: "sidebar-more",
-                                        href: "https://app.radicle.xyz/nodes/seed.radicle.garden/{rid}",
-                                        target: "_blank",
-                                        rel: "noopener",
-                                        "Open in explorer ↗"
+                                        href: "/radicle/{rid}",
+                                        "Open in explorer →"
                                     }
                                 }
                             }

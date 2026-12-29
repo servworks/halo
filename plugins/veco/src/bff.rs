@@ -22,9 +22,13 @@ use crate::protocol::{
     GraphRef, IssueComment, KnownHostEntry, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq,
     MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam,
     PatchFileDiff, PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq,
-    RadicleConnectPeerReq, RadicleDelegateReq, RadicleFetchExternalReq, RadicleFollowEntryView,
-    RadicleFollowPeerReq, RadicleGlobalStatus, RadicleNodeDetails, RadiclePeerNidReq,
-    RadiclePeerSessionView, RadicleRepoState, RadicleSeedExternalReq, RadicleSeededRepoView,
+    RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView, RadicleExternalCommit,
+    RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
+    RadicleFollowPeerReq, RadicleGlobalStatus, RadicleHeartwoodCommentView,
+    RadicleHeartwoodIssueView, RadicleHeartwoodPatchView, RadicleHeartwoodReviewView,
+    RadicleHeartwoodRevisionView, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
+    RadicleProposalActionReq, RadicleRemoteView, RadicleRepoSeedStatusView, RadicleRepoState,
+    RadicleRoutingEntryView, RadicleSeedExternalReq, RadicleSeededRepoView, RadicleThresholdReq,
     ReleaseAsset, ReleaseLink, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
     RepoBookChapter, RepoCollaborator, RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse,
     RepoSettingsView, RepoTreeView, RepoWebhook, RestoreTrashReq, ReviewPatchReq, SaveFileReq,
@@ -398,7 +402,33 @@ impl HaloBffPlugin for VecoPlugin {
                 "/bff/v1/veco/repo/{repo}/radicle/delegates",
                 post(veco_radicle_delegates),
             )
+            .route(
+                "/bff/v1/veco/repo/{repo}/radicle/threshold",
+                post(veco_radicle_threshold),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/radicle/proposals",
+                post(veco_radicle_proposals),
+            )
             .route("/bff/v1/veco/radicle/node", get(veco_radicle_node))
+            .route("/bff/v1/veco/radicle/routing", get(veco_radicle_routing))
+            .route("/bff/v1/veco/radicle/debug", get(veco_radicle_debug))
+            .route(
+                "/bff/v1/veco/radicle/repos/{rid}",
+                get(veco_radicle_external_repo),
+            )
+            .route(
+                "/bff/v1/veco/radicle/repos/{rid}/tree",
+                get(veco_radicle_external_tree),
+            )
+            .route(
+                "/bff/v1/veco/radicle/repos/{rid}/blob",
+                get(veco_radicle_external_blob),
+            )
+            .route(
+                "/bff/v1/veco/radicle/repos/{rid}/import",
+                post(veco_radicle_import_external),
+            )
             .route(
                 "/bff/v1/veco/radicle/seed",
                 post(veco_radicle_seed_external),
@@ -1839,7 +1869,7 @@ async fn veco_set_radicle(
     Ok(Json(
         state
             .backend
-            .set_radicle_publish(&id, &repo, req.value)
+            .set_radicle_publish(&id, &repo, req.value, req.scope.as_deref())
             .await?,
     ))
 }
@@ -1867,12 +1897,145 @@ async fn veco_radicle_delegates(
     ))
 }
 
+async fn veco_radicle_threshold(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<RadicleThresholdReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .radicle_set_threshold(&id, &repo, req.threshold)
+            .await?,
+    ))
+}
+
+async fn veco_radicle_proposals(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<RadicleProposalActionReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.radicle_act_proposal(&id, &repo, &req).await?,
+    ))
+}
+
 async fn veco_radicle_node(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
 ) -> BffResult<Json<RadicleNodeDetails>> {
-    let id = state.host.require_signed_in(&headers)?;
+    let id = state.host.identity(&headers);
     Ok(Json(state.backend.radicle_node_details(&id).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct RadicleRoutingQuery {
+    #[serde(default)]
+    rid: Option<String>,
+    #[serde(default)]
+    nid: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn veco_radicle_routing(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Query(q): Query<RadicleRoutingQuery>,
+) -> BffResult<Json<Vec<RadicleRoutingEntryView>>> {
+    let id = state.host.identity(&headers);
+    Ok(Json(
+        state
+            .backend
+            .radicle_routing(&id, q.rid.as_deref(), q.nid.as_deref(), q.limit)
+            .await?,
+    ))
+}
+
+async fn veco_radicle_debug(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+) -> BffResult<Json<serde_json::Value>> {
+    let id = state.host.require_admin(&headers, "veco")?;
+    Ok(Json(state.backend.radicle_debug(&id).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct RadicleExtRevQuery {
+    #[serde(default)]
+    rev: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+async fn veco_radicle_external_repo(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(rid): Path<String>,
+    Query(q): Query<RadicleExtRevQuery>,
+) -> BffResult<Json<RadicleExternalRepoDetail>> {
+    let id = state.host.identity(&headers);
+    let rid = decode_percent(&rid);
+    Ok(Json(
+        state
+            .backend
+            .radicle_external_repo(&id, &rid, q.rev.as_deref())
+            .await?,
+    ))
+}
+
+async fn veco_radicle_external_tree(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(rid): Path<String>,
+    Query(q): Query<RadicleExtRevQuery>,
+) -> BffResult<Json<Vec<RadicleExternalTreeEntry>>> {
+    let id = state.host.identity(&headers);
+    let rid = decode_percent(&rid);
+    Ok(Json(
+        state
+            .backend
+            .radicle_external_tree(&id, &rid, q.rev.as_deref(), q.path.as_deref().unwrap_or(""))
+            .await?,
+    ))
+}
+
+async fn veco_radicle_external_blob(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(rid): Path<String>,
+    Query(q): Query<RadicleExtRevQuery>,
+) -> BffResult<Json<RadicleExternalBlobView>> {
+    let id = state.host.identity(&headers);
+    let rid = decode_percent(&rid);
+    Ok(Json(
+        state
+            .backend
+            .radicle_external_blob(&id, &rid, q.rev.as_deref(), q.path.as_deref().unwrap_or(""))
+            .await?,
+    ))
+}
+
+async fn veco_radicle_import_external(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(rid): Path<String>,
+    Json(req): Json<RadicleImportExternalReq>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
+    let rid = decode_percent(&rid);
+    Ok(Json(
+        state
+            .backend
+            .radicle_import_external(&id, &rid, &req)
+            .await?,
+    ))
 }
 
 async fn veco_radicle_seed_external(
@@ -1880,7 +2043,7 @@ async fn veco_radicle_seed_external(
     headers: HeaderMap,
     Json(req): Json<RadicleSeedExternalReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_seed_external(&id, &req).await?))
 }
 
@@ -1889,7 +2052,7 @@ async fn veco_radicle_unseed_external(
     headers: HeaderMap,
     Path(rid): Path<String>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     let rid = decode_percent(&rid);
     Ok(Json(
         state.backend.radicle_unseed_external(&id, &rid).await?,
@@ -1901,7 +2064,7 @@ async fn veco_radicle_fetch_rid(
     headers: HeaderMap,
     Json(req): Json<RadicleFetchExternalReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_fetch_rid(&id, &req).await?))
 }
 
@@ -1910,7 +2073,7 @@ async fn veco_radicle_connect_peer(
     headers: HeaderMap,
     Json(req): Json<RadicleConnectPeerReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_connect_peer(&id, &req).await?))
 }
 
@@ -1919,7 +2082,7 @@ async fn veco_radicle_disconnect_peer(
     headers: HeaderMap,
     Json(req): Json<RadiclePeerNidReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(
         state.backend.radicle_disconnect_peer(&id, &req.nid).await?,
     ))
@@ -1930,7 +2093,7 @@ async fn veco_radicle_follow_peer(
     headers: HeaderMap,
     Json(req): Json<RadicleFollowPeerReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_follow_peer(&id, &req).await?))
 }
 
@@ -1939,7 +2102,7 @@ async fn veco_radicle_unfollow_peer(
     headers: HeaderMap,
     Path(nid): Path<String>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     let nid = decode_percent(&nid);
     Ok(Json(state.backend.radicle_unfollow_peer(&id, &nid).await?))
 }
@@ -1949,7 +2112,7 @@ async fn veco_radicle_block_peer(
     headers: HeaderMap,
     Json(req): Json<RadiclePeerNidReq>,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_block_peer(&id, &req.nid).await?))
 }
 
@@ -1957,7 +2120,7 @@ async fn veco_radicle_announce_inventory(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
 ) -> BffResult<Json<ActionResult>> {
-    let id = state.host.require_mutation(&headers)?;
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_announce_inventory(&id).await?))
 }
 
@@ -6360,16 +6523,38 @@ impl VecoBackend {
         let enc = encode_path_segments(repo);
         let sum_path = format!("/api/v1/veco/repo/{enc}/-/summary");
         let rad_path = format!("/api/v1/veco/repo/{enc}/-/rad");
+        let seeds_path = format!("/api/v1/veco/repo/{enc}/-/rad/seeds");
+        let props_path = format!("/api/v1/veco/repo/{enc}/-/rad/proposals");
         let admin_id = self.service_admin_identity(caller);
-        let (sum_res, rad_res, status_res) = tokio::join!(
+        let (sum_res, rad_res, status_res, seeds_res, props_res) = tokio::join!(
             self.call_json("GET", &sum_path, caller, None),
             self.call_json("GET", &rad_path, caller, None),
             self.call_json("GET", "/api/v1/veco/rad/status", &admin_id, None),
+            self.call_json("GET", &seeds_path, caller, None),
+            self.call_json("GET", &props_path, caller, None),
         );
         let sum = sum_res.unwrap_or_default();
         let rad_detail = rad_res.ok();
         let global = status_res.unwrap_or_default();
-        Ok(parse_radicle_repo_state(&sum, rad_detail.as_ref(), &global))
+        let mut st = parse_radicle_repo_state(&sum, rad_detail.as_ref(), &global);
+        st.repo_seeds = seeds_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        st.proposals = props_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if let Some(accepted) = st.proposals.iter().find(|p| p.state == "accepted") {
+            st.threshold = accepted.threshold.max(1);
+        }
+        st.total_seeds = st.repo_seeds.len();
+        st.synced_seeds = st
+            .repo_seeds
+            .iter()
+            .filter(|s| s.sync_status == "synced")
+            .count();
+        Ok(st)
     }
 
     pub async fn set_radicle_publish(
@@ -6377,6 +6562,7 @@ impl VecoBackend {
         caller: &Identity,
         repo: &str,
         publish: bool,
+        scope: Option<&str>,
     ) -> BffResult<ActionResult> {
         if publish {
             let summary = self.repo_summary(caller, repo).await?;
@@ -6388,7 +6574,11 @@ impl VecoBackend {
             "rad/unpublish"
         };
         let path = format!("/api/v1/veco/repo/{}/-/{op}", encode_path_segments(repo));
-        let body = serde_json::json!({});
+        let body = if publish {
+            serde_json::json!({ "scope": scope })
+        } else {
+            serde_json::json!({})
+        };
         let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
         self.cache.invalidate_all();
         Ok(ActionResult {
@@ -6399,6 +6589,58 @@ impl VecoBackend {
                 "unpublished from Radicle"
             }
             .to_owned(),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_set_threshold(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        threshold: usize,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/rad/threshold",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({ "threshold": threshold });
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        let accepted = val
+            .get("accepted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        Ok(ActionResult {
+            ok: true,
+            message: if accepted {
+                format!("delegate threshold set to {threshold}")
+            } else {
+                format!("proposed delegate threshold {threshold} (awaiting quorum)")
+            },
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_act_proposal(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &RadicleProposalActionReq,
+    ) -> BffResult<ActionResult> {
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/rad/proposals",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({
+            "revision_id": req.revision_id.trim(),
+            "action": req.action.trim(),
+        });
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        let state_str = s(&val, "state");
+        Ok(ActionResult {
+            ok: true,
+            message: format!("proposal {} -> {state_str}", req.action),
             redirect: None,
         })
     }
@@ -6451,30 +6693,293 @@ impl VecoBackend {
     }
 
     pub async fn radicle_node_details(&self, caller: &Identity) -> BffResult<RadicleNodeDetails> {
-        let (status_res, sess_res, repos_res, follow_res) = tokio::join!(
+        let is_signed_in = caller.user.as_deref().is_some_and(|u| !u.is_empty());
+        let (status_res, repos_res, routing_res) = tokio::join!(
             self.call_json("GET", "/api/v1/veco/rad/status", caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/sessions", caller, None),
             self.call_json("GET", "/api/v1/veco/rad/repos", caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/following", caller, None),
+            self.call_json("GET", "/api/v1/veco/rad/routing?limit=100", caller, None),
         );
-        let status = parse_radicle_global_status(&status_res.unwrap_or_default());
-        let sessions: Vec<RadiclePeerSessionView> = sess_res
-            .ok()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let status_val = status_res?;
+        let status = parse_radicle_global_status(&status_val);
         let repos: Vec<RadicleSeededRepoView> = repos_res
             .ok()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
-        let following: Vec<RadicleFollowEntryView> = follow_res
+        let routing: Vec<RadicleRoutingEntryView> = routing_res
             .ok()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+
+        let (sessions, following) = if is_signed_in {
+            let (sess_res, follow_res) = tokio::join!(
+                self.call_json("GET", "/api/v1/veco/rad/sessions", caller, None),
+                self.call_json("GET", "/api/v1/veco/rad/following", caller, None),
+            );
+            (
+                sess_res
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default(),
+                follow_res
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Ok(RadicleNodeDetails {
             status,
             sessions,
             repos,
             following,
+            routing,
+        })
+    }
+
+    pub async fn radicle_routing(
+        &self,
+        caller: &Identity,
+        rid: Option<&str>,
+        nid: Option<&str>,
+        limit: Option<usize>,
+    ) -> BffResult<Vec<RadicleRoutingEntryView>> {
+        let mut qs = vec![format!("limit={}", limit.unwrap_or(100))];
+        if let Some(r) = rid.filter(|x| !x.trim().is_empty()) {
+            qs.push(format!("rid={}", encode_segment(r.trim())));
+        }
+        if let Some(n) = nid.filter(|x| !x.trim().is_empty()) {
+            qs.push(format!("nid={}", encode_segment(n.trim())));
+        }
+        let path = format!("/api/v1/veco/rad/routing?{}", qs.join("&"));
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(serde_json::from_value(val).unwrap_or_default())
+    }
+
+    pub async fn radicle_debug(&self, caller: &Identity) -> BffResult<serde_json::Value> {
+        self.call_json("GET", "/api/v1/veco/rad/debug", caller, None)
+            .await
+    }
+
+    pub async fn radicle_external_repo(
+        &self,
+        caller: &Identity,
+        rid: &str,
+        rev: Option<&str>,
+    ) -> BffResult<RadicleExternalRepoDetail> {
+        let enc_rid = encode_segment(rid.trim());
+        let rev_seg = rev
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("head");
+        let enc_rev = encode_segment(rev_seg);
+        let detail_p = format!("/api/v1/radicle/repos/{enc_rid}");
+        let remotes_p = format!("/api/v1/radicle/repos/{enc_rid}/remotes");
+        let readme_p = format!("/api/v1/radicle/repos/{enc_rid}/readme/{enc_rev}");
+        let tree_p = format!("/api/v1/radicle/repos/{enc_rid}/tree/{enc_rev}");
+        let commits_p = format!("/api/v1/radicle/repos/{enc_rid}/commits?rev={enc_rev}&perPage=30");
+        let issues_p = format!("/api/v1/radicle/repos/{enc_rid}/issues");
+        let patches_p = format!("/api/v1/radicle/repos/{enc_rid}/patches");
+        let seeds_p = format!("/api/v1/veco/rad/repos/{enc_rid}/seeds");
+        let status_p = "/api/v1/veco/rad/status";
+
+        let (
+            detail_res,
+            remotes_res,
+            readme_res,
+            tree_res,
+            commits_res,
+            issues_res,
+            patches_res,
+            seeds_res,
+            status_res,
+        ) = tokio::join!(
+            self.call_json("GET", &detail_p, caller, None),
+            self.call_json("GET", &remotes_p, caller, None),
+            self.call_json("GET", &readme_p, caller, None),
+            self.call_json("GET", &tree_p, caller, None),
+            self.call_json("GET", &commits_p, caller, None),
+            self.call_json("GET", &issues_p, caller, None),
+            self.call_json("GET", &patches_p, caller, None),
+            self.call_json("GET", &seeds_p, caller, None),
+            self.call_json("GET", status_p, caller, None),
+        );
+        let detail = detail_res?;
+        let status = status_res.unwrap_or_default();
+        let proj = detail
+            .get("payloads")
+            .and_then(|p| p.get("xyz.radicle.project"))
+            .and_then(|p| p.get("data"));
+        let name = proj
+            .map(|p| s(p, "name"))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| rid.to_owned());
+        let description = proj.map(|p| s(p, "description")).unwrap_or_default();
+        let default_branch = proj
+            .map(|p| s(p, "defaultBranch"))
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "main".to_owned());
+        let delegates: Vec<String> = detail
+            .get("delegates")
+            .and_then(|d| d.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        item.as_str()
+                            .or_else(|| item.get("id").and_then(|v| v.as_str()))
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let threshold = detail
+            .get("threshold")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as usize;
+        let visibility = detail
+            .get("visibility")
+            .and_then(|v| v.get("type").or(Some(v)))
+            .and_then(|v| v.as_str())
+            .unwrap_or("public")
+            .to_owned();
+        let head = detail
+            .get("head")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned);
+        let seeding = detail.get("seeding").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let local_nid = status
+            .get("nid")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned);
+        let base_host = self
+            .http_url
+            .as_deref()
+            .filter(|u| u.starts_with("http"))
+            .unwrap_or("https://veco.bresilla.com")
+            .trim_end_matches('/');
+        let git_http_url = format!("{base_host}/{rid}.git");
+
+        let readme_val = readme_res.ok();
+        let readme_path = readme_val
+            .as_ref()
+            .and_then(|v| v.get("path"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let readme_content = readme_val
+            .as_ref()
+            .and_then(|v| v.get("content"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+
+        let remotes: Vec<RadicleRemoteView> = remotes_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let tree = parse_radicle_tree(tree_res.ok().as_ref());
+        let commits = parse_radicle_commits(commits_res.ok().as_ref());
+        let issues = parse_radicle_issues(issues_res.ok().as_ref());
+        let patches = parse_radicle_patches(patches_res.ok().as_ref());
+        let seeds: Vec<RadicleRepoSeedStatusView> = seeds_res
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+
+        Ok(RadicleExternalRepoDetail {
+            rid: rid.to_owned(),
+            name,
+            description,
+            default_branch,
+            head,
+            delegates,
+            threshold,
+            visibility,
+            seeding,
+            local_nid,
+            git_http_url,
+            veco_path: None,
+            readme_path,
+            readme_content,
+            remotes,
+            tree,
+            commits,
+            issues,
+            patches,
+            seeds,
+        })
+    }
+
+    pub async fn radicle_external_tree(
+        &self,
+        caller: &Identity,
+        rid: &str,
+        rev: Option<&str>,
+        path: &str,
+    ) -> BffResult<Vec<RadicleExternalTreeEntry>> {
+        let enc_rid = encode_segment(rid.trim());
+        let enc_rev = encode_segment(rev.filter(|s| !s.trim().is_empty()).unwrap_or("head"));
+        let trimmed = path.trim().trim_matches('/');
+        let url = if trimmed.is_empty() {
+            format!("/api/v1/radicle/repos/{enc_rid}/tree/{enc_rev}")
+        } else {
+            format!(
+                "/api/v1/radicle/repos/{enc_rid}/tree/{enc_rev}/{}",
+                encode_path_segments(trimmed)
+            )
+        };
+        let val = self.call_json("GET", &url, caller, None).await?;
+        Ok(parse_radicle_tree(Some(&val)))
+    }
+
+    pub async fn radicle_external_blob(
+        &self,
+        caller: &Identity,
+        rid: &str,
+        rev: Option<&str>,
+        path: &str,
+    ) -> BffResult<RadicleExternalBlobView> {
+        let enc_rid = encode_segment(rid.trim());
+        let enc_rev = encode_segment(rev.filter(|s| !s.trim().is_empty()).unwrap_or("head"));
+        let trimmed = path.trim().trim_matches('/');
+        let url = format!(
+            "/api/v1/radicle/repos/{enc_rid}/blob/{enc_rev}/{}",
+            encode_path_segments(trimmed)
+        );
+        let val = self.call_json("GET", &url, caller, None).await?;
+        Ok(RadicleExternalBlobView {
+            path: s(&val, "path"),
+            rev: s(&val, "rev"),
+            content: s(&val, "content"),
+            size: val.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            binary: val.get("binary").and_then(|v| v.as_bool()).unwrap_or(false),
+        })
+    }
+
+    pub async fn radicle_import_external(
+        &self,
+        caller: &Identity,
+        rid: &str,
+        req: &RadicleImportExternalReq,
+    ) -> BffResult<ActionResult> {
+        let target = req.target_path.trim();
+        if target.is_empty() {
+            return Err(BffError::bad_request("target repository path is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/rad/repos/{}/import",
+            encode_segment(rid.trim())
+        );
+        let body = serde_json::json!({
+            "target_path": target,
+            "private": req.private,
+        });
+        let _ = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(ActionResult {
+            ok: true,
+            message: format!("imported {rid} to {target}"),
+            redirect: Some(format!("/{target}")),
         })
     }
 
@@ -6561,7 +7066,7 @@ impl VecoBackend {
         if addr.is_empty() {
             return Err(BffError::bad_request("peer address is required"));
         }
-        let body = serde_json::json!({ "addr": addr });
+        let body = serde_json::json!({ "addr": addr, "persistent": req.persistent });
         let _ = self
             .call_json("POST", "/api/v1/veco/rad/connect", caller, Some(&body))
             .await?;
@@ -7608,7 +8113,219 @@ fn parse_radicle_global_status(rad_val: &serde_json::Value) -> RadicleGlobalStat
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
         max_storage_bytes: rad_val.get("max_storage_bytes").and_then(|v| v.as_u64()),
+        routing_entries: rad_val
+            .get("routing_entries")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        listen_addrs: s_arr(rad_val.get("listen_addrs")),
+        pinned_repos: s_arr(rad_val.get("pinned_repos")),
     }
+}
+
+fn parse_radicle_tree(val: Option<&serde_json::Value>) -> Vec<RadicleExternalTreeEntry> {
+    let Some(v) = val else {
+        return Vec::new();
+    };
+    let arr = v
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .or_else(|| v.as_array());
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|it| RadicleExternalTreeEntry {
+            name: s(it, "name"),
+            path: s(it, "path"),
+            kind: s_any(it, &["kind", "type"]),
+            oid: s(it, "oid"),
+            size: it.get("size").and_then(|n| n.as_u64()).unwrap_or(0),
+        })
+        .collect()
+}
+
+fn parse_radicle_commits(val: Option<&serde_json::Value>) -> Vec<RadicleExternalCommit> {
+    let Some(items) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|it| {
+            let oid = s_any(it, &["oid", "id"]);
+            let short_oid = {
+                let sh = s(it, "short_oid");
+                if sh.is_empty() {
+                    oid.chars().take(7).collect()
+                } else {
+                    sh
+                }
+            };
+            RadicleExternalCommit {
+                oid,
+                short_oid,
+                subject: s_any(it, &["subject", "summary"]),
+                author_name: s_any(it, &["author_name", "author"]),
+                committed_at: s_any(it, &["committed_at", "authored_at", "timestamp"]),
+            }
+        })
+        .collect()
+}
+
+fn parse_radicle_issues(val: Option<&serde_json::Value>) -> Vec<RadicleHeartwoodIssueView> {
+    let Some(items) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|it| {
+            let state = it
+                .get("state")
+                .and_then(|st| st.get("status").or(Some(st)))
+                .and_then(|v| v.as_str())
+                .unwrap_or("open")
+                .to_owned();
+            let author = it
+                .get("author")
+                .and_then(|a| a.get("id").or(Some(a)))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let comments: Vec<RadicleHeartwoodCommentView> = it
+                .get("discussion")
+                .or_else(|| it.get("comments"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|c| RadicleHeartwoodCommentView {
+                            id: s(c, "id"),
+                            author: c
+                                .get("author")
+                                .and_then(|a| a.get("id").or(Some(a)))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_owned(),
+                            body: s(c, "body"),
+                            timestamp: c.get("timestamp").and_then(|n| n.as_u64()).unwrap_or(0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            RadicleHeartwoodIssueView {
+                id: s(it, "id"),
+                title: s(it, "title"),
+                description: s(it, "description"),
+                state,
+                author,
+                labels: s_arr(it.get("labels")),
+                comments_count: it
+                    .get("comments")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(comments.len()),
+                timestamp: it.get("timestamp").and_then(|n| n.as_u64()).unwrap_or(0),
+                comments,
+            }
+        })
+        .collect()
+}
+
+fn parse_radicle_patches(val: Option<&serde_json::Value>) -> Vec<RadicleHeartwoodPatchView> {
+    let Some(items) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|it| {
+            let state = it
+                .get("state")
+                .and_then(|st| st.get("status").or(Some(st)))
+                .and_then(|v| v.as_str())
+                .unwrap_or("open")
+                .to_owned();
+            let author = it
+                .get("author")
+                .and_then(|a| a.get("id").or(Some(a)))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let revisions: Vec<RadicleHeartwoodRevisionView> = it
+                .get("revisions")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|rev| {
+                            let reviews: Vec<RadicleHeartwoodReviewView> = rev
+                                .get("reviews")
+                                .and_then(|v| v.as_array())
+                                .map(|rarr| {
+                                    rarr.iter()
+                                        .map(|rv| RadicleHeartwoodReviewView {
+                                            id: s(rv, "id"),
+                                            author: rv
+                                                .get("author")
+                                                .and_then(|a| a.get("id").or(Some(a)))
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .to_owned(),
+                                            verdict: s(rv, "verdict"),
+                                            summary: s(rv, "summary"),
+                                            timestamp: rv
+                                                .get("timestamp")
+                                                .and_then(|n| n.as_u64())
+                                                .unwrap_or(0),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            RadicleHeartwoodRevisionView {
+                                id: s(rev, "id"),
+                                author: rev
+                                    .get("author")
+                                    .and_then(|a| a.get("id").or(Some(a)))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_owned(),
+                                base: s(rev, "base"),
+                                oid: s(rev, "oid"),
+                                description: s(rev, "description"),
+                                timestamp: rev
+                                    .get("timestamp")
+                                    .and_then(|n| n.as_u64())
+                                    .unwrap_or(0),
+                                reviews,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            RadicleHeartwoodPatchView {
+                id: s(it, "id"),
+                title: s(it, "title"),
+                description: s(it, "description"),
+                state,
+                author,
+                labels: s_arr(it.get("labels")),
+                revisions_count: it
+                    .get("revisions")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(revisions.len()),
+                merges_count: it
+                    .get("merges")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .or_else(|| {
+                        it.get("merges")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| n as usize)
+                    })
+                    .unwrap_or(0),
+                timestamp: it.get("timestamp").and_then(|n| n.as_u64()).unwrap_or(0),
+                revisions,
+            }
+        })
+        .collect()
 }
 
 fn parse_radicle_repo_state(
@@ -7664,9 +8381,15 @@ fn parse_radicle_repo_state(
     let last_sync = rad
         .map(|r| ts_field(r, &["last_sync_at", "last_sync"]))
         .filter(|x| !x.is_empty());
+    let scope = rad
+        .and_then(|r| r.get("scope"))
+        .and_then(|v| v.as_str())
+        .or_else(|| global.get("seeding_scope").and_then(|v| v.as_str()))
+        .unwrap_or("all")
+        .to_owned();
     RadicleRepoState {
         publish: published,
-        scope: String::new(),
+        scope,
         rid,
         published,
         private: is_private,
@@ -7679,6 +8402,11 @@ fn parse_radicle_repo_state(
             .unwrap_or(false),
         issues_cob_count,
         patches_cob_count,
+        threshold: 1,
+        repo_seeds: Vec::new(),
+        proposals: Vec::new(),
+        synced_seeds: 0,
+        total_seeds: 0,
     }
 }
 
@@ -9741,5 +10469,80 @@ mod tests {
         assert_eq!(info.inputs.len(), 1);
         assert_eq!(info.inputs[0].name, "nixpkgs");
         assert_eq!(info.inputs[0].rev, "abcdef1234");
+    }
+
+    #[test]
+    fn parses_radicle_repo_state_global_status_and_heartwood_cobs() {
+        let sum = serde_json::json!({
+            "repo": {
+                "private": false,
+                "rid": "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5",
+                "radicle": {
+                    "published": true,
+                    "scope": "followed",
+                    "delegates": ["did:key:z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7"]
+                }
+            }
+        });
+        let global = serde_json::json!({
+            "enabled": true,
+            "nid": "z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7",
+            "node_online": false,
+            "seeds": ["z6Mk...@seed.example:8776"],
+            "routing_entries": 42,
+            "listen_addrs": ["127.0.0.1:8776"],
+            "pinned_repos": ["rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5"]
+        });
+        let gs = parse_radicle_global_status(&global);
+        assert!(gs.enabled);
+        assert!(!gs.node_online);
+        assert_eq!(gs.routing_entries, 42);
+        assert_eq!(gs.pinned_repos.len(), 1);
+
+        let st = parse_radicle_repo_state(&sum, None, &global);
+        assert!(st.published);
+        assert!(!st.node_online);
+        assert_eq!(st.scope, "followed");
+        assert_eq!(st.synced_seeds, 0);
+
+        let issues_json = serde_json::json!([{
+            "id": "abc123456",
+            "title": "Heartwood issue",
+            "description": "Signed COB",
+            "state": { "status": "open" },
+            "author": { "id": "did:key:z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7" },
+            "labels": ["p2p"],
+            "comments": 2,
+            "timestamp": 1700000000
+        }]);
+        let issues = parse_radicle_issues(Some(&issues_json));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].title, "Heartwood issue");
+        assert_eq!(issues[0].state, "open");
+        assert_eq!(issues[0].comments_count, 2);
+
+        let patches_json = serde_json::json!([{
+            "id": "def789012",
+            "title": "Heartwood patch",
+            "state": { "status": "merged" },
+            "author": { "id": "did:key:z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7" },
+            "revisions": [{
+                "id": "rev1",
+                "base": "1111111",
+                "oid": "2222222",
+                "reviews": [{
+                    "id": "rv1",
+                    "author": { "id": "did:key:z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7" },
+                    "verdict": "accept",
+                    "summary": "LGTM"
+                }]
+            }],
+            "merges": [{}]
+        }]);
+        let patches = parse_radicle_patches(Some(&patches_json));
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].state, "merged");
+        assert_eq!(patches[0].merges_count, 1);
+        assert_eq!(patches[0].revisions[0].reviews[0].verdict, "accept");
     }
 }

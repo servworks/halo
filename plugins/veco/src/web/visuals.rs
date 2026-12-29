@@ -1070,14 +1070,64 @@ pub fn EcosystemSidebarCards(
 // Pillar 4: Interactive Radicle P2P Topology SVG Graph
 // ---------------------------------------------------------------------------
 
+/// Formats a Radicle node ID (`z6Mk...`) cleanly for topology nodes without prepending `rad:`.
+pub(crate) fn format_topology_nid(nid: &str) -> String {
+    super::short_did(nid)
+}
+
 #[component]
 pub fn RadicleTopologySvg(
     status: RadicleGlobalStatus,
     published_repos: Vec<GitRepoSummary>,
+    #[props(default)] sessions: Vec<crate::protocol::RadiclePeerSessionView>,
+    #[props(default)] seeded_repos: Vec<crate::protocol::RadicleSeededRepoView>,
+    #[props(default)] on_select_rid: Option<EventHandler<String>>,
 ) -> Element {
-    let seeds: Vec<&String> = status.seeds.iter().take(10).collect();
-    let repos_shown: Vec<&GitRepoSummary> = published_repos.iter().take(10).collect();
-    let rows = seeds.len().max(repos_shown.len()).max(3);
+    // Combine live connected peers (inbound/outbound) with configured seed nodes.
+    let mut left_nodes: Vec<(String, String, bool, bool)> = Vec::new();
+    for s in sessions.iter().take(10) {
+        let dir = if s.link == "inbound" { "in" } else { "out" };
+        let label = format!("{} ({dir})", super::short_did(&s.nid));
+        left_nodes.push((
+            label,
+            format!("{} @ {}", s.nid, s.addr),
+            s.connected,
+            s.link == "inbound",
+        ));
+    }
+    for seed in &status.seeds {
+        if left_nodes.len() >= 10 {
+            break;
+        }
+        let raw_id = seed.split('@').next().unwrap_or(seed.as_str());
+        if left_nodes
+            .iter()
+            .any(|(_, title, _, _)| title.starts_with(raw_id))
+        {
+            continue;
+        }
+        left_nodes.push((super::short_did(raw_id), seed.clone(), false, false));
+    }
+
+    // Combine external + local seeded repos when available, else fall back to published_repos.
+    let mut right_nodes: Vec<(String, String, bool)> = Vec::new();
+    if !seeded_repos.is_empty() {
+        for r in seeded_repos.iter().take(10) {
+            let label = r
+                .veco_path
+                .clone()
+                .or_else(|| r.name.clone())
+                .unwrap_or_else(|| short_rid(&r.rid));
+            right_nodes.push((label, r.rid.clone(), r.kind == "external_seeded"));
+        }
+    } else {
+        for r in published_repos.iter().take(10) {
+            let rid = r.radicle_rid.clone().unwrap_or_default();
+            right_nodes.push((r.full_name.clone(), rid, false));
+        }
+    }
+
+    let rows = left_nodes.len().max(right_nodes.len()).max(3);
     let svg_h = ((rows as f64) * 32.0 + 48.0).max(240.0);
     let cx = 460.0;
     let cy = svg_h / 2.0;
@@ -1086,7 +1136,7 @@ pub fn RadicleTopologySvg(
     let node_short = status
         .nid
         .as_deref()
-        .map(short_rid)
+        .map(format_topology_nid)
         .unwrap_or_else(|| "local node".to_owned());
 
     rsx! {
@@ -1101,7 +1151,7 @@ pub fn RadicleTopologySvg(
                     }
                 }
                 span { class: "mute",
-                    "{status.seeds.len()} seed(s) · {published_repos.len()} seeded repo(s)"
+                    "{status.connected_peers} live peer(s) · {right_nodes.len()} seeded repo(s)"
                 }
             }
             div { class: "gbox-body",
@@ -1110,16 +1160,10 @@ pub fn RadicleTopologySvg(
                     view_box: "0 0 920 {svg_h:.0}",
                     width: "100%",
                     role: "img",
-                    for (i, seed) in seeds.iter().enumerate() {
+                    for (i, (label, full_title, connected, inbound)) in left_nodes.iter().enumerate() {
                         {
-                            let total = seeds.len().max(1) as f64;
+                            let total = left_nodes.len().max(1) as f64;
                             let sy = 28.0 + ((svg_h - 56.0) * ((i as f64 + 0.5) / total));
-                            let raw_id = seed.split('@').next().unwrap_or(seed.as_str());
-                            let label = if raw_id.len() > 16 {
-                                format!("{}…{}", &raw_id[..8], &raw_id[raw_id.len() - 5..])
-                            } else {
-                                raw_id.to_owned()
-                            };
                             let mid_x = (left_x + cx - 85.0) / 2.0;
                             let d = format!(
                                 "M {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1}",
@@ -1132,19 +1176,25 @@ pub fn RadicleTopologySvg(
                                 cx - 86.0,
                                 cy
                             );
+                            let stroke_col = if *connected {
+                                if *inbound { "var(--ok)" } else { "var(--accent)" }
+                            } else {
+                                "var(--line-strong)"
+                            };
+                            let dash = if *connected { "" } else { "4 3" };
                             rsx! {
                                 path {
                                     d: "{d}",
                                     fill: "none",
-                                    stroke: "var(--accent)",
-                                    stroke_width: "1.5",
-                                    stroke_dasharray: "4 3",
-                                    opacity: "0.75",
+                                    stroke: "{stroke_col}",
+                                    stroke_width: if *connected { "1.8" } else { "1.3" },
+                                    stroke_dasharray: "{dash}",
+                                    opacity: if *connected { "0.9" } else { "0.55" },
                                 }
                                 circle {
                                     cx: "{left_x:.1}", cy: "{sy:.1}", r: "8",
-                                    fill: "var(--panel)", stroke: "var(--accent)", stroke_width: "1.8",
-                                    title { "{seed}" }
+                                    fill: "var(--panel)", stroke: "{stroke_col}", stroke_width: "1.8",
+                                    title { "{full_title}" }
                                 }
                                 text {
                                     x: "{left_x - 16.0:.1}", y: "{sy + 4.0:.1}",
@@ -1154,11 +1204,11 @@ pub fn RadicleTopologySvg(
                             }
                         }
                     }
-                    for (i, r) in repos_shown.iter().enumerate() {
+                    for (i, (label, rid, is_external)) in right_nodes.iter().enumerate() {
                         {
-                            let total = repos_shown.len().max(1) as f64;
+                            let total = right_nodes.len().max(1) as f64;
                             let ry = 28.0 + ((svg_h - 56.0) * ((i as f64 + 0.5) / total));
-                            let rid_short = r.radicle_rid.as_deref().map(short_rid).unwrap_or_default();
+                            let rid_short = if rid.is_empty() { String::new() } else { short_rid(rid) };
                             let mid_x = (cx + 85.0 + right_x) / 2.0;
                             let d = format!(
                                 "M {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1}",
@@ -1171,6 +1221,8 @@ pub fn RadicleTopologySvg(
                                 right_x - 8.0,
                                 ry
                             );
+                            let rid_click = rid.clone();
+                            let ring_col = if *is_external { "var(--accent)" } else { "var(--ok)" };
                             rsx! {
                                 path {
                                     d: "{d}",
@@ -1178,15 +1230,25 @@ pub fn RadicleTopologySvg(
                                     stroke: "var(--line-strong)",
                                     stroke_width: "1.4",
                                 }
-                                circle {
-                                    cx: "{right_x:.1}", cy: "{ry:.1}", r: "7",
-                                    fill: "var(--panel)", stroke: "var(--ok)", stroke_width: "1.8",
-                                    title { "{r.full_name} ({rid_short})" }
-                                }
-                                text {
-                                    x: "{right_x + 15.0:.1}", y: "{ry + 4.0:.1}",
-                                    text_anchor: "start", font_size: "11.5", fill: "var(--fg)",
-                                    "{r.full_name}"
+                                g {
+                                    style: if on_select_rid.is_some() && !rid_click.is_empty() { "cursor:pointer" } else { "" },
+                                    onclick: move |_| {
+                                        if let Some(cb) = on_select_rid
+                                            && !rid_click.is_empty()
+                                        {
+                                            cb.call(rid_click.clone());
+                                        }
+                                    },
+                                    circle {
+                                        cx: "{right_x:.1}", cy: "{ry:.1}", r: "7",
+                                        fill: "var(--panel)", stroke: "{ring_col}", stroke_width: "1.8",
+                                        title { "{label} ({rid_short})" }
+                                    }
+                                    text {
+                                        x: "{right_x + 15.0:.1}", y: "{ry + 4.0:.1}",
+                                        text_anchor: "start", font_size: "11.5", fill: "var(--fg)",
+                                        "{label}"
+                                    }
                                 }
                             }
                         }

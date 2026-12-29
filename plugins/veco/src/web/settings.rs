@@ -440,6 +440,8 @@ pub fn RepoSettingsSection(
     let mut ms_due = use_signal(String::new);
 
     let mut rad_delegate_in = use_signal(String::new);
+    let mut rad_scope_in = use_signal(|| "all".to_owned());
+    let mut rad_threshold_in = use_signal(|| "1".to_owned());
 
     let mut mir_name = use_signal(String::new);
     let mut mir_url = use_signal(String::new);
@@ -1218,21 +1220,38 @@ pub fn RepoSettingsSection(
                         let published = !repo.private
                             && rad.as_ref().map(|r| r.published).unwrap_or(repo.radicle_published);
                         let rid = rad.as_ref().and_then(|r| r.rid.clone()).or_else(|| repo.radicle_rid.clone());
-                        let seeds = rad.as_ref().map(|r| r.seeds.clone()).unwrap_or_default();
+                        let node_online = rad.as_ref().map(|r| r.node_online).unwrap_or(false);
                         let delegates = rad
                             .as_ref()
                             .map(|r| r.delegates.clone())
                             .filter(|d| !d.is_empty())
                             .unwrap_or_else(|| repo.radicle_delegates.clone());
+                        let repo_seeds = rad.as_ref().map(|r| r.repo_seeds.clone()).unwrap_or_default();
+                        let proposals = rad.as_ref().map(|r| r.proposals.clone()).unwrap_or_default();
+                        let threshold = rad.as_ref().map(|r| r.threshold).unwrap_or(1);
                         let issues_cobs = rad.as_ref().map(|r| r.issues_cob_count).unwrap_or(0);
                         let patches_cobs = rad.as_ref().map(|r| r.patches_cob_count).unwrap_or(0);
                         let last_sync = rad.as_ref().and_then(|r| r.last_sync_at.clone());
+                        let all_users = current
+                            .overview
+                            .data()
+                            .map(|o| o.users.clone())
+                            .unwrap_or_default();
+                        let did_users: Vec<_> = all_users
+                            .iter()
+                            .filter(|u| u.radicle_did.is_some())
+                            .cloned()
+                            .collect();
                         let rn_pub = repo.full_name.clone();
+                        let rn_unpub = repo.full_name.clone();
                         let rn_sync = repo.full_name.clone();
                         let rn_dadd = repo.full_name.clone();
+                        let rn_thresh = repo.full_name.clone();
                         let c_pub = transport.clone();
+                        let c_unpub = transport.clone();
                         let c_sync = transport.clone();
                         let c_dadd = transport.clone();
+                        let c_thresh = transport.clone();
                         rsx! {
                             if repo.private {
                                 div { class: "alert-banner", style: "margin-bottom:var(--s4)",
@@ -1240,24 +1259,36 @@ pub fn RepoSettingsSection(
                                     span { "Private repositories cannot be published to Radicle — switching to private automatically unpublishes." }
                                 }
                             }
+                            if !node_online && !repo.private {
+                                div { class: "alert-banner", style: "margin-bottom:var(--s4)",
+                                    Icon { name: "alert".to_owned(), size: 15 }
+                                    span { "Embedded radicle-node is currently offline; P2P announce and sync are paused until the node starts." }
+                                }
+                            }
                             div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head",
                                     span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Radicle Publishing" } }
-                                    Badge {
-                                        label: if repo.private {
-                                            "disabled (private)".to_owned()
-                                        } else if published {
-                                            "published".to_owned()
-                                        } else {
-                                            "unpublished".to_owned()
-                                        },
-                                        tone: if repo.private {
-                                            StatusTone::Warn
-                                        } else if published {
-                                            StatusTone::Ok
-                                        } else {
-                                            StatusTone::None
-                                        },
+                                    div { class: "inline-actions", style: "gap:6px",
+                                        Badge {
+                                            label: if node_online { "node online".to_owned() } else { "node offline".to_owned() },
+                                            tone: if node_online { StatusTone::Ok } else { StatusTone::Warn },
+                                        }
+                                        Badge {
+                                            label: if repo.private {
+                                                "disabled (private)".to_owned()
+                                            } else if published {
+                                                "published".to_owned()
+                                            } else {
+                                                "unpublished".to_owned()
+                                            },
+                                            tone: if repo.private {
+                                                StatusTone::Warn
+                                            } else if published {
+                                                StatusTone::Ok
+                                            } else {
+                                                StatusTone::None
+                                            },
+                                        }
                                     }
                                 }
                                 div { class: "gbox-body",
@@ -1271,36 +1302,58 @@ pub fn RepoSettingsSection(
                                                 "Local only"
                                             }
                                         }
-                                        dt { "RID" } dd { code { "{rid.as_deref().map(short_rid).unwrap_or_else(|| \"—\".into())}" } }
-                                        dt { "Visibility" } dd { if repo.private { "Private" } else { "Public" } }
-                                        dt { "Seeds" } dd { "{seeds.len()}" }
+                                        dt { "RID" } dd {
+                                            if let Some(ref r) = rid {
+                                                div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                    code { "{r}" }
+                                                    CopyButton { text: r.clone(), title: "Copy RID".to_owned() }
+                                                    CopyButton { text: format!("rad clone {r}"), title: "Copy rad clone".to_owned() }
+                                                    CopyButton { text: format!("rad seed {r}"), title: "Copy rad seed".to_owned() }
+                                                    a { class: "gbtn sm ghost", href: "/radicle/{r}", "Explorer →" }
+                                                }
+                                            } else {
+                                                span { class: "mute", "—" }
+                                            }
+                                        }
+                                        dt { "Quorum" } dd { "{threshold} of {delegates.len().max(1)} delegate(s)" }
                                         dt { "COBs" } dd { "{issues_cobs} issue(s) · {patches_cobs} patch(es)" }
                                         if let Some(ls) = &last_sync {
                                             dt { "Last sync" } dd { "{rel_time(ls)}" }
                                         }
                                     }
                                     if !repo.private {
-                                        div { class: "actions", style: "margin-top:var(--s3);display:flex;gap:8px;flex-wrap:wrap",
-                                            button {
-                                                r#type: "button",
-                                                onclick: move |_| {
-                                                    let client = c_pub.clone();
-                                                    let rname = rn_pub.clone();
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.set_radicle_publish(&client, &rname, !published).await {
-                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                if published { "Unpublish from Radicle" } else { "Publish to Radicle" }
-                                            }
-                                            if published {
+                                        div { class: "inline-actions", style: "margin-top:var(--s3);gap:8px;flex-wrap:wrap",
+                                            if !published {
+                                                select {
+                                                    value: "{rad_scope_in}",
+                                                    onchange: move |e| rad_scope_in.set(e.value()),
+                                                    option { value: "all", "Scope: all peers" }
+                                                    option { value: "followed", "Scope: followed peers" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "gbtn sm primary",
+                                                    disabled: !node_online,
+                                                    onclick: move |_| {
+                                                        let client = c_pub.clone();
+                                                        let rname = rn_pub.clone();
+                                                        let sc = Some(rad_scope_in());
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.set_radicle_config(&client, &rname, true, sc).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                    "Publish to Radicle"
+                                                }
+                                            } else {
                                                 button {
                                                     r#type: "button",
                                                     class: "gbtn sm",
+                                                    disabled: !node_online,
                                                     onclick: move |_| {
                                                         let client = c_sync.clone();
                                                         let rname = rn_sync.clone();
@@ -1316,25 +1369,84 @@ pub fn RepoSettingsSection(
                                                     Icon { name: "refresh".to_owned(), size: 13 }
                                                     span { "Sync Now" }
                                                 }
+                                                ConfirmButton {
+                                                    label: "Unpublish from Radicle".to_owned(),
+                                                    on_confirm: move |_| {
+                                                        let client = c_unpub.clone();
+                                                        let rname = rn_unpub.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.set_radicle_publish(&client, &rname, false).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                             if !repo.private && published {
-                                div { class: "gbox",
-                                    div { class: "gbox-head", span { "Radicle Delegates ({delegates.len()})" } }
+                                div { class: "gbox", style: "margin-bottom:var(--s4)",
+                                    div { class: "gbox-head", span { "Per-Repo Seed Sync ({repo_seeds.len()})" } }
+                                    if repo_seeds.is_empty() {
+                                        div { class: "gbox-body empty", "No known seeds advertising this repository yet." }
+                                    } else {
+                                        table {
+                                            thead { tr { th { "Seed" } th { "Connection" } th { "Sync" } th { "Addresses" } } }
+                                            tbody {
+                                                for s in &repo_seeds {
+                                                    tr {
+                                                        td {
+                                                            crate::web::radicle_explorer::RadicleDidBadge {
+                                                                did_or_nid: s.nid.clone(),
+                                                                alias: s.alias.clone(),
+                                                                users: all_users.clone(),
+                                                                on_flash: Some(on_flash),
+                                                            }
+                                                        }
+                                                        td {
+                                                            Badge {
+                                                                label: if s.connected { "connected".to_owned() } else { "offline".to_owned() },
+                                                                tone: if s.connected { StatusTone::Ok } else { StatusTone::None },
+                                                            }
+                                                        }
+                                                        td {
+                                                            Badge {
+                                                                label: s.sync_status.clone(),
+                                                                tone: if s.sync_status == "synced" { StatusTone::Ok } else if s.sync_status == "out_of_sync" { StatusTone::Warn } else { StatusTone::None },
+                                                            }
+                                                        }
+                                                        td { code { "{s.addrs.join(\", \")}" } }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "gbox", style: "margin-bottom:var(--s4)",
+                                    div { class: "gbox-head",
+                                        span { "Radicle Delegates ({delegates.len()}) · Threshold {threshold}" }
+                                    }
                                     if delegates.is_empty() {
                                         div { class: "gbox-body empty", "No delegates listed." }
                                     } else {
-                                        for did in delegates {
+                                        for did in &delegates {
                                             {
                                                 let did_rm = did.clone();
                                                 let rn_rm = repo.full_name.clone();
                                                 let c_rm = transport.clone();
                                                 rsx! {
                                                     div { class: "gbox-row",
-                                                        code { title: "{did}", "{did}" }
+                                                        crate::web::radicle_explorer::RadicleDidBadge {
+                                                            did_or_nid: did.clone(),
+                                                            is_delegate: true,
+                                                            users: all_users.clone(),
+                                                            on_flash: Some(on_flash),
+                                                        }
                                                         ConfirmButton {
                                                             label: "Remove".to_owned(),
                                                             on_confirm: move |_| {
@@ -1359,12 +1471,28 @@ pub fn RepoSettingsSection(
                                             }
                                         }
                                     }
-                                    div { class: "gbox-body",
-                                        div { class: "inline-actions", style: "gap:8px",
+                                    div { class: "gbox-body stack",
+                                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
                                             input {
                                                 placeholder: "did:key:z6Mk...",
                                                 value: "{rad_delegate_in}",
                                                 oninput: move |e| rad_delegate_in.set(e.value()),
+                                            }
+                                            if !did_users.is_empty() {
+                                                select {
+                                                    onchange: move |e| {
+                                                        let v = e.value();
+                                                        if !v.is_empty() {
+                                                            rad_delegate_in.set(v);
+                                                        }
+                                                    },
+                                                    option { value: "", "Pick Veco user DID…" }
+                                                    for u in &did_users {
+                                                        if let Some(ref udid) = u.radicle_did {
+                                                            option { value: "{udid}", "@{u.username} ({short_did(udid)})" }
+                                                        }
+                                                    }
+                                                }
                                             }
                                             button {
                                                 r#type: "button",
@@ -1393,6 +1521,109 @@ pub fn RepoSettingsSection(
                                                     });
                                                 },
                                                 "Add delegate"
+                                            }
+                                        }
+                                        div { class: "inline-actions", style: "gap:8px",
+                                            span { class: "mute", "Quorum threshold:" }
+                                            input {
+                                                r#type: "number",
+                                                min: "1",
+                                                style: "width:72px",
+                                                value: "{rad_threshold_in}",
+                                                oninput: move |e| rad_threshold_in.set(e.value()),
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| {
+                                                    let Ok(t) = rad_threshold_in().trim().parse::<usize>() else {
+                                                        on_flash.call(Flash::error("Threshold must be a positive integer"));
+                                                        return;
+                                                    };
+                                                    let client = c_thresh.clone();
+                                                    let rname = rn_thresh.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.radicle_set_threshold(&client, &rname, t).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                "Update threshold"
+                                            }
+                                        }
+                                    }
+                                }
+                                if !proposals.is_empty() {
+                                    div { class: "gbox",
+                                        div { class: "gbox-head", span { "Identity Proposals ({proposals.len()})" } }
+                                        for p in proposals {
+                                            {
+                                                let pid_a = p.id.clone();
+                                                let pid_r = p.id.clone();
+                                                let rn_a = repo.full_name.clone();
+                                                let rn_r = repo.full_name.clone();
+                                                let ca = transport.clone();
+                                                let cr = transport.clone();
+                                                rsx! {
+                                                    div { class: "gbox-row",
+                                                        div {
+                                                            div { class: "inline-actions", style: "gap:6px",
+                                                                Badge {
+                                                                    label: p.state.clone(),
+                                                                    tone: if p.state == "accepted" { StatusTone::Ok } else if p.state == "active" { StatusTone::Warn } else { StatusTone::None },
+                                                                }
+                                                                strong { "{p.title}" }
+                                                                code { class: "mute", "{p.id.chars().take(7).collect::<String>()}" }
+                                                            }
+                                                            div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                                                "threshold {p.threshold} · {p.delegates.len()} delegate(s) · {p.accept_count} signature(s)"
+                                                            }
+                                                        }
+                                                        if p.state == "active" {
+                                                            div { class: "inline-actions", style: "gap:6px",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "gbtn sm primary",
+                                                                    onclick: move |_| {
+                                                                        let client = ca.clone();
+                                                                        let rname = rn_a.clone();
+                                                                        let rev = pid_a.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.radicle_act_proposal(&client, &rname, rev, "accept".to_owned()).await {
+                                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Accept"
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "gbtn sm danger",
+                                                                    onclick: move |_| {
+                                                                        let client = cr.clone();
+                                                                        let rname = rn_r.clone();
+                                                                        let rev = pid_r.clone();
+                                                                        spawn(async move {
+                                                                            let mut st = store.read().clone();
+                                                                            match st.radicle_act_proposal(&client, &rname, rev, "reject".to_owned()).await {
+                                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                            }
+                                                                            store.set(st);
+                                                                        });
+                                                                    },
+                                                                    "Reject"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -2883,6 +3114,16 @@ pub fn UserSettingsPage(
                                 dt { "Username" } dd { "{current_user.as_deref().unwrap_or(\"—\")}" }
                                 dt { "Role" } dd { if is_admin { "Administrator" } else { "Member" } }
                                 dt { "Authentication" } dd { "Gate OIDC / SSH / PAT" }
+                                dt { "Radicle DID" } dd {
+                                    if prof_did().trim().is_empty() {
+                                        span { class: "mute", "Not linked (run `rad self --did` to find yours)" }
+                                    } else {
+                                        div { class: "inline-actions", style: "gap:6px",
+                                            code { "{prof_did()}" }
+                                            CopyButton { text: prof_did(), title: "Copy Radicle DID".to_owned() }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2900,7 +3141,7 @@ pub fn UserSettingsPage(
                                     label { "website" }
                                     input { placeholder: "https://example.com", value: "{prof_web}", oninput: move |e| prof_web.set(e.value()) }
                                     label { "radicle DID" }
-                                    input { placeholder: "did:key:...", value: "{prof_did}", oninput: move |e| prof_did.set(e.value()) }
+                                    input { placeholder: "did:key:z6Mk... (from `rad self --did`)", value: "{prof_did}", oninput: move |e| prof_did.set(e.value()) }
                                 }
                                 div { class: "actions",
                                     {
@@ -2978,6 +3219,9 @@ pub fn SiteAdminPage(
     let mut rad_follow_nid = use_signal(String::new);
     let mut rad_follow_alias = use_signal(String::new);
     let mut rad_connect_addr = use_signal(String::new);
+    let mut rad_connect_persistent = use_signal(|| false);
+    let mut rad_fetch_peer = use_signal(String::new);
+    let mut rad_routing_filter = use_signal(String::new);
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -3675,6 +3919,15 @@ pub fn SiteAdminPage(
                     }
                 } else if sub() == "radicle" {
                     {
+                        if let LoadState::Error(ref err) = current.radicle_node {
+                            return rsx! {
+                                div { class: "gbox",
+                                    div { class: "gbox-head", span { "Radicle Node Error" } }
+                                    div { class: "gbox-body", p { class: "mute", "{err.message}" } }
+                                }
+                            };
+                        }
+                        let is_loading_rad = matches!(current.radicle_node, LoadState::Loading);
                         let details = current.radicle_node.data().cloned();
                         let rs = details
                             .as_ref()
@@ -3683,6 +3936,7 @@ pub fn SiteAdminPage(
                         let sessions = details.as_ref().map(|d| d.sessions.clone()).unwrap_or_default();
                         let seeded_repos = details.as_ref().map(|d| d.repos.clone()).unwrap_or_default();
                         let following = details.as_ref().map(|d| d.following.clone()).unwrap_or_default();
+                        let routing = details.as_ref().map(|d| d.routing.clone()).unwrap_or_default();
                         let external_repos: Vec<_> = seeded_repos
                             .iter()
                             .filter(|r| r.kind == "external_seeded")
@@ -3697,10 +3951,28 @@ pub fn SiteAdminPage(
                             Some(cap) => format!("{} / {}", format_bytes(rs.storage_bytes), format_bytes(cap)),
                             None => format_bytes(rs.storage_bytes),
                         };
+                        let rf_low = rad_routing_filter().trim().to_ascii_lowercase();
+                        let filtered_routing: Vec<_> = routing
+                            .iter()
+                            .filter(|e| {
+                                rf_low.is_empty()
+                                    || e.rid.to_ascii_lowercase().contains(&rf_low)
+                                    || e.seeds.iter().any(|s| s.to_ascii_lowercase().contains(&rf_low))
+                            })
+                            .take(50)
+                            .cloned()
+                            .collect();
+                        let connect_hint = rs
+                            .nid
+                            .as_deref()
+                            .and_then(|nid| rs.external_addresses.first().map(|a| format!("{nid}@{a}")));
                         rsx! {
                             div { class: "inline-actions", style: "justify-content:space-between;margin-bottom:var(--s3)",
                                 h2 { class: "settings-title", style: "margin:0", "Radicle Node & Federation" }
                                 div { class: "inline-actions", style: "gap:8px",
+                                    if is_loading_rad {
+                                        Badge { label: "loading…".to_owned(), tone: StatusTone::Warn }
+                                    }
                                     {
                                         let c = transport.clone();
                                         rsx! {
@@ -3748,33 +4020,63 @@ pub fn SiteAdminPage(
                             div { class: "kpis",
                                 div { class: "kpi", span { class: "label", "Node Status" } span { class: "val", if rs.node_online || ov.radicle_online { "Online" } else { "Offline" } } }
                                 div { class: "kpi", span { class: "label", "Connected Peers" } span { class: "val", "{rs.connected_peers} ({rs.inbound_peers} in / {rs.outbound_peers} out)" } }
+                                div { class: "kpi", span { class: "label", "Followed Peers" } span { class: "val", "{rs.followed_peers}" } }
                                 div { class: "kpi", span { class: "label", "Seeding Policy" } span { class: "val", "{policy_label}" } }
                                 div { class: "kpi", span { class: "label", "Seeded Repos" } span { class: "val", "{rs.seeded_repos} ({rs.external_seeded_repos} ext)" } }
+                                div { class: "kpi", span { class: "label", "Routing Table" } span { class: "val", "{rs.routing_entries}" } }
                                 div { class: "kpi", span { class: "label", "Storage" } span { class: "val", "{storage_label}" } }
-                                div { class: "kpi", span { class: "label", "Node ID" } span { class: "val", "{rs.nid.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
                             }
                             div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head",
-                                    span { "Transport & External Addresses" }
-                                    div { class: "inline-actions", style: "gap:6px",
+                                    span { "Identity, Transport & External Addresses" }
+                                    div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
                                         Badge { label: format!("relay: {}", if rs.relay.is_empty() { "auto" } else { &rs.relay }), tone: StatusTone::None }
                                         Badge { label: format!("tor: {}", if rs.onion_mode.is_empty() { "drop" } else { &rs.onion_mode }), tone: if rs.onion_mode == "proxy" { StatusTone::Ok } else { StatusTone::None } }
+                                        Badge { label: format!("i2p: {}", if rs.i2p_mode.is_empty() { "drop" } else { &rs.i2p_mode }), tone: if rs.i2p_mode == "proxy" { StatusTone::Ok } else { StatusTone::None } }
                                         if let Some(ref p) = rs.proxy {
                                             Badge { label: format!("proxy: {p}"), tone: StatusTone::Ok }
                                         }
                                     }
                                 }
-                                div { class: "gbox-body",
+                                div { class: "gbox-body stack",
+                                    if let Some(ref nid) = rs.nid {
+                                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                            span { class: "mute", "Node ID:" }
+                                            code { "{nid}" }
+                                            CopyButton { text: nid.clone(), title: "Copy NID".to_owned() }
+                                            if let Some(ref cs) = connect_hint {
+                                                CopyButton { text: cs.clone(), title: format!("Copy {cs}") }
+                                            }
+                                        }
+                                    }
                                     if rs.external_addresses.is_empty() {
                                         div { class: "mute", "No external P2P addresses advertised (outbound-only mode; configure radicle.external_addresses or Tor onion proxy when ready for inbound peering)." }
                                     } else {
-                                        for addr in &rs.external_addresses {
-                                            code { style: "margin-right:8px", "{addr}" }
+                                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                            span { class: "mute", "External:" }
+                                            for addr in &rs.external_addresses {
+                                                code { "{addr}" }
+                                                CopyButton { text: addr.clone(), title: format!("Copy {addr}") }
+                                            }
+                                        }
+                                    }
+                                    if !rs.listen_addrs.is_empty() {
+                                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                            span { class: "mute", "Bound listen:" }
+                                            for la in &rs.listen_addrs {
+                                                code { "{la}" }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            div { class: "gbox", style: "margin-bottom:var(--s4)",
+                            crate::web::visuals::RadicleTopologySvg {
+                                status: rs.clone(),
+                                published_repos: published_rad.iter().map(|r| (*r).clone()).collect(),
+                                sessions: sessions.clone(),
+                                seeded_repos: seeded_repos.clone(),
+                            }
+                            div { class: "gbox", style: "margin-top:var(--s4);margin-bottom:var(--s4)",
                                 div { class: "gbox-head", span { "Seed External Repository ({external_repos.len()} community repos seeded)" } }
                                 div { class: "gbox-body",
                                     div { class: "fields",
@@ -3796,6 +4098,17 @@ pub fn SiteAdminPage(
                                             r#type: "checkbox",
                                             checked: rad_seed_fetch(),
                                             onchange: move |_| rad_seed_fetch.set(!rad_seed_fetch()),
+                                        }
+                                        if !sessions.is_empty() {
+                                            label { "fetch peer" }
+                                            select {
+                                                value: "{rad_fetch_peer}",
+                                                onchange: move |e| rad_fetch_peer.set(e.value()),
+                                                option { value: "", "Any connected peer" }
+                                                for s in sessions.iter().filter(|s| s.connected) {
+                                                    option { value: "{s.nid}", "{short_did(&s.nid)} ({s.addr})" }
+                                                }
+                                            }
                                         }
                                     }
                                     div { class: "actions", style: "margin-top:8px",
@@ -3837,32 +4150,58 @@ pub fn SiteAdminPage(
                                 }
                                 if !external_repos.is_empty() {
                                     table {
-                                        thead { tr { th { "RID" } th { "Project" } th { "Scope" } th { "Remotes" } th { "Disk" } th { "Actions" } } }
+                                        thead { tr { th { "RID" } th { "Project & Branch" } th { "Policy / Scope" } th { "Delegates" } th { "Storage" } th { "Actions" } } }
                                         tbody {
                                             for r in external_repos {
                                                 {
                                                     let rid_fetch = r.rid.clone();
                                                     let rid_unseed = r.rid.clone();
+                                                    let rid_copy = r.rid.clone();
                                                     let c1 = transport.clone();
                                                     let c2 = transport.clone();
+                                                    let head_short = r.head.as_deref().map(|h| h.chars().take(7).collect::<String>());
                                                     rsx! {
                                                         tr {
-                                                            td { code { "{short_rid(&r.rid)}" } }
-                                                            td { b { "{r.name.as_deref().unwrap_or(\"—\")}" } }
-                                                            td { code { "{r.scope}" } }
-                                                            td { "{r.remotes_count}" }
-                                                            td { "{format_bytes(r.disk_bytes)}" }
+                                                            td {
+                                                                div { class: "inline-actions", style: "gap:4px",
+                                                                    a { class: "row-link", href: "/radicle/{r.rid}", title: "{r.rid}", code { "{short_rid(&r.rid)}" } }
+                                                                    CopyButton { text: rid_copy, title: format!("Copy {}", r.rid) }
+                                                                }
+                                                            }
+                                                            td {
+                                                                div { b { "{r.name.as_deref().unwrap_or(\"—\")}" } }
+                                                                if let Some(ref desc) = r.description && !desc.is_empty() {
+                                                                    div { class: "mute", style: "font-size:var(--site-font-tiny)", "{desc}" }
+                                                                }
+                                                                div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                                                    "{r.default_branch.as_deref().unwrap_or(\"main\")}"
+                                                                    if let Some(ref hs) = head_short { " · {hs}" }
+                                                                }
+                                                            }
+                                                            td { code { "{r.policy}/{r.scope}" } }
+                                                            td { "{r.delegates.len()} (q={r.threshold})" }
+                                                            td {
+                                                                span { "{r.remotes_count} rem · {format_bytes(r.disk_bytes)}" }
+                                                                if !r.in_storage {
+                                                                    span { style: "margin-left:6px", Badge { label: "not fetched".to_owned(), tone: StatusTone::Warn } }
+                                                                }
+                                                            }
                                                             td {
                                                                 div { class: "inline-actions", style: "gap:6px",
+                                                                    a { class: "gbtn sm ghost", href: "/radicle/{r.rid}", "Browse" }
                                                                     button {
                                                                         r#type: "button",
                                                                         class: "gbtn sm ghost",
                                                                         onclick: move |_| {
                                                                             let client = c1.clone();
                                                                             let rid = rid_fetch.clone();
+                                                                            let from = {
+                                                                                let p = rad_fetch_peer().trim().to_owned();
+                                                                                (!p.is_empty()).then_some(p)
+                                                                            };
                                                                             spawn(async move {
                                                                                 let mut st = store.read().clone();
-                                                                                match st.radicle_fetch_rid(&client, RadicleFetchExternalReq { rid, from: None }).await {
+                                                                                match st.radicle_fetch_rid(&client, RadicleFetchExternalReq { rid, from }).await {
                                                                                     Ok(res) => on_flash.call(if res.ok { Flash::success(res.message) } else { Flash::error(res.message) }),
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
@@ -3906,6 +4245,12 @@ pub fn SiteAdminPage(
                                             value: "{rad_connect_addr}",
                                             oninput: move |e| rad_connect_addr.set(e.value()),
                                         }
+                                        label { "persistent" }
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: rad_connect_persistent(),
+                                            onchange: move |_| rad_connect_persistent.set(!rad_connect_persistent()),
+                                        }
                                         {
                                             let c = transport.clone();
                                             rsx! {
@@ -3918,10 +4263,11 @@ pub fn SiteAdminPage(
                                                             on_flash.call(Flash::error("Peer address is required"));
                                                             return;
                                                         }
+                                                        let persistent = rad_connect_persistent();
                                                         let client = c.clone();
                                                         spawn(async move {
                                                             let mut st = store.read().clone();
-                                                            match st.radicle_connect_peer(&client, RadicleConnectPeerReq { addr }).await {
+                                                            match st.radicle_connect_peer(&client, RadicleConnectPeerReq { addr, persistent }).await {
                                                                 Ok(res) => {
                                                                     rad_connect_addr.set(String::new());
                                                                     on_flash.call(Flash::success(res.message));
@@ -3941,18 +4287,29 @@ pub fn SiteAdminPage(
                                     div { class: "gbox-body empty", "No active Radicle peer sessions." }
                                 } else {
                                     table {
-                                        thead { tr { th { "Node ID" } th { "Address" } th { "Direction" } th { "State" } th { "" } } }
+                                        thead { tr { th { "Node ID" } th { "Address" } th { "Direction" } th { "State" } th { "Since" } th { "" } } }
                                         tbody {
                                             for s in sessions {
                                                 {
                                                     let nid_disc = s.nid.clone();
+                                                    let nid_copy = s.nid.clone();
                                                     let c = transport.clone();
+                                                    let since_lbl = s
+                                                        .since_secs
+                                                        .map(|ts| format!("{ts}s"))
+                                                        .unwrap_or_else(|| "—".to_owned());
                                                     rsx! {
                                                         tr {
-                                                            td { code { "{short_did(&s.nid)}" } }
+                                                            td {
+                                                                div { class: "inline-actions", style: "gap:4px",
+                                                                    code { title: "{s.nid}", "{short_did(&s.nid)}" }
+                                                                    CopyButton { text: nid_copy, title: format!("Copy {}", s.nid) }
+                                                                }
+                                                            }
                                                             td { code { "{s.addr}" } }
                                                             td { "{s.link}" }
                                                             td { Badge { label: s.state.clone(), tone: if s.connected { StatusTone::Ok } else { StatusTone::None } } }
+                                                            td { class: "mute", "{since_lbl}" }
                                                             td {
                                                                 if s.connected {
                                                                     button {
@@ -4042,20 +4399,25 @@ pub fn SiteAdminPage(
                                                 {
                                                     let nid_unfollow = f.nid.clone();
                                                     let nid_block = f.nid.clone();
+                                                    let nid_copy = f.nid.clone();
                                                     let c1 = transport.clone();
                                                     let c2 = transport.clone();
                                                     rsx! {
                                                         tr {
-                                                            td { code { "{short_did(&f.nid)}" } }
+                                                            td {
+                                                                div { class: "inline-actions", style: "gap:4px",
+                                                                    code { title: "{f.nid}", "{short_did(&f.nid)}" }
+                                                                    CopyButton { text: nid_copy, title: format!("Copy {}", f.nid) }
+                                                                }
+                                                            }
                                                             td { "{f.alias.as_deref().unwrap_or(\"—\")}" }
                                                             td { Badge { label: f.policy.clone(), tone: if f.policy == "allow" { StatusTone::Ok } else { StatusTone::Fail } } }
                                                             td {
                                                                 div { class: "inline-actions", style: "gap:6px",
                                                                     if f.policy == "allow" {
-                                                                        button {
-                                                                            r#type: "button",
-                                                                            class: "gbtn sm ghost",
-                                                                            onclick: move |_| {
+                                                                        ConfirmButton {
+                                                                            label: "Block".to_owned(),
+                                                                            on_confirm: move |_| {
                                                                                 let client = c2.clone();
                                                                                 let nid = nid_block.clone();
                                                                                 spawn(async move {
@@ -4067,13 +4429,11 @@ pub fn SiteAdminPage(
                                                                                     store.set(st);
                                                                                 });
                                                                             },
-                                                                            "Block"
                                                                         }
                                                                     }
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        class: "gbtn sm danger",
-                                                                        onclick: move |_| {
+                                                                    ConfirmButton {
+                                                                        label: "Remove".to_owned(),
+                                                                        on_confirm: move |_| {
                                                                             let client = c1.clone();
                                                                             let nid = nid_unfollow.clone();
                                                                             spawn(async move {
@@ -4085,7 +4445,60 @@ pub fn SiteAdminPage(
                                                                                 store.set(st);
                                                                             });
                                                                         },
-                                                                        "Remove"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "gbox", style: "margin-bottom:var(--s4)",
+                                div { class: "gbox-head",
+                                    span { "Network Routing Table ({routing.len()} shown / {rs.routing_entries} total)" }
+                                    input {
+                                        placeholder: "Filter by RID or NID…",
+                                        style: "max-width:240px",
+                                        value: "{rad_routing_filter}",
+                                        oninput: move |e| rad_routing_filter.set(e.value()),
+                                    }
+                                }
+                                if filtered_routing.is_empty() {
+                                    div { class: "gbox-body empty", "No routing entries discovered yet." }
+                                } else {
+                                    table {
+                                        thead { tr { th { "RID" } th { "Seeds" } th { "Local" } th { "" } } }
+                                        tbody {
+                                            for e in filtered_routing {
+                                                {
+                                                    let rid_seed = e.rid.clone();
+                                                    let c_seed = transport.clone();
+                                                    rsx! {
+                                                        tr {
+                                                            td { code { title: "{e.rid}", "{short_rid(&e.rid)}" } }
+                                                            td { "{e.seed_count}" }
+                                                            td { Badge { label: if e.local { "local".to_owned() } else { "remote".to_owned() }, tone: if e.local { StatusTone::Ok } else { StatusTone::None } } }
+                                                            td {
+                                                                if !e.local {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "gbtn sm ghost",
+                                                                        onclick: move |_| {
+                                                                            let client = c_seed.clone();
+                                                                            let rid = rid_seed.clone();
+                                                                            spawn(async move {
+                                                                                let mut st = store.read().clone();
+                                                                                match st.radicle_seed_external(&client, RadicleSeedExternalReq { rid, scope: Some("followed".to_owned()), fetch: true }).await {
+                                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                                                                }
+                                                                                store.set(st);
+                                                                            });
+                                                                        },
+                                                                        "Seed"
                                                                     }
                                                                 }
                                                             }
@@ -4105,7 +4518,10 @@ pub fn SiteAdminPage(
                                     for seed in &rs.seeds {
                                         div { class: "gbox-row",
                                             code { "{seed}" }
-                                            Badge { label: "seed".to_owned(), tone: StatusTone::Ok }
+                                            div { class: "inline-actions", style: "gap:6px",
+                                                CopyButton { text: seed.clone(), title: format!("Copy {seed}") }
+                                                Badge { label: "seed".to_owned(), tone: StatusTone::Ok }
+                                            }
                                         }
                                     }
                                 }
@@ -4116,19 +4532,30 @@ pub fn SiteAdminPage(
                                     div { class: "gbox-body empty", "No repositories published to Radicle." }
                                 } else {
                                     table {
-                                        thead { tr { th { "Repository" } th { "RID" } th { "Delegates" } } }
+                                        thead { tr { th { "Repository" } th { "RID" } th { "Delegates" } th { "Last Sync" } } }
                                         tbody {
                                             for r in published_rad {
                                                 tr {
                                                     td { b { "{r.full_name}" } }
-                                                    td { code { "{r.radicle_rid.as_deref().map(short_rid).unwrap_or_else(|| \"—\".into())}" } }
+                                                    td {
+                                                        if let Some(ref rid) = r.radicle_rid {
+                                                            div { class: "inline-actions", style: "gap:4px",
+                                                                a { class: "row-link", href: "/radicle/{rid}", title: "{rid}", code { "{short_rid(rid)}" } }
+                                                                CopyButton { text: rid.clone(), title: format!("Copy {rid}") }
+                                                            }
+                                                        } else {
+                                                            span { "—" }
+                                                        }
+                                                    }
                                                     td { "{r.radicle_delegates.len()}" }
+                                                    td { class: "mute", "{r.radicle_last_sync.as_deref().map(rel_time).unwrap_or_else(|| \"—\".into())}" }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
+                            crate::web::radicle_explorer::RadicleLiveEventLog {}
                         }
                     }
                 } else {

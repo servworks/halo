@@ -10,9 +10,11 @@ use crate::protocol::{
     DoctorReport, ForkRepoReq, GitCommitItem, GitIssue, GitPatch, GitRelease, GitRepoSummary,
     GraphCommitItem, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
     MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability,
-    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleFetchExternalReq,
-    RadicleFollowPeerReq, RadicleNodeDetails, RadiclePeerNidReq, RadicleRepoState,
-    RadicleSeedExternalReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
+    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
+    RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
+    RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
+    RadicleProposalActionReq, RadicleRepoState, RadicleRoutingEntryView, RadicleSeedExternalReq,
+    RadicleThresholdReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
     RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTreeView,
     RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
     SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
@@ -91,6 +93,7 @@ pub struct VecoStore {
     pub last_probe: Option<MirrorProbeResult>,
     pub radicle: LoadState<RadicleRepoState>,
     pub radicle_node: LoadState<RadicleNodeDetails>,
+    pub radicle_external_repo: LoadState<RadicleExternalRepoDetail>,
     pub settings: LoadState<RepoSettingsView>,
     pub webhook_deliveries: LoadState<Vec<WebhookDelivery>>,
     pub search_query: String,
@@ -1591,9 +1594,164 @@ impl VecoStore {
         &mut self,
         api: &T,
     ) -> Result<RadicleNodeDetails, UiError> {
-        let details: RadicleNodeDetails = api.get_json("/bff/v1/veco/radicle/node").await?;
-        self.radicle_node = LoadState::Ready(details.clone());
-        Ok(details)
+        if !matches!(self.radicle_node, LoadState::Ready(_)) {
+            self.radicle_node = LoadState::Loading;
+        }
+        match api
+            .get_json::<RadicleNodeDetails>("/bff/v1/veco/radicle/node")
+            .await
+        {
+            Ok(details) => {
+                self.radicle_node = LoadState::Ready(details.clone());
+                Ok(details)
+            }
+            Err(e) => {
+                self.radicle_node = LoadState::Error(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn load_radicle_routing<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        query: Option<&str>,
+    ) -> Result<Vec<RadicleRoutingEntryView>, UiError> {
+        let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(q) if q.starts_with("rad:") => {
+                format!("/bff/v1/veco/radicle/routing?rid={}", encode_segment(q))
+            }
+            Some(q) => format!("/bff/v1/veco/radicle/routing?nid={}", encode_segment(q)),
+            None => "/bff/v1/veco/radicle/routing".to_owned(),
+        };
+        api.get_json(&url).await
+    }
+
+    pub async fn load_radicle_external_repo<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        rid: &str,
+        rev: Option<&str>,
+    ) -> Result<RadicleExternalRepoDetail, UiError> {
+        self.radicle_external_repo = LoadState::Loading;
+        let url = match rev.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(r) => format!(
+                "/bff/v1/veco/radicle/repos/{}?rev={}",
+                encode_segment(rid),
+                encode_segment(r)
+            ),
+            None => format!("/bff/v1/veco/radicle/repos/{}", encode_segment(rid)),
+        };
+        match api.get_json::<RadicleExternalRepoDetail>(&url).await {
+            Ok(detail) => {
+                self.radicle_external_repo = LoadState::Ready(detail.clone());
+                Ok(detail)
+            }
+            Err(e) => {
+                self.radicle_external_repo = LoadState::Error(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn load_radicle_external_tree<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        rid: &str,
+        rev: Option<&str>,
+        path: &str,
+    ) -> Result<Vec<RadicleExternalTreeEntry>, UiError> {
+        let mut params = Vec::new();
+        if let Some(r) = rev.filter(|s| !s.is_empty()) {
+            params.push(format!("rev={}", encode_segment(r)));
+        }
+        if !path.is_empty() {
+            params.push(format!("path={}", encode_segment(path)));
+        }
+        let qs = if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", params.join("&"))
+        };
+        let url = format!(
+            "/bff/v1/veco/radicle/repos/{}/tree{qs}",
+            encode_segment(rid)
+        );
+        api.get_json(&url).await
+    }
+
+    pub async fn load_radicle_external_blob<T: HaloTransport + ?Sized>(
+        &self,
+        api: &T,
+        rid: &str,
+        rev: Option<&str>,
+        path: &str,
+    ) -> Result<RadicleExternalBlobView, UiError> {
+        let mut params = vec![format!("path={}", encode_segment(path))];
+        if let Some(r) = rev.filter(|s| !s.is_empty()) {
+            params.push(format!("rev={}", encode_segment(r)));
+        }
+        let url = format!(
+            "/bff/v1/veco/radicle/repos/{}/blob?{}",
+            encode_segment(rid),
+            params.join("&")
+        );
+        api.get_json(&url).await
+    }
+
+    pub async fn radicle_import_external<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        rid: &str,
+        req: RadicleImportExternalReq,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!("/bff/v1/veco/radicle/repos/{}/import", encode_segment(rid));
+        let res: ActionResult = api.post_json(&url, &req).await?;
+        self.load_overview(api).await;
+        let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_set_threshold<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        threshold: usize,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/radicle/threshold",
+            encode_repo_id(repo)
+        );
+        let res: ActionResult = api
+            .post_json(&url, &RadicleThresholdReq { threshold })
+            .await?;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_act_proposal<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        revision_id: String,
+        action: String,
+    ) -> Result<ActionResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/radicle/proposals",
+            encode_repo_id(repo)
+        );
+        let res: ActionResult = api
+            .post_json(
+                &url,
+                &RadicleProposalActionReq {
+                    revision_id,
+                    action,
+                },
+            )
+            .await?;
+        self.load_active_tab(api).await;
+        self.reload_active_summary(api).await;
+        Ok(res)
     }
 
     pub async fn radicle_seed_external<T: HaloTransport + ?Sized>(

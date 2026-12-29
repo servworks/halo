@@ -460,6 +460,12 @@ pub struct RadicleGlobalStatus {
     pub storage_bytes: u64,
     #[serde(default)]
     pub max_storage_bytes: Option<u64>,
+    #[serde(default)]
+    pub routing_entries: usize,
+    #[serde(default)]
+    pub listen_addrs: Vec<String>,
+    #[serde(default)]
+    pub pinned_repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,6 +497,10 @@ pub struct RadicleSeededRepoView {
     #[serde(default)]
     pub delegates: Vec<String>,
     #[serde(default)]
+    pub visibility: String,
+    #[serde(default = "default_threshold_one")]
+    pub threshold: usize,
+    #[serde(default)]
     pub policy: String,
     #[serde(default)]
     pub scope: String,
@@ -521,6 +531,259 @@ pub struct RadicleNodeDetails {
     pub repos: Vec<RadicleSeededRepoView>,
     #[serde(default)]
     pub following: Vec<RadicleFollowEntryView>,
+    #[serde(default)]
+    pub routing: Vec<RadicleRoutingEntryView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleRepoSeedStatusView {
+    pub nid: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub sync_status: String,
+    #[serde(default)]
+    pub synced_at: Option<u64>,
+    #[serde(default)]
+    pub synced_oid: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleRoutingEntryView {
+    pub rid: String,
+    #[serde(default)]
+    pub seed_count: usize,
+    #[serde(default)]
+    pub seeds: Vec<String>,
+    #[serde(default)]
+    pub local: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleIdentityProposalView {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default = "default_threshold_one")]
+    pub threshold: usize,
+    #[serde(default)]
+    pub delegates: Vec<String>,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub accept_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleThresholdReq {
+    pub threshold: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleProposalActionReq {
+    pub revision_id: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleImportExternalReq {
+    pub target_path: String,
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleRemoteView {
+    pub id: String,
+    #[serde(default)]
+    pub did: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub delegate: bool,
+    #[serde(default)]
+    pub heads: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleExternalTreeEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub oid: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleExternalCommit {
+    pub oid: String,
+    #[serde(default)]
+    pub short_oid: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub committed_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleExternalBlobView {
+    pub path: String,
+    #[serde(default)]
+    pub rev: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleHeartwoodCommentView {
+    pub id: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleHeartwoodIssueView {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub comments_count: usize,
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default)]
+    pub comments: Vec<RadicleHeartwoodCommentView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleHeartwoodReviewView {
+    pub id: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleHeartwoodRevisionView {
+    pub id: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub oid: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default)]
+    pub reviews: Vec<RadicleHeartwoodReviewView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleHeartwoodPatchView {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub revisions_count: usize,
+    #[serde(default)]
+    pub merges_count: usize,
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default)]
+    pub revisions: Vec<RadicleHeartwoodRevisionView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleExternalRepoDetail {
+    pub rid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default_branch: String,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub delegates: Vec<String>,
+    #[serde(default = "default_threshold_one")]
+    pub threshold: usize,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub seeding: usize,
+    #[serde(default)]
+    pub local_nid: Option<String>,
+    #[serde(default)]
+    pub git_http_url: String,
+    #[serde(default)]
+    pub veco_path: Option<String>,
+    #[serde(default)]
+    pub readme_path: Option<String>,
+    #[serde(default)]
+    pub readme_content: Option<String>,
+    #[serde(default)]
+    pub remotes: Vec<RadicleRemoteView>,
+    #[serde(default)]
+    pub tree: Vec<RadicleExternalTreeEntry>,
+    #[serde(default)]
+    pub commits: Vec<RadicleExternalCommit>,
+    #[serde(default)]
+    pub issues: Vec<RadicleHeartwoodIssueView>,
+    #[serde(default)]
+    pub patches: Vec<RadicleHeartwoodPatchView>,
+    #[serde(default)]
+    pub seeds: Vec<RadicleRepoSeedStatusView>,
+}
+
+fn default_threshold_one() -> usize {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,6 +805,8 @@ pub struct RadicleFetchExternalReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadicleConnectPeerReq {
     pub addr: String,
+    #[serde(default)]
+    pub persistent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1199,6 +1464,16 @@ pub struct RadicleRepoState {
     pub issues_cob_count: u64,
     #[serde(default)]
     pub patches_cob_count: u64,
+    #[serde(default = "default_threshold_one")]
+    pub threshold: usize,
+    #[serde(default)]
+    pub repo_seeds: Vec<RadicleRepoSeedStatusView>,
+    #[serde(default)]
+    pub proposals: Vec<RadicleIdentityProposalView>,
+    #[serde(default)]
+    pub synced_seeds: usize,
+    #[serde(default)]
+    pub total_seeds: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

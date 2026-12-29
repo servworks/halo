@@ -3,6 +3,7 @@
 mod code;
 mod collab;
 mod explore;
+pub(crate) mod radicle_explorer;
 mod reader;
 mod review;
 mod settings;
@@ -57,7 +58,10 @@ impl HaloWebPlugin for VecoWebPlugin {
         if signed_in {
             self.nav_tabs()
         } else {
-            vec![("explore".to_owned(), "Explore".to_owned())]
+            vec![
+                ("explore".to_owned(), "Explore".to_owned()),
+                ("radicle".to_owned(), "Radicle".to_owned()),
+            ]
         }
     }
 
@@ -163,6 +167,7 @@ pub enum VecoPage {
     Snippet(String),
     MirrorsHub,
     RadicleHub,
+    RadicleRepo(String),
 }
 
 /// Parsed browser URL route for Veco History API navigation (Back/Forward + deep links).
@@ -292,6 +297,7 @@ pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
         VecoPage::User(u) => format!("/u/{u}"),
         VecoPage::MirrorsHub => "/mirrors".to_owned(),
         VecoPage::RadicleHub => "/radicle".to_owned(),
+        VecoPage::RadicleRepo(rid) => format!("/radicle/{}", encode_segment(rid)),
     }
 }
 
@@ -314,6 +320,12 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
     }
     if trimmed == "radicle" {
         return VecoRoute::Page(VecoPage::RadicleHub);
+    }
+    if let Some(rid) = trimmed.strip_prefix("radicle/")
+        && !rid.is_empty()
+        && !rid.contains('/')
+    {
+        return VecoRoute::Page(VecoPage::RadicleRepo(decode_percent(rid)));
     }
     if let Some(rest) = trimmed.strip_prefix("org/")
         && !trimmed.contains("/-/")
@@ -1097,6 +1109,20 @@ pub fn VecoView(
         };
     }
 
+    if let VecoPage::RadicleRepo(rid) = page() {
+        return rsx! {
+            radicle_explorer::RadicleRepoBrowserPage {
+                rid,
+                signed_in,
+                is_admin,
+                transport: transport.clone(),
+                store,
+                page,
+                on_flash,
+            }
+        };
+    }
+
     if cur_tab_str == "radicle" || page() == VecoPage::RadicleHub {
         return rsx! {
             explore::RadicleHubPage {
@@ -1104,6 +1130,7 @@ pub fn VecoView(
                 transport: transport.clone(),
                 store,
                 page,
+                on_flash,
             }
         };
     }
@@ -1334,14 +1361,22 @@ fn RepoShell(
                                 span { class: "repo-label-pill archived", "Archived" }
                             }
                             if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
-                                a {
-                                    class: "title-link",
-                                    href: "https://app.radicle.xyz/nodes/seed.radicle.garden/{rid}",
-                                    target: "_blank",
-                                    rel: "noopener",
-                                    title: "On Radicle: {rid}",
-                                    Icon { name: "radicle".to_owned(), size: 14 }
-                                    span { "Radicle" }
+                                {
+                                    let rid_nav = rid.clone();
+                                    rsx! {
+                                        a {
+                                            class: "title-link",
+                                            href: "/radicle/{rid}",
+                                            title: "On Radicle: {rid}",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                store.write().active_repo = None;
+                                                page.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                            },
+                                            Icon { name: "radicle".to_owned(), size: 14 }
+                                            span { "Radicle" }
+                                        }
+                                    }
                                 }
                             }
                             for m in &repo.mirrors {
@@ -2282,6 +2317,28 @@ mod route_tests {
         assert_eq!(
             parse_veco_url("/org/termworks/settings"),
             VecoRoute::Page(VecoPage::OrgSettings("termworks".to_owned()))
+        );
+        assert_eq!(
+            parse_veco_url("/radicle"),
+            VecoRoute::Page(VecoPage::RadicleHub)
+        );
+        assert_eq!(
+            parse_veco_url("/radicle/rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5"),
+            VecoRoute::Page(VecoPage::RadicleRepo(
+                "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn topology_nid_never_prepends_rad_prefix_and_did_hue_is_stable() {
+        let nid = "z6MkrLMMsiPWUcNPHcRajuMi9mDfYckSoJyPwwnknocNYPm7";
+        let formatted = visuals::format_topology_nid(nid);
+        assert!(!formatted.starts_with("rad:"));
+        assert!(formatted.starts_with("z6MkrL"));
+        assert_eq!(
+            radicle_explorer::did_hue(nid),
+            radicle_explorer::did_hue(nid)
         );
     }
 }

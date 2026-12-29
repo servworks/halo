@@ -47,5 +47,11 @@ pub fn manifest() -> PluginManifest {
                 "globe",
                 "Discover public repositories",
             ),
+            (
+                "radicle",
+                "Radicle",
+                "radicle",
+                "P2P seed node & community repos",
+            ),
         ])
 }

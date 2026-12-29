@@ -580,6 +580,20 @@ fn IssueDetailView(
                         }
                     }
                 }
+
+                if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
+                    div { class: "gbox",
+                        div { class: "gbox-head",
+                            span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Radicle Bridge" } }
+                        }
+                        div { class: "gbox-body",
+                            dl { class: "kv",
+                                dt { "RID" } dd { code { title: "{rid}", "{short_rid(rid)}" } }
+                                dt { "Issue COB" } dd { code { "{issue_id}" } }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

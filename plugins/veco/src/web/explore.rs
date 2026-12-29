@@ -11,7 +11,10 @@ use crate::web::{
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{Badge, ConfirmButton, EmptyState, Icon, LiveStatusPill, PageBand, copy_with_feedback},
+    kit::{
+        Badge, ConfirmButton, CopyButton, EmptyState, Icon, LiveStatusPill, PageBand,
+        copy_with_feedback,
+    },
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -2671,31 +2674,133 @@ pub fn MirrorsHubPage(
 pub fn RadicleHubPage(
     signed_in: bool,
     transport: BrowserTransport,
-    store: Signal<VecoStore>,
+    mut store: Signal<VecoStore>,
     mut page: Signal<VecoPage>,
+    on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut filter_kind = use_signal(|| "all".to_owned());
+    let mut query = use_signal(String::new);
+    let mut loaded_node = use_signal(|| false);
+
+    let t_init = transport.clone();
+    use_effect(move || {
+        if !loaded_node() {
+            loaded_node.set(true);
+            let client = t_init.clone();
+            spawn(async move {
+                let mut st = store.read().clone();
+                let _ = st.load_radicle_node(&client).await;
+                store.write().radicle_node = st.radicle_node;
+            });
+        }
+    });
+
     let current = store.read().clone();
-    let Some(ov) = current.overview.data().cloned() else {
-        return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading Radicle…" } } };
-    };
-    let published: Vec<&GitRepoSummary> = ov
-        .repos
+    let ov = current.overview.data().cloned();
+    let details = current.radicle_node.data().cloned();
+
+    let rs = details
+        .as_ref()
+        .map(|d| d.status.clone())
+        .or_else(|| ov.as_ref().map(|o| o.radicle_status.clone()))
+        .unwrap_or_default();
+    let sessions = details
+        .as_ref()
+        .map(|d| d.sessions.clone())
+        .unwrap_or_default();
+    let all_seeded = details
+        .as_ref()
+        .map(|d| d.repos.clone())
+        .unwrap_or_default();
+    let published_local: Vec<GitRepoSummary> = ov
+        .as_ref()
+        .map(|o| {
+            o.repos
+                .iter()
+                .filter(|r| !r.private && r.radicle_published)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let users = ov.as_ref().map(|o| o.users.clone()).unwrap_or_default();
+    let node_online = rs.node_online || ov.as_ref().is_some_and(|o| o.radicle_online);
+    let pinned_set: std::collections::BTreeSet<&str> =
+        rs.pinned_repos.iter().map(String::as_str).collect();
+    let q_low = query().trim().to_ascii_lowercase();
+
+    let filtered_seeded: Vec<&crate::protocol::RadicleSeededRepoView> = all_seeded
         .iter()
-        .filter(|r| !r.private && r.radicle_published)
+        .filter(|r| match filter_kind().as_str() {
+            "pinned" => pinned_set.contains(r.rid.as_str()),
+            "local" => r.kind == "local_hosted",
+            "external" => r.kind == "external_seeded",
+            _ => true,
+        })
+        .filter(|r| {
+            q_low.is_empty()
+                || r.rid.to_ascii_lowercase().contains(&q_low)
+                || r.name
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q_low)
+                || r.description
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q_low)
+                || r.veco_path
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&q_low)
+                || r.delegates
+                    .iter()
+                    .any(|d| d.to_ascii_lowercase().contains(&q_low))
+        })
         .collect();
-    let rs = &ov.radicle_status;
+
+    let connect_str = rs
+        .nid
+        .as_deref()
+        .and_then(|nid| rs.external_addresses.first().map(|a| format!("{nid}@{a}")));
 
     rsx! {
         div { class: "band",
             div { class: "head",
                 div { class: "title",
                     Icon { name: "radicle".to_owned(), size: 18 }
-                    strong { "Radicle Node" }
-                }
-                div { class: "summary",
+                    strong { "Radicle Seed Node" }
                     Badge {
-                        label: if rs.node_online || ov.radicle_online { "node online".to_owned() } else { "node offline".to_owned() },
-                        tone: if rs.node_online || ov.radicle_online { StatusTone::Ok } else { StatusTone::Warn },
+                        label: if node_online { "online".to_owned() } else { "offline".to_owned() },
+                        tone: if node_online { StatusTone::Ok } else { StatusTone::Warn },
+                    }
+                }
+                div { class: "summary inline-actions", style: "gap:6px;flex-wrap:wrap",
+                    if let Some(ref nid) = rs.nid {
+                        code { title: "{nid}", "{short_did(nid)}" }
+                        CopyButton { text: nid.clone(), title: format!("Copy NID {nid}") }
+                    }
+                    if let Some(ref cs) = connect_str {
+                        CopyButton { text: cs.clone(), title: format!("Copy peer address {cs}") }
+                    }
+                    Badge {
+                        label: format!(
+                            "policy: {} ({})",
+                            if rs.seeding_policy.is_empty() { "block" } else { &rs.seeding_policy },
+                            if rs.seeding_scope.is_empty() { "followed" } else { &rs.seeding_scope }
+                        ),
+                        tone: StatusTone::None,
+                    }
+                    Badge {
+                        label: format!("relay: {}", if rs.relay.is_empty() { "auto" } else { &rs.relay }),
+                        tone: StatusTone::None,
+                    }
+                    if !rs.onion_mode.is_empty() && rs.onion_mode != "drop" {
+                        Badge { label: format!("tor: {}", rs.onion_mode), tone: StatusTone::Ok }
+                    }
+                    if !rs.i2p_mode.is_empty() && rs.i2p_mode != "drop" {
+                        Badge { label: format!("i2p: {}", rs.i2p_mode), tone: StatusTone::Ok }
                     }
                 }
             }
@@ -2707,40 +2812,83 @@ pub fn RadicleHubPage(
                 button { r#type: "button", class: "on", onclick: move |_| page.set(VecoPage::RadicleHub),
                     Icon { name: "radicle".to_owned(), size: 15 }
                     span { class: "label", "Radicle" }
-                    span { class: "count", "{published.len()}" }
+                    span { class: "count", "{all_seeded.len().max(published_local.len())}" }
                 }
             }
         }
 
         div { class: "kpis",
-            div { class: "kpi", span { class: "label", "Node status" } span { class: "val", if rs.node_online || ov.radicle_online { "Online" } else { "Offline" } } }
-            div { class: "kpi", span { class: "label", "Published repos" } span { class: "val", "{published.len()}" } }
-            div { class: "kpi", span { class: "label", "Configured seeds" } span { class: "val", "{rs.seeds.len()}" } }
-            div { class: "kpi", span { class: "label", "Node ID" } span { class: "val", "{rs.nid.as_deref().map(short_did).unwrap_or_else(|| \"—\".into())}" } }
+            div { class: "kpi", span { class: "label", "Node status" } span { class: "val", if node_online { "Online" } else { "Offline" } } }
+            div { class: "kpi", span { class: "label", "Connected peers" } span { class: "val", "{rs.connected_peers} ({rs.inbound_peers} in / {rs.outbound_peers} out)" } }
+            div { class: "kpi", span { class: "label", "Seeded repos" } span { class: "val", "{all_seeded.len().max(rs.seeded_repos)} ({rs.external_seeded_repos} ext)" } }
+            div { class: "kpi", span { class: "label", "Routing entries" } span { class: "val", "{rs.routing_entries}" } }
+            div { class: "kpi", span { class: "label", "Storage" } span { class: "val", "{halo_core::format::format_bytes(rs.storage_bytes)}" } }
         }
 
         visuals::RadicleTopologySvg {
             status: rs.clone(),
-            published_repos: published.iter().map(|r| (*r).clone()).collect(),
+            published_repos: published_local.clone(),
+            sessions: sessions.clone(),
+            seeded_repos: all_seeded.clone(),
+            on_select_rid: Some(EventHandler::new(move |rid| {
+                page.set(VecoPage::RadicleRepo(rid));
+            })),
         }
 
-        div { class: "gbox", style: "margin-top:var(--s4)",
-            div { class: "gbox-head",
-                span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Published Repositories" } }
+        div { class: "toolbar work-filter", style: "margin-top:var(--s4)",
+            halo_plugin::kit::FilterField {
+                placeholder: "Filter seeded repos by name, RID, description, or delegate…",
+                value: "{query}",
+                on_filter: move |v| query.set(v),
             }
-            if published.is_empty() {
-                div { class: "gbox-body empty", "No repositories published to Radicle yet." }
-            } else {
-                table {
-                    thead {
-                        tr { th { "Repository" } th { "RID" } th { "Delegates" } th { "" } }
+            div { class: "seg", role: "group",
+                for (id, lbl) in [
+                    ("all", "All"),
+                    ("pinned", "Pinned"),
+                    ("local", "Local"),
+                    ("external", "External"),
+                ] {
+                    button {
+                        r#type: "button",
+                        class: if filter_kind() == id { "on" } else { "" },
+                        onclick: move |_| filter_kind.set(id.to_owned()),
+                        "{lbl}"
                     }
+                }
+            }
+        }
+
+        div { class: "gbox",
+            div { class: "gbox-head",
+                span { class: "inline-actions", Icon { name: "radicle".to_owned(), size: 15 } span { "Seeded Repositories ({filtered_seeded.len()})" } }
+                {
+                    let c = transport.clone();
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| {
+                                let client = c.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    let _ = st.load_radicle_node(&client).await;
+                                    store.write().radicle_node = st.radicle_node;
+                                });
+                            },
+                            "Refresh"
+                        }
+                    }
+                }
+            }
+            if filtered_seeded.is_empty() && !published_local.is_empty() && all_seeded.is_empty() {
+                table {
+                    thead { tr { th { "Repository" } th { "RID" } th { "Delegates" } th { "" } } }
                     tbody {
-                        for repo in published {
+                        for repo in &published_local {
                             {
                                 let full = repo.full_name.clone();
                                 let t_open = transport.clone();
-                                let rid_disp = repo.radicle_rid.as_deref().map(short_rid).unwrap_or_else(|| "—".into());
+                                let rid_opt = repo.radicle_rid.clone();
                                 rsx! {
                                     tr {
                                         td {
@@ -2754,20 +2902,101 @@ pub fn RadicleHubPage(
                                                 "{repo.full_name}"
                                             }
                                         }
-                                        td { code { "{rid_disp}" } }
+                                        td { code { "{rid_opt.as_deref().map(short_rid).unwrap_or_else(|| \"—\".into())}" } }
                                         td { class: "mute", "{repo.radicle_delegates.len()}" }
                                         td { class: "num",
-                                            if signed_in {
+                                            if let Some(ref rid) = rid_opt {
                                                 {
-                                                    let fm = repo.full_name.clone();
-                                                    let t2 = transport.clone();
+                                                    let rn = rid.clone();
                                                     rsx! {
                                                         button {
                                                             r#type: "button",
                                                             class: "gbtn sm ghost",
-                                                            onclick: move |_| open_repo_action(fm.clone(), RepoTab::Radicle, t2.clone(), store),
-                                                            "Manage"
+                                                            onclick: move |_| page.set(VecoPage::RadicleRepo(rn.clone())),
+                                                            "Explore"
                                                         }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if filtered_seeded.is_empty() {
+                div { class: "gbox-body empty", "No matching seeded repositories." }
+            } else {
+                table {
+                    thead {
+                        tr {
+                            th { "Repository" }
+                            th { "Origin" }
+                            th { "RID" }
+                            th { "Delegates" }
+                            th { "Peers / Disk" }
+                            th { "Actions" }
+                        }
+                    }
+                    tbody {
+                        for repo in filtered_seeded {
+                            {
+                                let rid_nav = repo.rid.clone();
+                                let rid_copy = repo.rid.clone();
+                                let clone_cmd = format!("rad clone {}", repo.rid);
+                                let veco_path = repo.veco_path.clone();
+                                let t_open = transport.clone();
+                                let is_pinned = pinned_set.contains(repo.rid.as_str());
+                                let title_lbl = repo
+                                    .name
+                                    .clone()
+                                    .or_else(|| repo.veco_path.clone())
+                                    .unwrap_or_else(|| short_rid(&repo.rid));
+                                rsx! {
+                                    tr {
+                                        td {
+                                            div { class: "inline-actions", style: "gap:6px",
+                                                a {
+                                                    class: "row-link",
+                                                    href: "/radicle/{repo.rid}",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        page.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                                    },
+                                                    strong { "{title_lbl}" }
+                                                }
+                                                if is_pinned {
+                                                    Badge { label: "pinned".to_owned(), tone: StatusTone::Ok }
+                                                }
+                                            }
+                                            if let Some(ref desc) = repo.description && !desc.is_empty() {
+                                                div { class: "mute", style: "font-size:var(--site-font-tiny)", "{desc}" }
+                                            }
+                                        }
+                                        td {
+                                            Badge {
+                                                label: if repo.kind == "external_seeded" { "external".to_owned() } else { "local".to_owned() },
+                                                tone: if repo.kind == "external_seeded" { StatusTone::None } else { StatusTone::Ok },
+                                            }
+                                        }
+                                        td {
+                                            div { class: "inline-actions", style: "gap:4px",
+                                                code { title: "{repo.rid}", "{short_rid(&repo.rid)}" }
+                                                CopyButton { text: rid_copy, title: format!("Copy {}", repo.rid) }
+                                            }
+                                        }
+                                        td { class: "mute", "{repo.delegates.len()} (q={repo.threshold})" }
+                                        td { class: "mute", "{repo.remotes_count} rem · {halo_core::format::format_bytes(repo.disk_bytes)}" }
+                                        td {
+                                            div { class: "inline-actions", style: "gap:6px",
+                                                CopyButton { text: clone_cmd, title: "Copy rad clone command".to_owned() }
+                                                if signed_in && let Some(vp) = veco_path {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "gbtn sm ghost",
+                                                        onclick: move |_| open_repo_action(vp.clone(), RepoTab::Radicle, t_open.clone(), store),
+                                                        "Manage"
                                                     }
                                                 }
                                             }
@@ -2789,15 +3018,17 @@ pub fn RadicleHubPage(
                 for seed in &rs.seeds {
                     div { class: "gbox-row",
                         code { "{seed}" }
-                        Badge { label: "seed".to_owned(), tone: StatusTone::Ok }
+                        div { class: "inline-actions", style: "gap:6px",
+                            CopyButton { text: seed.clone(), title: format!("Copy seed {seed}") }
+                            Badge { label: "seed".to_owned(), tone: StatusTone::Ok }
+                        }
                     }
                 }
             }
         }
 
         {
-            let linked_users: Vec<&GitUserSummary> = ov
-                .users
+            let linked_users: Vec<&GitUserSummary> = users
                 .iter()
                 .filter(|u| u.radicle_did.is_some())
                 .collect();
@@ -2809,9 +3040,13 @@ pub fn RadicleHubPage(
                         }
                         for u in linked_users {
                             div { class: "gbox-row",
-                                b { "{u.username}" }
                                 if let Some(did) = &u.radicle_did {
-                                    code { "{short_did(did)}" }
+                                    super::radicle_explorer::RadicleDidBadge {
+                                        did_or_nid: did.clone(),
+                                        users: users.clone(),
+                                        on_open_user: Some(EventHandler::new(move |un| page.set(VecoPage::User(un)))),
+                                        on_flash: Some(on_flash),
+                                    }
                                 }
                             }
                         }
@@ -2830,7 +3065,17 @@ pub fn RadicleHubPage(
 
 fn classify_event_category(event_type: &str) -> &'static str {
     let low = event_type.to_ascii_lowercase();
-    if low.contains("push") || low.contains("commit") || low.contains("ref") || low.contains("tag")
+    if low.contains("radicle")
+        || low.contains("peer_")
+        || low.contains("seed_")
+        || low.contains("refs_fetched")
+        || low.contains("refs_synced")
+    {
+        "radicle"
+    } else if low.contains("push")
+        || low.contains("commit")
+        || low.contains("ref")
+        || low.contains("tag")
     {
         "push"
     } else if low.contains("issue")
@@ -3018,6 +3263,7 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
     let push_n = all_ev.iter().filter(|e| e.category == "push").count();
     let cob_n = all_ev.iter().filter(|e| e.category == "cob").count();
     let ci_n = all_ev.iter().filter(|e| e.category == "ci").count();
+    let rad_n = all_ev.iter().filter(|e| e.category == "radicle").count();
     let repo_n = all_ev.iter().filter(|e| e.category == "repo").count();
 
     let (pill_label, pill_tone) = match conn_state().as_str() {
@@ -3035,6 +3281,7 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
                     ("push", "Push", push_n),
                     ("cob", "COB", cob_n),
                     ("ci", "CI", ci_n),
+                    ("radicle", "Radicle", rad_n),
                     ("repo", "Repo", repo_n),
                 ] {
                     button {
