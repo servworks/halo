@@ -4304,7 +4304,17 @@ impl VecoBackend {
 
         let (health_res, rad_res, repos_res, orgs_res, users_res) = tokio::join!(
             self.call_json("GET", "/api/v1/veco/health", caller, None),
-            self.call_json("GET", "/api/v1/veco/rad/status", admin_id, None),
+            async {
+                match tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.call_json("GET", "/api/v1/veco/rad/status", admin_id, None),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err(BffError::upstream("radicle status timed out")),
+                }
+            },
             self.call_json("GET", "/api/v1/veco/repos", admin_id, None),
             self.call_json("GET", "/api/v1/veco/orgs", admin_id, None),
             self.call_json("GET", "/api/v1/veco/users", admin_id, None),
