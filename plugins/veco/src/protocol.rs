@@ -769,6 +769,8 @@ pub struct RadicleExternalRepoDetail {
     #[serde(default)]
     pub readme_content: Option<String>,
     #[serde(default)]
+    pub readme_html: Option<String>,
+    #[serde(default)]
     pub remotes: Vec<RadicleRemoteView>,
     #[serde(default)]
     pub tree: Vec<RadicleExternalTreeEntry>,

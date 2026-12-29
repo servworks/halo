@@ -13,14 +13,13 @@ use crate::protocol::{
     ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
     RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
     RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
-    RadicleProposalActionReq, RadicleRepoState, RadicleRoutingEntryView, RadicleSeedExternalReq,
-    RadicleThresholdReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
-    RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTreeView,
-    RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
-    SearchOptions, SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
-    TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq,
-    UpdateOrgReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview,
-    WebhookDelivery, WikiPage,
+    RadicleProposalActionReq, RadicleRepoState, RadicleSeedExternalReq, RadicleThresholdReq,
+    RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoEcosystemView,
+    RepoPulse, RepoSettingsView, RepoTab, RepoTreeView, RestoreTrashReq, ReviewPatchReq,
+    SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetRadicleReq, SetStateReq,
+    SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq, TreemapResponse, TriggerCiReq,
+    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchReq,
+    UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -1531,6 +1530,7 @@ impl VecoStore {
             .await?;
         self.load_active_tab(api).await;
         self.reload_active_summary(api).await;
+        self.load_overview(api).await;
         Ok(res)
     }
 
@@ -1610,21 +1610,6 @@ impl VecoStore {
                 Err(e)
             }
         }
-    }
-
-    pub async fn load_radicle_routing<T: HaloTransport + ?Sized>(
-        &mut self,
-        api: &T,
-        query: Option<&str>,
-    ) -> Result<Vec<RadicleRoutingEntryView>, UiError> {
-        let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(q) if q.starts_with("rad:") => {
-                format!("/bff/v1/veco/radicle/routing?rid={}", encode_segment(q))
-            }
-            Some(q) => format!("/bff/v1/veco/radicle/routing?nid={}", encode_segment(q)),
-            None => "/bff/v1/veco/radicle/routing".to_owned(),
-        };
-        api.get_json(&url).await
     }
 
     pub async fn load_radicle_external_repo<T: HaloTransport + ?Sized>(

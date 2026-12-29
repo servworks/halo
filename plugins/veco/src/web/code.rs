@@ -733,10 +733,23 @@ fn RepoRightSidebar(
                                 }
                                 div { class: "sidebar-row",
                                     span { class: "sidebar-key", "" }
-                                    a {
-                                        class: "sidebar-more",
-                                        href: "/radicle/{rid}",
-                                        "Open in explorer →"
+                                    {
+                                        let rid_nav = rid.clone();
+                                        let nav_page = try_use_context::<Signal<super::VecoPage>>();
+                                        rsx! {
+                                            a {
+                                                class: "sidebar-more",
+                                                href: "/radicle/{rid}",
+                                                onclick: move |e| {
+                                                    if let Some(mut pg) = nav_page {
+                                                        e.prevent_default();
+                                                        store.write().active_repo = None;
+                                                        pg.set(super::VecoPage::RadicleRepo(rid_nav.clone()));
+                                                    }
+                                                },
+                                                "Open in explorer →"
+                                            }
+                                        }
                                     }
                                 }
                             }

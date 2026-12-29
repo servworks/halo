@@ -1,9 +1,9 @@
 //! Radicle Explorer views: consistent DID/NID identity badges and `/radicle/{rid}` external repository browser.
 
-use super::{VecoPage, short_did, short_rid};
+use super::{VecoPage, rel_time, short_did, short_rid};
 use crate::protocol::{
     GitUserSummary, RadicleExternalBlobView, RadicleExternalTreeEntry, RadicleFetchExternalReq,
-    RadicleImportExternalReq,
+    RadicleImportExternalReq, RepoTab,
 };
 use crate::state::{LoadState, VecoStore};
 use dioxus::prelude::*;
@@ -189,7 +189,6 @@ pub fn RadicleLiveEventLog() -> Element {
 #[component]
 pub fn RadicleRepoBrowserPage(
     rid: String,
-    signed_in: bool,
     is_admin: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
@@ -219,6 +218,7 @@ pub fn RadicleRepoBrowserPage(
         current_dir.set(String::new());
         sub_tree.set(None);
         active_blob.set(None);
+        store.write().radicle_external_repo = LoadState::Loading;
         let client = t_eff.clone();
         let r = rid_eff.clone();
         spawn(async move {
@@ -305,6 +305,29 @@ pub fn RadicleRepoBrowserPage(
                         Icon { name: "download".to_owned(), size: 13 }
                         span { "Clone" }
                     }
+                    if let Some(ref vp) = detail.veco_path {
+                        {
+                            let vp_open = vp.clone();
+                            let t_open = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    onclick: move |_| {
+                                        page.set(VecoPage::Root);
+                                        let client = t_open.clone();
+                                        let target = vp_open.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            st.open_repo(&client, target, RepoTab::Code).await;
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Open in Veco"
+                                }
+                            }
+                        }
+                    }
                     if is_admin {
                         {
                             let c_fetch = transport.clone();
@@ -312,6 +335,7 @@ pub fn RadicleRepoBrowserPage(
                             let c_unseed = transport.clone();
                             let r_unseed = detail.rid.clone();
                             let default_imp = format!("external/{}", detail.name);
+                            let has_local = detail.veco_path.is_some();
                             rsx! {
                                 button {
                                     r#type: "button",
@@ -333,16 +357,18 @@ pub fn RadicleRepoBrowserPage(
                                     },
                                     "Fetch"
                                 }
-                                button {
-                                    r#type: "button",
-                                    class: "gbtn sm ghost",
-                                    onclick: move |_| {
-                                        if import_path().is_empty() {
-                                            import_path.set(default_imp.clone());
-                                        }
-                                        show_import.set(!show_import());
-                                    },
-                                    "Import to Veco"
+                                if !has_local {
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| {
+                                            if import_path().is_empty() {
+                                                import_path.set(default_imp.clone());
+                                            }
+                                            show_import.set(!show_import());
+                                        },
+                                        "Import to Veco"
+                                    }
                                 }
                                 ConfirmButton {
                                     label: "Unseed".to_owned(),
@@ -573,9 +599,12 @@ pub fn RadicleRepoBrowserPage(
                                                 let rev_c = selected_rev();
                                                 spawn(async move {
                                                     let st = store.read().clone();
-                                                    if let Ok(entries) = st.load_radicle_external_tree(&client, &rid_c, rev_c.as_deref(), &parent).await {
-                                                        current_dir.set(parent);
-                                                        sub_tree.set(Some(entries));
+                                                    match st.load_radicle_external_tree(&client, &rid_c, rev_c.as_deref(), &parent).await {
+                                                        Ok(entries) => {
+                                                            current_dir.set(parent);
+                                                            sub_tree.set(Some(entries));
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
                                                     }
                                                 });
                                             },
@@ -614,12 +643,18 @@ pub fn RadicleRepoBrowserPage(
                                                 spawn(async move {
                                                     let st = store.read().clone();
                                                     if is_dir {
-                                                        if let Ok(entries) = st.load_radicle_external_tree(&client, &rid_c, rev_c.as_deref(), &target).await {
-                                                            current_dir.set(target);
-                                                            sub_tree.set(Some(entries));
+                                                        match st.load_radicle_external_tree(&client, &rid_c, rev_c.as_deref(), &target).await {
+                                                            Ok(entries) => {
+                                                                current_dir.set(target);
+                                                                sub_tree.set(Some(entries));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
-                                                    } else if let Ok(b) = st.load_radicle_external_blob(&client, &rid_c, rev_c.as_deref(), &target).await {
-                                                        active_blob.set(Some(b));
+                                                    } else {
+                                                        match st.load_radicle_external_blob(&client, &rid_c, rev_c.as_deref(), &target).await {
+                                                            Ok(b) => active_blob.set(Some(b)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
                                                     }
                                                 });
                                             },
@@ -640,7 +675,11 @@ pub fn RadicleRepoBrowserPage(
                             span { class: "inline-actions", Icon { name: "book".to_owned(), size: 15 } span { "{rpath}" } }
                         }
                         div { class: "gbox-body",
-                            pre { style: "white-space:pre-wrap;margin:0", "{rcontent}" }
+                            if let Some(ref html) = detail.readme_html {
+                                div { class: "md", dangerous_inner_html: "{html}" }
+                            } else {
+                                pre { style: "white-space:pre-wrap;margin:0", "{rcontent}" }
+                            }
                         }
                     }
                 }
@@ -655,7 +694,7 @@ pub fn RadicleRepoBrowserPage(
                         div { class: "gbox-row",
                             div {
                                 b { "{c.subject}" }
-                                div { class: "mute", style: "font-size:var(--site-font-tiny)", "{c.author_name} · {c.committed_at}" }
+                                div { class: "mute", style: "font-size:var(--site-font-tiny)", "{c.author_name} · {rel_time(&c.committed_at)}" }
                             }
                             code { title: "{c.oid}", "{c.short_oid}" }
                         }
@@ -697,6 +736,25 @@ pub fn RadicleRepoBrowserPage(
                             }
                             if !iss.description.is_empty() {
                                 p { class: "mute", style: "margin:0;white-space:pre-wrap", "{iss.description}" }
+                            }
+                            if !iss.comments.is_empty() {
+                                div { class: "stack", style: "padding-left:14px;border-left:2px solid var(--line);gap:6px;margin-top:4px",
+                                    for cm in &iss.comments {
+                                        div {
+                                            div { class: "inline-actions", style: "gap:6px",
+                                                RadicleDidBadge {
+                                                    did_or_nid: cm.author.clone(),
+                                                    users: users.clone(),
+                                                    on_flash: Some(on_flash),
+                                                }
+                                                span { class: "mute", style: "font-size:var(--site-font-tiny)",
+                                                    "{rel_time(&halo_core::format::epoch_to_iso(cm.timestamp as i64))}"
+                                                }
+                                            }
+                                            p { style: "margin:4px 0 0;white-space:pre-wrap", "{cm.body}" }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -453,6 +453,7 @@ pub fn VecoView(
     let mut loaded = use_signal(|| false);
     let mut last_nav_seq = use_signal(|| *nav_seq.peek());
     let mut page = use_signal(VecoPage::default);
+    use_context_provider(|| page);
     let mut active_settings_sub = use_signal(|| "options".to_owned());
     let mut pending_open = use_signal(|| Option::<(String, RepoTab)>::None);
     use_context_provider(|| PendingRepoOpen(pending_open));
@@ -1097,7 +1098,89 @@ pub fn VecoView(
         };
     }
 
-    if cur_tab_str == "mirrors" || page() == VecoPage::MirrorsHub {
+    // Dedicated SPA pages take precedence over root top-bar tabs
+    match page() {
+        VecoPage::RadicleRepo(rid) => {
+            return rsx! {
+                for rid_k in [rid] {
+                    radicle_explorer::RadicleRepoBrowserPage {
+                        key: "{rid_k}",
+                        rid: rid_k,
+                        is_admin,
+                        transport: transport.clone(),
+                        store,
+                        page,
+                        on_flash,
+                    }
+                }
+            };
+        }
+        VecoPage::RadicleHub => {
+            return rsx! {
+                explore::RadicleHubPage {
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        VecoPage::MirrorsHub => {
+            return rsx! {
+                explore::MirrorsHubPage {
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        VecoPage::OrgSettings(org_name) => {
+            return rsx! {
+                settings::OrgSettingsPage {
+                    org_name,
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        VecoPage::Org(org_name) => {
+            return rsx! {
+                explore::OrgDetailPage {
+                    org_name,
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        VecoPage::Snippet(id) => {
+            return rsx! {for key in [id]{workspace::snippets::SharedSnippet{key:"{key}",id:key}}};
+        }
+        VecoPage::User(username) => {
+            return rsx! {
+                explore::ProfilePage {
+                    username,
+                    initial_sub: "repos".to_owned(),
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        VecoPage::Root => {}
+    }
+
+    if cur_tab_str == "mirrors" {
         return rsx! {
             explore::MirrorsHubPage {
                 signed_in,
@@ -1109,67 +1192,9 @@ pub fn VecoView(
         };
     }
 
-    if let VecoPage::RadicleRepo(rid) = page() {
-        return rsx! {
-            radicle_explorer::RadicleRepoBrowserPage {
-                rid,
-                signed_in,
-                is_admin,
-                transport: transport.clone(),
-                store,
-                page,
-                on_flash,
-            }
-        };
-    }
-
-    if cur_tab_str == "radicle" || page() == VecoPage::RadicleHub {
+    if cur_tab_str == "radicle" {
         return rsx! {
             explore::RadicleHubPage {
-                signed_in,
-                transport: transport.clone(),
-                store,
-                page,
-                on_flash,
-            }
-        };
-    }
-
-    // Secondary navigated pages (Org detail / Org settings / User profile)
-    if let VecoPage::OrgSettings(org_name) = page() {
-        return rsx! {
-            settings::OrgSettingsPage {
-                org_name,
-                signed_in,
-                transport: transport.clone(),
-                store,
-                page,
-                on_flash,
-            }
-        };
-    }
-
-    if let VecoPage::Org(org_name) = page() {
-        return rsx! {
-            explore::OrgDetailPage {
-                org_name,
-                signed_in,
-                transport: transport.clone(),
-                store,
-                page,
-                on_flash,
-            }
-        };
-    }
-
-    if let VecoPage::Snippet(id) = page() {
-        return rsx! {for key in [id]{workspace::snippets::SharedSnippet{key:"{key}",id:key}}};
-    }
-    if let VecoPage::User(username) = page() {
-        return rsx! {
-            explore::ProfilePage {
-                username,
-                initial_sub: "repos".to_owned(),
                 signed_in,
                 transport: transport.clone(),
                 store,

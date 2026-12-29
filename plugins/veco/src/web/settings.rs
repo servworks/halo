@@ -442,6 +442,24 @@ pub fn RepoSettingsSection(
     let mut rad_delegate_in = use_signal(String::new);
     let mut rad_scope_in = use_signal(|| "all".to_owned());
     let mut rad_threshold_in = use_signal(|| "1".to_owned());
+    let mut rad_synced_key = use_signal(String::new);
+    use_effect(move || {
+        if let Some(r) = store.read().radicle.data() {
+            let key = format!(
+                "{}:{}:{}",
+                r.rid.as_deref().unwrap_or(""),
+                r.threshold,
+                r.scope
+            );
+            if rad_synced_key() != key {
+                rad_synced_key.set(key);
+                rad_threshold_in.set(r.threshold.max(1).to_string());
+                if !r.scope.is_empty() {
+                    rad_scope_in.set(r.scope.clone());
+                }
+            }
+        }
+    });
 
     let mut mir_name = use_signal(String::new);
     let mut mir_url = use_signal(String::new);
@@ -1261,7 +1279,7 @@ pub fn RepoSettingsSection(
                             }
                             if !node_online && !repo.private {
                                 div { class: "alert-banner", style: "margin-bottom:var(--s4)",
-                                    Icon { name: "alert".to_owned(), size: 15 }
+                                    Icon { name: "warning".to_owned(), size: 15 }
                                     span { "Embedded radicle-node is currently offline; P2P announce and sync are paused until the node starts." }
                                 }
                             }
@@ -1309,7 +1327,24 @@ pub fn RepoSettingsSection(
                                                     CopyButton { text: r.clone(), title: "Copy RID".to_owned() }
                                                     CopyButton { text: format!("rad clone {r}"), title: "Copy rad clone".to_owned() }
                                                     CopyButton { text: format!("rad seed {r}"), title: "Copy rad seed".to_owned() }
-                                                    a { class: "gbtn sm ghost", href: "/radicle/{r}", "Explorer →" }
+                                                    {
+                                                        let rid_nav = r.clone();
+                                                        let nav_page = try_use_context::<Signal<VecoPage>>();
+                                                        rsx! {
+                                                            a {
+                                                                class: "gbtn sm ghost",
+                                                                href: "/radicle/{r}",
+                                                                onclick: move |e| {
+                                                                    if let Some(mut pg) = nav_page {
+                                                                        e.prevent_default();
+                                                                        store.write().active_repo = None;
+                                                                        pg.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                                                    }
+                                                                },
+                                                                "Explorer →"
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             } else {
                                                 span { class: "mute", "—" }
@@ -3330,7 +3365,7 @@ pub fn SiteAdminPage(
                                     spawn(async move {
                                         let mut st = store.read().clone();
                                         let _ = st.load_radicle_node(&client).await;
-                                        store.set(st);
+                                        store.write().radicle_node = st.radicle_node;
                                     });
                                 }
                             },
@@ -3919,14 +3954,11 @@ pub fn SiteAdminPage(
                     }
                 } else if sub() == "radicle" {
                     {
-                        if let LoadState::Error(ref err) = current.radicle_node {
-                            return rsx! {
-                                div { class: "gbox",
-                                    div { class: "gbox-head", span { "Radicle Node Error" } }
-                                    div { class: "gbox-body", p { class: "mute", "{err.message}" } }
-                                }
-                            };
-                        }
+                        let nav_page = try_use_context::<Signal<VecoPage>>();
+                        let rad_err_msg = match &current.radicle_node {
+                            LoadState::Error(err) => Some(err.message.clone()),
+                            _ => None,
+                        };
                         let is_loading_rad = matches!(current.radicle_node, LoadState::Loading);
                         let details = current.radicle_node.data().cloned();
                         let rs = details
@@ -3987,7 +4019,7 @@ pub fn SiteAdminPage(
                                                             Ok(_) => on_flash.call(Flash::success("Refreshed Radicle node status")),
                                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
-                                                        store.set(st);
+                                                        store.write().radicle_node = st.radicle_node;
                                                     });
                                                 },
                                                 "Refresh"
@@ -4012,6 +4044,32 @@ pub fn SiteAdminPage(
                                                     });
                                                 },
                                                 "Announce Inventory"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(ref emsg) = rad_err_msg {
+                                div { class: "alert-banner", style: "margin-bottom:var(--s4);justify-content:space-between",
+                                    div { class: "inline-actions", style: "gap:8px",
+                                        Icon { name: "warning".to_owned(), size: 15 }
+                                        span { "Radicle node error: {emsg}" }
+                                    }
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        let _ = st.load_radicle_node(&client).await;
+                                                        store.write().radicle_node = st.radicle_node;
+                                                    });
+                                                },
+                                                "Retry"
                                             }
                                         }
                                     }
@@ -4075,6 +4133,10 @@ pub fn SiteAdminPage(
                                 published_repos: published_rad.iter().map(|r| (*r).clone()).collect(),
                                 sessions: sessions.clone(),
                                 seeded_repos: seeded_repos.clone(),
+                                on_select_rid: nav_page.map(|mut pg| EventHandler::new(move |rid| {
+                                    store.write().active_repo = None;
+                                    pg.set(VecoPage::RadicleRepo(rid));
+                                })),
                             }
                             div { class: "gbox", style: "margin-top:var(--s4);margin-bottom:var(--s4)",
                                 div { class: "gbox-head", span { "Seed External Repository ({external_repos.len()} community repos seeded)" } }
@@ -4160,11 +4222,25 @@ pub fn SiteAdminPage(
                                                     let c1 = transport.clone();
                                                     let c2 = transport.clone();
                                                     let head_short = r.head.as_deref().map(|h| h.chars().take(7).collect::<String>());
+                                                    let rid_nav_a = r.rid.clone();
+                                                    let rid_nav_b = r.rid.clone();
                                                     rsx! {
                                                         tr {
                                                             td {
                                                                 div { class: "inline-actions", style: "gap:4px",
-                                                                    a { class: "row-link", href: "/radicle/{r.rid}", title: "{r.rid}", code { "{short_rid(&r.rid)}" } }
+                                                                    a {
+                                                                        class: "row-link",
+                                                                        href: "/radicle/{r.rid}",
+                                                                        title: "{r.rid}",
+                                                                        onclick: move |e| {
+                                                                            if let Some(mut pg) = nav_page {
+                                                                                e.prevent_default();
+                                                                                store.write().active_repo = None;
+                                                                                pg.set(VecoPage::RadicleRepo(rid_nav_a.clone()));
+                                                                            }
+                                                                        },
+                                                                        code { "{short_rid(&r.rid)}" }
+                                                                    }
                                                                     CopyButton { text: rid_copy, title: format!("Copy {}", r.rid) }
                                                                 }
                                                             }
@@ -4188,7 +4264,18 @@ pub fn SiteAdminPage(
                                                             }
                                                             td {
                                                                 div { class: "inline-actions", style: "gap:6px",
-                                                                    a { class: "gbtn sm ghost", href: "/radicle/{r.rid}", "Browse" }
+                                                                    a {
+                                                                        class: "gbtn sm ghost",
+                                                                        href: "/radicle/{r.rid}",
+                                                                        onclick: move |e| {
+                                                                            if let Some(mut pg) = nav_page {
+                                                                                e.prevent_default();
+                                                                                store.write().active_repo = None;
+                                                                                pg.set(VecoPage::RadicleRepo(rid_nav_b.clone()));
+                                                                            }
+                                                                        },
+                                                                        "Browse"
+                                                                    }
                                                                     button {
                                                                         r#type: "button",
                                                                         class: "gbtn sm ghost",
@@ -4296,7 +4383,11 @@ pub fn SiteAdminPage(
                                                     let c = transport.clone();
                                                     let since_lbl = s
                                                         .since_secs
-                                                        .map(|ts| format!("{ts}s"))
+                                                        .map(|ts| {
+                                                            rel_time(&halo_core::format::epoch_to_iso(
+                                                                ts as i64,
+                                                            ))
+                                                        })
                                                         .unwrap_or_else(|| "—".to_owned());
                                                     rsx! {
                                                         tr {
@@ -4539,9 +4630,26 @@ pub fn SiteAdminPage(
                                                     td { b { "{r.full_name}" } }
                                                     td {
                                                         if let Some(ref rid) = r.radicle_rid {
-                                                            div { class: "inline-actions", style: "gap:4px",
-                                                                a { class: "row-link", href: "/radicle/{rid}", title: "{rid}", code { "{short_rid(rid)}" } }
-                                                                CopyButton { text: rid.clone(), title: format!("Copy {rid}") }
+                                                            {
+                                                                let rid_nav = rid.clone();
+                                                                rsx! {
+                                                                    div { class: "inline-actions", style: "gap:4px",
+                                                                        a {
+                                                                            class: "row-link",
+                                                                            href: "/radicle/{rid}",
+                                                                            title: "{rid}",
+                                                                            onclick: move |e| {
+                                                                                if let Some(mut pg) = nav_page {
+                                                                                    e.prevent_default();
+                                                                                    store.write().active_repo = None;
+                                                                                    pg.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                                                                }
+                                                                            },
+                                                                            code { "{short_rid(rid)}" }
+                                                                        }
+                                                                        CopyButton { text: rid.clone(), title: format!("Copy {rid}") }
+                                                                    }
+                                                                }
                                                             }
                                                         } else {
                                                             span { "—" }

@@ -1223,6 +1223,11 @@ pub fn RadicleTopologySvg(
                             );
                             let rid_click = rid.clone();
                             let ring_col = if *is_external { "var(--accent)" } else { "var(--ok)" };
+                            let disp_label = if label.chars().count() > 26 {
+                                format!("{}…", label.chars().take(25).collect::<String>())
+                            } else {
+                                label.clone()
+                            };
                             rsx! {
                                 path {
                                     d: "{d}",
@@ -1239,15 +1244,15 @@ pub fn RadicleTopologySvg(
                                             cb.call(rid_click.clone());
                                         }
                                     },
+                                    title { "{label} ({rid_short})" }
                                     circle {
                                         cx: "{right_x:.1}", cy: "{ry:.1}", r: "7",
                                         fill: "var(--panel)", stroke: "{ring_col}", stroke_width: "1.8",
-                                        title { "{label} ({rid_short})" }
                                     }
                                     text {
                                         x: "{right_x + 15.0:.1}", y: "{ry + 4.0:.1}",
                                         text_anchor: "start", font_size: "11.5", fill: "var(--fg)",
-                                        "{label}"
+                                        "{disp_label}"
                                     }
                                 }
                             }

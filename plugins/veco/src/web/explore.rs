@@ -2817,6 +2817,33 @@ pub fn RadicleHubPage(
             }
         }
 
+        if let LoadState::Error(ref err) = current.radicle_node {
+            div { class: "alert-banner", style: "margin-bottom:var(--s4);justify-content:space-between",
+                div { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "warning".to_owned(), size: 15 }
+                    span { "Failed to load Radicle node details: {err.message}" }
+                }
+                {
+                    let c = transport.clone();
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| {
+                                let client = c.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    let _ = st.load_radicle_node(&client).await;
+                                    store.write().radicle_node = st.radicle_node;
+                                });
+                            },
+                            "Retry"
+                        }
+                    }
+                }
+            }
+        }
+
         div { class: "kpis",
             div { class: "kpi", span { class: "label", "Node status" } span { class: "val", if node_online { "Online" } else { "Offline" } } }
             div { class: "kpi", span { class: "label", "Connected peers" } span { class: "val", "{rs.connected_peers} ({rs.inbound_peers} in / {rs.outbound_peers} out)" } }
@@ -3070,6 +3097,7 @@ fn classify_event_category(event_type: &str) -> &'static str {
         || low.contains("seed_")
         || low.contains("refs_fetched")
         || low.contains("refs_synced")
+        || low.contains("local_refs_announced")
     {
         "radicle"
     } else if low.contains("push")
@@ -3102,9 +3130,9 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
     let obj = parsed.as_ref();
     let event_type = obj
         .and_then(|o| {
-            o.get("type")
+            o.get("kind")
+                .or_else(|| o.get("type"))
                 .or_else(|| o.get("event"))
-                .or_else(|| o.get("kind"))
                 .and_then(|v| v.as_str())
         })
         .filter(|s| !s.is_empty())
@@ -3114,6 +3142,7 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
         .and_then(|o| {
             o.get("repo")
                 .or_else(|| o.get("path"))
+                .or_else(|| o.get("rid"))
                 .and_then(|v| v.as_str())
         })
         .unwrap_or("")
@@ -3123,6 +3152,7 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
             o.get("actor")
                 .or_else(|| o.get("user"))
                 .or_else(|| o.get("pusher"))
+                .or_else(|| o.get("remote"))
                 .and_then(|v| v.as_str())
         })
         .unwrap_or("")
@@ -3148,6 +3178,7 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
     let summary = obj
         .and_then(|o| {
             o.get("summary")
+                .or_else(|| o.get("detail"))
                 .or_else(|| o.get("message"))
                 .or_else(|| o.get("title"))
                 .and_then(|v| v.as_str())
@@ -3592,5 +3623,35 @@ pub fn GlobalSearchPage(
             LoadState::Ready(_) => rsx! { div { class: "gbox", div { class: "gbox-body empty", "No matches found." } } },
             _ => rsx! { div { class: "gbox", div { class: "gbox-body empty", "Enter a query to search repository source code or commits." } } },
         }
+    }
+}
+
+#[cfg(test)]
+mod radicle_event_tests {
+    use super::{classify_event_category, parse_live_event_msg};
+
+    #[test]
+    fn classifies_and_parses_all_radicle_live_events() {
+        for kind in [
+            "refs_fetched",
+            "refs_synced",
+            "seed_discovered",
+            "seed_dropped",
+            "peer_connected",
+            "peer_disconnected",
+            "local_refs_announced",
+        ] {
+            assert_eq!(classify_event_category(kind), "radicle");
+        }
+        let msg = serde_json::json!({
+            "event": "radicle",
+            "data": "{\"kind\":\"local_refs_announced\",\"rid\":\"rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5\",\"remote\":\"z6MkPeer\",\"detail\":\"local refs announced\"}"
+        });
+        let ev = parse_live_event_msg(&msg).expect("radicle event should parse");
+        assert_eq!(ev.category, "radicle");
+        assert_eq!(ev.event_type, "local_refs_announced");
+        assert_eq!(ev.repo, "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5");
+        assert_eq!(ev.actor, "z6MkPeer");
+        assert_eq!(ev.summary, "local refs announced");
     }
 }
