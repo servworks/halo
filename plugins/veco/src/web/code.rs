@@ -4,9 +4,10 @@ use super::reader::{self, SourceTools, SymbolOutline};
 use super::review::DiffReview;
 use crate::highlight::{detect_language, highlight_line, lang_display_name};
 use crate::protocol::{
-    BranchInfo, CreateBranchReq, CreatePatchReq, CreateTagReq, DeleteFileReq, GitCommitItem,
-    GitRepoSummary, LfsLockInfo, RepoBlobView, RepoDocument, RepoTab, RepoTreeView, SaveFileReq,
-    SearchOptions, TagInfo, TriggerCiReq, parse_lfs_pointer,
+    BranchInfo, CommitOpReq, CommitOpResult, CreateBranchReq, CreatePatchReq, CreateTagReq,
+    DeleteFileReq, GitCommitItem, GitRepoSummary, LfsLockInfo, RepoBlobView, RepoDocument, RepoTab,
+    RepoTreeView, SaveFileReq, SearchOptions, TagInfo, TriggerCiReq, format_signature_badge,
+    parse_lfs_pointer,
 };
 use crate::source::blob_path;
 use crate::state::{LoadState, VecoStore};
@@ -3217,6 +3218,21 @@ fn CommitDetailView(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut show_evolog = use_signal(|| false);
+    let mut commit_op_mode = use_signal(|| None::<&'static str>);
+    let default_target_branch = if repo.branches.contains(&cur_ref) {
+        cur_ref.clone()
+    } else if !repo.default_branch.is_empty() {
+        repo.default_branch.clone()
+    } else {
+        repo.branches
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "main".to_owned())
+    };
+    let mut op_branch = use_signal(move || default_target_branch);
+    let mut op_message = use_signal(String::new);
+    let mut op_busy = use_signal(|| false);
+    let mut op_result = use_signal(|| None::<(&'static str, CommitOpResult)>);
     let sections = if commit.files.is_empty() {
         split_patch_sections(commit.diff.as_deref().unwrap_or_default())
             .into_iter()
@@ -3251,51 +3267,20 @@ fn CommitDetailView(
     let sha_ci = commit.sha.clone();
     let sha10: String = commit.sha.chars().take(10).collect();
 
-    let sig_badge = match &commit.signature {
-        Some(sig) if sig.verified || commit.verified => {
-            let tip = if !sig.fingerprint.is_empty() {
-                format!("{} {} ({})", sig.kind, sig.signer, sig.fingerprint)
-            } else if !sig.key_id.is_empty() {
-                format!("{} key {}", sig.kind, sig.key_id)
-            } else {
-                "Verified commit signature".to_owned()
-            };
-            let lbl = if !sig.fingerprint.is_empty() {
-                let short_fp: String = sig.fingerprint.chars().take(18).collect();
-                format!("Verified · {short_fp}")
-            } else if !sig.key_id.is_empty() {
-                format!("Verified · {}", sig.key_id)
-            } else {
-                "Verified".to_owned()
-            };
-            (lbl, StatusTone::Ok, tip)
-        }
-        Some(sig) if !sig.status.is_empty() && sig.status != "unsigned" => (
-            sig.status.clone(),
-            StatusTone::Warn,
-            if sig.reason.is_empty() {
-                sig.fingerprint.clone()
-            } else {
-                sig.reason.clone()
-            },
-        ),
-        _ if commit.verified => (
-            "Verified".to_owned(),
-            StatusTone::Ok,
-            "Verified commit signature".to_owned(),
-        ),
-        _ => (
-            "Unsigned".to_owned(),
-            StatusTone::None,
-            "Commit has no verified GPG/SSH signature".to_owned(),
-        ),
-    };
+    let sig_badge = format_signature_badge(commit.signature.as_ref(), commit.verified, true)
+        .unwrap_or_else(|| {
+            (
+                "Unsigned".to_owned(),
+                StatusTone::None,
+                "Commit has no verified GPG/SSH signature".to_owned(),
+            )
+        });
 
     rsx! {
         div { class: "gbox", style: "margin-bottom:var(--s3)",
             div { class: "gbox-head",
                 span { style: "font-size:15px;font-weight:600", "{commit.message}" }
-                div { class: "inline-actions", style: "gap:6px",
+                div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
                     button {
                         r#type: "button",
                         class: if show_evolog() { "gbtn sm primary" } else { "gbtn sm" },
@@ -3304,6 +3289,34 @@ fn CommitDetailView(
                         span { "Evolog" }
                     }
                     if signed_in {
+                        button {
+                            r#type: "button",
+                            class: if commit_op_mode() == Some("cherry-pick") { "gbtn sm primary" } else { "gbtn sm" },
+                            onclick: move |_| {
+                                op_message.set(String::new());
+                                if commit_op_mode() == Some("cherry-pick") {
+                                    commit_op_mode.set(None);
+                                } else {
+                                    commit_op_mode.set(Some("cherry-pick"));
+                                }
+                            },
+                            Icon { name: "branch".to_owned(), size: 13 }
+                            span { "Cherry-pick" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: if commit_op_mode() == Some("revert") { "gbtn sm primary" } else { "gbtn sm" },
+                            onclick: move |_| {
+                                op_message.set(String::new());
+                                if commit_op_mode() == Some("revert") {
+                                    commit_op_mode.set(None);
+                                } else {
+                                    commit_op_mode.set(Some("revert"));
+                                }
+                            },
+                            Icon { name: "refresh".to_owned(), size: 13 }
+                            span { "Revert" }
+                        }
                         {
                             let c = transport.clone();
                             let rn = repo.full_name.clone();
@@ -3402,6 +3415,185 @@ fn CommitDetailView(
                     span { class: "diffstat-bar",
                         i { class: "add", style: "width:{add_pct}%" }
                         i { class: "del", style: "width:{100 - add_pct}%" }
+                    }
+                }
+            }
+        }
+
+        if signed_in && let Some(mode) = commit_op_mode() {
+            div { class: "gbox", style: "margin-bottom:var(--s3)",
+                div { class: "gbox-head",
+                    span {
+                        if mode == "cherry-pick" {
+                            "Cherry-pick commit {sha10}"
+                        } else {
+                            "Revert commit {sha10}"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "blob-icon-btn",
+                        onclick: move |_| commit_op_mode.set(None),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                div { class: "gbox-body",
+                    div { class: "stack",
+                        div { class: "fields",
+                            label { "target branch" }
+                            if repo.branches.is_empty() {
+                                input {
+                                    placeholder: "main",
+                                    value: "{op_branch}",
+                                    oninput: move |e| op_branch.set(e.value()),
+                                }
+                            } else {
+                                select {
+                                    value: "{op_branch}",
+                                    onchange: move |e| op_branch.set(e.value()),
+                                    for b in &repo.branches {
+                                        option { value: "{b}", "{b}" }
+                                    }
+                                }
+                            }
+                            label { "commit message (optional)" }
+                            input {
+                                placeholder: if mode == "cherry-pick" {
+                                    "Leave empty to keep original commit message…"
+                                } else {
+                                    "Leave empty for default revert message…"
+                                },
+                                value: "{op_message}",
+                                oninput: move |e| op_message.set(e.value()),
+                            }
+                        }
+                        div { class: "actions",
+                            {
+                                let c = transport.clone();
+                                let rn = repo.full_name.clone();
+                                let sha_op = commit.sha.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        disabled: op_busy(),
+                                        onclick: move |_| {
+                                            let target = op_branch().trim().to_owned();
+                                            if target.is_empty() {
+                                                on_flash.call(Flash::error("Target branch is required"));
+                                                return;
+                                            }
+                                            let msg = op_message().trim().to_owned();
+                                            let req = CommitOpReq {
+                                                rev: sha_op.clone(),
+                                                target_branch: target,
+                                                message: (!msg.is_empty()).then_some(msg),
+                                            };
+                                            let client = c.clone();
+                                            let rname = rn.clone();
+                                            op_busy.set(true);
+                                            spawn(async move {
+                                                let res = if mode == "cherry-pick" {
+                                                    VecoStore::post_commit_cherry_pick(&client, &rname, &req).await
+                                                } else {
+                                                    VecoStore::post_commit_revert(&client, &rname, &req).await
+                                                };
+                                                match res {
+                                                    Ok(done) => {
+                                                        let mut tmp = store.peek().clone();
+                                                        tmp.reload_active_summary(&client).await;
+                                                        tmp.load_active_tab(&client).await;
+                                                        {
+                                                            let mut live = store.write();
+                                                            if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                                if let Some(summary) = tmp.active_repo {
+                                                                    live.active_repo = Some(summary);
+                                                                }
+                                                                live.commits = tmp.commits;
+                                                            }
+                                                        }
+                                                        let short: String = done.commit_oid.chars().take(10).collect();
+                                                        let verb = if mode == "cherry-pick" { "Cherry-picked" } else { "Reverted" };
+                                                        on_flash.call(Flash::success(format!(
+                                                            "{verb} onto {} ({short})",
+                                                            done.branch
+                                                        )));
+                                                        op_result.set(Some((mode, done)));
+                                                        op_message.set(String::new());
+                                                        commit_op_mode.set(None);
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                op_busy.set(false);
+                                            });
+                                        },
+                                        if op_busy() {
+                                            "Applying…"
+                                        } else if mode == "cherry-pick" {
+                                            "Apply cherry-pick"
+                                        } else {
+                                            "Create revert commit"
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "ghost",
+                                        onclick: move |_| commit_op_mode.set(None),
+                                        "Cancel"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((op_kind, created)) = op_result() {
+            {
+                let short_new: String = created.commit_oid.chars().take(10).collect();
+                let new_oid = created.commit_oid.clone();
+                let rn = repo.full_name.clone();
+                let c = transport.clone();
+                rsx! {
+                    div { class: "commit-op-result",
+                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                            Badge {
+                                label: if op_kind == "cherry-pick" { "Cherry-picked".to_owned() } else { "Reverted".to_owned() },
+                                tone: StatusTone::Ok,
+                            }
+                            span {
+                                "Created commit "
+                                a {
+                                    class: "commit-sha",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        let client = c.clone();
+                                        let rname = rn.clone();
+                                        let sha = new_oid.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.fetch_commit_detail(&client, &rname, &sha).await {
+                                                Ok(detail) => st.active_commit = Some(detail),
+                                                Err(err) => on_flash.call(Flash::error(err.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "{short_new}"
+                                }
+                                " on "
+                                code { "{created.branch}" }
+                            }
+                            {render_jj_badges(created.change_id.as_deref(), None, false, false, false)}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "blob-icon-btn",
+                            title: "Dismiss",
+                            onclick: move |_| op_result.set(None),
+                            Icon { name: "x".to_owned(), size: 13 }
+                        }
                     }
                 }
             }
@@ -3949,6 +4141,11 @@ fn TagsView(
                                             Badge {
                                                 label: if t.is_annotated { "annotated".to_owned() } else { "lightweight".to_owned() },
                                                 tone: if t.is_annotated { StatusTone::Ok } else { StatusTone::None },
+                                            }
+                                            if let Some((sig_lbl, sig_tone, sig_tip)) = format_signature_badge(t.signature.as_ref(), t.verified, false) {
+                                                span { title: "{sig_tip}",
+                                                    Badge { label: sig_lbl, tone: sig_tone }
+                                                }
                                             }
                                             if !sha_open.is_empty() {
                                                 a {

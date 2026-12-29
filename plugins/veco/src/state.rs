@@ -2,30 +2,31 @@
 
 use crate::protocol::{
     AclAuditEntry, AclAuditFilter, AclCheckDecision, AclCheckReq, AclPolicyResponse,
-    AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BlameLine, BookSearchHit, BranchInfo,
-    BranchProtectionReq, CancelCiRunReq, CastRunSummary, CollaboratorReq, CommentIssueReq,
-    CompareResult, CreateBranchReq, CreateFolderReq, CreateIssueReq, CreateLabelReq,
-    CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq, CreateReleaseLinkReq,
-    CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq, CreateUserReq, CreatedPat,
-    DailyCount, DeleteFileReq, DoctorReport, EditCommentReq, EditIssueReq, EditPatchReq,
-    EditReleaseReq, EvologReport, ForkRepoReq, GitCommitItem, GitIssue, GitPatch, GitRelease,
-    GitRepoSummary, GlobalIssueItem, GlobalPatchItem, GraphCommitItem, InterdiffResult, ItemIdReq,
-    JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, LabelItemReq, LfsLockInfo,
-    MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink, MirrorNamespaceReq,
-    MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability, PatchReadiness,
-    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
-    RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
-    RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
-    RadicleProposalActionReq, RadicleRepoState, RadicleSeedExternalReq, RadicleThresholdReq,
-    ReactReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter,
-    RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTemplates, RepoTreeView,
-    RestoreTrashReq, ReviewPatchReq, ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq,
-    SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq,
-    StackMergeReport, StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem,
-    TagInfo, TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TreemapResponse,
-    TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq,
-    UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview,
-    WebhookDelivery, WikiPage,
+    AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, AttachmentMeta, BlameLine, BookSearchHit,
+    BranchInfo, BranchProtectionReq, CancelCiRunReq, CastRunSummary, CollaboratorReq,
+    CommentIssueReq, CommitOpReq, CommitOpResult, CompareResult, CreateBranchReq, CreateFolderReq,
+    CreateIssueReq, CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
+    CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq,
+    CreateUserReq, CreatedPat, DailyCount, DeleteFileReq, DoctorReport, EditCommentReq,
+    EditIssueReq, EditPatchReq, EditReleaseReq, EvologReport, ForkRepoReq, GitCommitItem, GitIssue,
+    GitPatch, GitRelease, GitRepoSummary, GlobalIssueItem, GlobalPatchItem, GraphCommitItem,
+    InterdiffResult, ItemIdReq, JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, LabelItemReq,
+    LfsLockInfo, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
+    MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, PatchMergeability,
+    PatchReadiness, ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq,
+    RadicleExternalBlobView, RadicleExternalRepoDetail, RadicleExternalTreeEntry,
+    RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails,
+    RadiclePeerNidReq, RadicleProposalActionReq, RadicleRepoState, RadicleSeedExternalReq,
+    RadicleThresholdReq, ReactReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
+    RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTemplates,
+    RepoTreeView, RestoreTrashReq, RevertPatchReq, ReviewPatchReq, ReviewerSuggestion, SaveFileReq,
+    SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq,
+    SetRadicleReq, SetStateReq, StackMergeReport, StackMergeReq, StackRestackReport,
+    StackRestackReq, StackSyncReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
+    TrackerSearchOptions, TransferIssueReq, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
+    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq,
+    UpdateRepoReq, UpdateUserProfileReq, UploadAttachmentReq, VecoOverview, WebhookDelivery,
+    WikiHistoryResponse, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -1705,6 +1706,87 @@ impl VecoStore {
         Ok(res)
     }
 
+    pub async fn post_revert_patch<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: &RevertPatchReq,
+    ) -> Result<GitPatch, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/patches/{}/revert",
+            encode_repo_id(repo),
+            encode_segment(id)
+        );
+        api.post_json(&url, req).await
+    }
+
+    pub async fn revert_patch<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        id: &str,
+        req: RevertPatchReq,
+    ) -> Result<GitPatch, UiError> {
+        let created = Self::post_revert_patch(api, repo, id, &req).await?;
+        self.load_active_tab(api).await;
+        self.reload_active_summary(api).await;
+        Ok(created)
+    }
+
+    pub async fn post_commit_cherry_pick<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        req: &CommitOpReq,
+    ) -> Result<CommitOpResult, UiError> {
+        let url = format!(
+            "/bff/v1/veco/repo/{}/commit/cherry-pick",
+            encode_repo_id(repo)
+        );
+        api.post_json(&url, req).await
+    }
+
+    pub async fn commit_cherry_pick<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: CommitOpReq,
+    ) -> Result<CommitOpResult, UiError> {
+        let res = Self::post_commit_cherry_pick(api, repo, &req).await?;
+        self.reload_active_summary(api).await;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn post_commit_revert<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        req: &CommitOpReq,
+    ) -> Result<CommitOpResult, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/commit/revert", encode_repo_id(repo));
+        api.post_json(&url, req).await
+    }
+
+    pub async fn commit_revert<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        repo: &str,
+        req: CommitOpReq,
+    ) -> Result<CommitOpResult, UiError> {
+        let res = Self::post_commit_revert(api, repo, &req).await?;
+        self.reload_active_summary(api).await;
+        self.load_active_tab(api).await;
+        Ok(res)
+    }
+
+    pub async fn upload_attachment<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        req: &UploadAttachmentReq,
+    ) -> Result<AttachmentMeta, UiError> {
+        let url = format!("/bff/v1/veco/repo/{}/attachments", encode_repo_id(repo));
+        api.post_json(&url, req).await
+    }
+
     pub async fn set_patch_state<T: HaloTransport + ?Sized>(
         &mut self,
         api: &T,
@@ -2022,6 +2104,26 @@ impl VecoStore {
         let res: ActionResult = api.delete_json(&url).await?;
         self.load_active_tab(api).await;
         Ok(res)
+    }
+
+    pub async fn fetch_wiki_history<T: HaloTransport + ?Sized>(
+        api: &T,
+        repo: &str,
+        slug: &str,
+        limit: Option<u32>,
+        commit: Option<&str>,
+    ) -> Result<WikiHistoryResponse, UiError> {
+        let lim = limit.unwrap_or(30);
+        let mut url = format!(
+            "/bff/v1/veco/repo/{}/wiki/history?slug={}&limit={lim}",
+            encode_repo_id(repo),
+            encode_segment(slug)
+        );
+        if let Some(c) = commit.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("&commit=");
+            url.push_str(&encode_segment(c));
+        }
+        api.get_json(&url).await
     }
 
     // ---- Mirrors, Radicle, Webhooks, Deploy Keys ----

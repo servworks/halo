@@ -254,7 +254,73 @@ fn is_repository_path(url: &str) -> bool {
     !url.is_empty()
         && !url.starts_with(['#', '?'])
         && !url.starts_with("//")
+        && !url.starts_with("/bff/")
+        && !url.starts_with("/oauth2/")
         && !url.split('/').next().unwrap_or("").contains(':')
+}
+
+fn is_safe_bff_attachment_url(url: &str, repo: Option<&RepoUrls>) -> bool {
+    let url = url.trim();
+    if url.contains(['?', '#', '\\']) || url.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("/bff/v1/veco/repo/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let (Some(repo_seg), Some("attachments"), Some(id_seg), Some(file_seg), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    if repo_seg.is_empty()
+        || matches!(repo_seg, "." | "..")
+        || repo_seg.contains("..")
+        || id_seg.is_empty()
+        || id_seg.len() > 128
+        || file_seg.is_empty()
+        || file_seg.len() > 255
+    {
+        return false;
+    }
+    let decoded_repo = decode_percent(repo_seg);
+    if decoded_repo.is_empty()
+        || decoded_repo.starts_with('/')
+        || decoded_repo.ends_with('/')
+        || decoded_repo.contains("..")
+        || decoded_repo.contains('\\')
+        || decoded_repo.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    if let Some(ctx_repo) = repo
+        && repo_seg != encode_repo_id(ctx_repo.repo.trim().trim_matches('/'))
+    {
+        return false;
+    }
+    let decoded_id = decode_percent(id_seg);
+    if decoded_id.is_empty()
+        || decoded_id.len() > 128
+        || matches!(decoded_id.as_str(), "." | "..")
+        || decoded_id.contains("..")
+        || !decoded_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return false;
+    }
+    let decoded_file = decode_percent(file_seg);
+    !decoded_file.is_empty()
+        && decoded_file.len() <= 255
+        && !matches!(decoded_file.as_str(), "." | "..")
+        && !decoded_file.contains("..")
+        && !decoded_file.contains('/')
+        && !decoded_file.contains('\\')
+        && !decoded_file.chars().any(|c| c.is_control())
 }
 
 fn resolve_path(dir: &str, path: &str) -> String {
@@ -318,6 +384,12 @@ impl RepoUrls {
 
 fn media_url(url: &str, repo: Option<&RepoUrls>) -> Option<String> {
     let url = url.trim();
+    if is_safe_bff_attachment_url(url, repo) {
+        return Some(url.to_owned());
+    }
+    if url.starts_with("/bff/") || url.starts_with("/oauth2/") {
+        return None;
+    }
     if let Some(repo) = repo
         && is_repository_path(url)
     {
@@ -629,9 +701,18 @@ fn sanitize_rich_html(raw_html: &str, ctx: &MarkdownRenderCtx<'_>) -> String {
     });
     cleaner.attribute_filter(move |tag, attr, value| {
         match (tag, attr) {
-            ("a", "href") if is_repository_path(value.trim()) => {
-                if let Some(repo) = &repo {
-                    return Some(Cow::Owned(repo.resolve(value.trim(), false)));
+            ("a", "href") => {
+                let v = value.trim();
+                if is_safe_bff_attachment_url(v, repo.as_ref()) {
+                    return Some(Cow::Borrowed(value));
+                }
+                if v.starts_with("/bff/") || v.starts_with("/oauth2/") {
+                    return None;
+                }
+                if is_repository_path(v)
+                    && let Some(repo) = &repo
+                {
+                    return Some(Cow::Owned(repo.resolve(v, false)));
                 }
             }
             ("img" | "source" | "audio" | "video", "src" | "poster") => {
@@ -938,5 +1019,42 @@ flowchart LR
         assert!(media.html.contains("media%2Fdemo.mp4"));
         assert!(media.html.contains("media%2Fspin.webp"));
         assert!(media.html.contains("media%2Fclip.webm"));
+    }
+
+    #[test]
+    fn preserves_bff_attachment_urls_in_repo_markdown() {
+        let book_paths = HashMap::new();
+        let ctx = MarkdownRenderCtx {
+            repo: Some("alice/demo"),
+            git_ref: Some("main"),
+            current_dir: "docs",
+            book_paths: &book_paths,
+            ..Default::default()
+        };
+        let img_url = "/bff/v1/veco/repo/alice%2Fdemo/attachments/att1/shot.png";
+        let file_url = "/bff/v1/veco/repo/alice%2Fdemo/attachments/att2/spec.pdf";
+        let out = render_markdown_rich(
+            &format!("![shot]({img_url})\n\n[spec.pdf]({file_url})"),
+            &ctx,
+        );
+        assert!(out.html.contains(&format!("src=\"{img_url}\"")));
+        assert!(out.html.contains(&format!("href=\"{file_url}\"")));
+
+        let evil = render_markdown_rich(
+            "![logout](/bff/../oauth2/sign_out)\n\n[logout](/bff/../oauth2/sign_out)\n\n![sse](/bff/v1/veco/events)\n\n[sse](/bff/v1/veco/events)\n\n![other](/bff/v1/veco/repo/other%2Frepo/attachments/att1/shot.png)\n\n![q](/bff/v1/veco/repo/alice%2Fdemo/attachments/att1/shot.png?x=1)",
+            &ctx,
+        );
+        assert!(!evil.html.contains("sign_out"));
+        assert!(!evil.html.contains("/bff/v1/veco/events"));
+        assert!(!evil.html.contains("other%2Frepo"));
+        assert!(!evil.html.contains("?x=1"));
+
+        let evil_no_repo = render_markdown_rich(
+            "![logout](/bff/../oauth2/sign_out)\n\n[sse](/bff/v1/veco/events)\n\n![ok](/bff/v1/veco/repo/alice%2Fdemo/attachments/att1/shot.png)",
+            &MarkdownRenderCtx::default(),
+        );
+        assert!(!evil_no_repo.html.contains("sign_out"));
+        assert!(!evil_no_repo.html.contains("/bff/v1/veco/events"));
+        assert!(evil_no_repo.html.contains(&format!("src=\"{img_url}\"")));
     }
 }

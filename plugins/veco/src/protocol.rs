@@ -361,6 +361,10 @@ pub struct TagInfo {
     pub tagger: String,
     #[serde(default)]
     pub timestamp: String,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub signature: Option<CommitSignature>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,7 +381,7 @@ pub struct CommitSignature {
     pub status: String,
     #[serde(default)]
     pub verified: bool,
-    #[serde(default)]
+    #[serde(default, alias = "format", alias = "type")]
     pub kind: String,
     #[serde(default)]
     pub key_id: String,
@@ -2424,6 +2428,275 @@ pub struct SaveWikiReq {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertPatchReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitOpReq {
+    pub rev: String,
+    pub target_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitOpResult {
+    #[serde(default)]
+    pub commit_oid: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub change_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadAttachmentReq {
+    pub filename: String,
+    pub content_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub filename: String,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHistoryCommit {
+    pub oid: String,
+    #[serde(default)]
+    pub short_oid: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub authored_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiRevisionDiff {
+    pub oid: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub files: Vec<PatchFileDiff>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHistoryResponse {
+    pub slug: String,
+    #[serde(default)]
+    pub commits: Vec<WikiHistoryCommit>,
+    #[serde(default)]
+    pub diff: Option<WikiRevisionDiff>,
+}
+
+/// Standard RFC 4648 base64 encoder.
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Maximum binary attachment size accepted by Halo and Veco (10 MiB).
+pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+/// Raster image MIME types permitted for inline rendering.
+pub const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/bmp",
+    "image/x-icon",
+];
+
+/// Returns true only for safe raster image MIME types allowed inline.
+pub fn is_safe_inline_image_mime(ct: &str) -> bool {
+    let base = ct
+        .split(';')
+        .next()
+        .unwrap_or(ct)
+        .trim()
+        .to_ascii_lowercase();
+    SAFE_INLINE_IMAGE_MIMES.contains(&base.as_str())
+}
+
+/// Infers a safe MIME type from a filename extension for attachment uploads.
+pub fn guess_attachment_content_type(filename: &str) -> Option<String> {
+    let ext = filename.rsplit_once('.')?.1.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain; charset=utf-8",
+        "md" | "markdown" => "text/plain; charset=utf-8",
+        "json" => "application/json",
+        "csv" => "text/plain; charset=utf-8",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return None,
+    };
+    Some(mime.to_owned())
+}
+
+/// Maps an untrusted attachment MIME type to a safe allowlisted Content-Type.
+pub fn sanitize_attachment_content_type(ct: Option<&str>, filename: &str) -> String {
+    let candidate = ct
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| guess_attachment_content_type(filename));
+    let Some(raw) = candidate else {
+        return "application/octet-stream".to_owned();
+    };
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or(&raw)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp"
+        | "image/x-icon" | "application/pdf" | "application/json" | "application/zip"
+        | "application/gzip" | "application/x-tar" | "video/mp4" | "video/webm" => base,
+        "text/plain" | "text/markdown" | "text/csv" => "text/plain; charset=utf-8".to_owned(),
+        _ => "application/octet-stream".to_owned(),
+    }
+}
+
+/// Formats a Markdown image or file link for an uploaded attachment.
+pub fn attachment_markdown_snippet(att: &AttachmentMeta) -> String {
+    let label = att.filename.replace(['[', ']'], "_");
+    if is_safe_inline_image_mime(&att.content_type) {
+        format!("![{label}]({})", att.url)
+    } else {
+        format!("[{label}]({})", att.url)
+    }
+}
+
+/// Formats verified/unverified signature badge label, tone, and tooltip.
+pub fn format_signature_badge(
+    sig: Option<&CommitSignature>,
+    verified_flag: bool,
+    show_unsigned: bool,
+) -> Option<(String, halo_protocol::StatusTone, String)> {
+    let fmt_label = |kind: &str| -> Option<String> {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "unsigned" => None,
+            "pgp" | "gpg" | "openpgp" => Some("PGP".to_owned()),
+            "ssh" | "sshsig" => Some("SSH".to_owned()),
+            other => Some(other.to_ascii_uppercase()),
+        }
+    };
+    match sig {
+        Some(s) if s.verified || verified_flag => {
+            let fmt = fmt_label(&s.kind);
+            let label = match &fmt {
+                Some(f) => format!("Verified ({f})"),
+                None => "Verified".to_owned(),
+            };
+            let prefix = fmt.as_deref().unwrap_or("Signature");
+            let tip = if !s.fingerprint.is_empty() && !s.signer.is_empty() {
+                format!("{prefix} {} ({})", s.signer, s.fingerprint)
+            } else if !s.fingerprint.is_empty() {
+                format!("{prefix} ({})", s.fingerprint)
+            } else if !s.key_id.is_empty() && !s.signer.is_empty() {
+                format!("{prefix} {} (key {})", s.signer, s.key_id)
+            } else if !s.key_id.is_empty() {
+                format!("{prefix} key {}", s.key_id)
+            } else if !s.signer.is_empty() {
+                format!("Verified {prefix} signature by {}", s.signer)
+            } else {
+                format!("Verified {prefix} signature")
+            };
+            Some((label, halo_protocol::StatusTone::Ok, tip))
+        }
+        Some(s)
+            if (!s.status.is_empty()
+                && !matches!(s.status.to_ascii_lowercase().as_str(), "unsigned" | "none"))
+                || fmt_label(&s.kind).is_some() =>
+        {
+            let fmt = fmt_label(&s.kind);
+            let label = if !s.status.is_empty()
+                && !matches!(s.status.to_ascii_lowercase().as_str(), "unsigned" | "none")
+            {
+                match &fmt {
+                    Some(f) => format!("{} ({f})", s.status),
+                    None => s.status.clone(),
+                }
+            } else {
+                match &fmt {
+                    Some(f) => format!("Unverified ({f})"),
+                    None => "Unverified".to_owned(),
+                }
+            };
+            let tip = if !s.reason.is_empty() {
+                s.reason.clone()
+            } else if !s.fingerprint.is_empty() {
+                s.fingerprint.clone()
+            } else {
+                "Signature could not be verified".to_owned()
+            };
+            Some((label, halo_protocol::StatusTone::Warn, tip))
+        }
+        _ if verified_flag => Some((
+            "Verified".to_owned(),
+            halo_protocol::StatusTone::Ok,
+            "Verified signature".to_owned(),
+        )),
+        _ if show_unsigned => Some((
+            "Unsigned".to_owned(),
+            halo_protocol::StatusTone::None,
+            "Commit has no verified GPG/SSH signature".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveMirrorReq {
     #[serde(default)]
@@ -3073,5 +3346,157 @@ mod tests {
             .is_none()
         );
         assert!(parse_lfs_pointer(&format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 10\nextra text\n")).is_none());
+    }
+
+    #[test]
+    fn phase4_dtos_and_helpers_roundtrip() {
+        let rev_req: RevertPatchReq = serde_json::from_str("{}").unwrap();
+        assert!(rev_req.title.is_none());
+        assert!(rev_req.draft.is_none());
+
+        let cop: CommitOpResult = serde_json::from_value(serde_json::json!({
+            "commit_oid": "abcdef1234567890",
+            "branch": "main",
+            "change_id": "kxyzz"
+        }))
+        .unwrap();
+        assert_eq!(cop.commit_oid, "abcdef1234567890");
+        assert_eq!(cop.branch, "main");
+        assert_eq!(cop.change_id.as_deref(), Some("kxyzz"));
+
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"hello world"), "aGVsbG8gd29ybGQ=");
+
+        assert_eq!(
+            guess_attachment_content_type("shot.PNG").as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(
+            guess_attachment_content_type("spec.pdf").as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(guess_attachment_content_type("noext"), None);
+
+        let img = AttachmentMeta {
+            id: "a1".into(),
+            filename: "diagram[1].png".into(),
+            content_type: "image/png".into(),
+            size: 120,
+            sha256: "abc".into(),
+            url: "/bff/v1/veco/repo/alice%2Fdemo/attachments/a1/diagram%5B1%5D.png".into(),
+        };
+        assert_eq!(
+            attachment_markdown_snippet(&img),
+            "![diagram_1_.png](/bff/v1/veco/repo/alice%2Fdemo/attachments/a1/diagram%5B1%5D.png)"
+        );
+        let doc = AttachmentMeta {
+            content_type: "application/pdf".into(),
+            filename: "notes.pdf".into(),
+            url: "/bff/v1/veco/repo/alice%2Fdemo/attachments/a2/notes.pdf".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            attachment_markdown_snippet(&doc),
+            "[notes.pdf](/bff/v1/veco/repo/alice%2Fdemo/attachments/a2/notes.pdf)"
+        );
+
+        let wh: WikiHistoryResponse = serde_json::from_value(serde_json::json!({
+            "slug": "guide/setup",
+            "commits": [{
+                "oid": "111122223333",
+                "short_oid": "1111222",
+                "subject": "update wiki page setup",
+                "author_name": "alice",
+                "authored_at": "2026-04-01T10:00:00Z"
+            }],
+            "diff": {
+                "oid": "111122223333",
+                "subject": "update wiki page setup",
+                "files": [{
+                    "path": "guide/setup.md",
+                    "status": "modified",
+                    "additions": 2,
+                    "deletions": 1,
+                    "patch": "@@ -1 +1,2 @@\n-old\n+new\n+line"
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(wh.slug, "guide/setup");
+        assert_eq!(wh.commits.len(), 1);
+        assert_eq!(wh.diff.unwrap().files[0].additions, 2);
+
+        let tag: TagInfo = serde_json::from_value(serde_json::json!({
+            "name": "v1.0.0",
+            "is_annotated": true,
+            "verified": true,
+            "signature": {
+                "verified": true,
+                "format": "pgp",
+                "signer": "alice",
+                "fingerprint": "ABCD1234"
+            }
+        }))
+        .unwrap();
+        assert!(tag.verified);
+        let badge = format_signature_badge(tag.signature.as_ref(), tag.verified, false).unwrap();
+        assert_eq!(badge.0, "Verified (PGP)");
+        assert_eq!(badge.1, halo_protocol::StatusTone::Ok);
+
+        let ssh_sig = CommitSignature {
+            verified: true,
+            kind: "ssh".into(),
+            signer: "bob".into(),
+            ..Default::default()
+        };
+        let ssh_badge = format_signature_badge(Some(&ssh_sig), true, true).unwrap();
+        assert_eq!(ssh_badge.0, "Verified (SSH)");
+        assert!(ssh_badge.2.contains("bob"));
+        assert!(format_signature_badge(None, false, false).is_none());
+        assert_eq!(
+            format_signature_badge(None, false, true).unwrap().0,
+            "Unsigned"
+        );
+
+        let none_sig = CommitSignature {
+            status: "unsigned".into(),
+            verified: false,
+            kind: "none".into(),
+            ..Default::default()
+        };
+        assert!(format_signature_badge(Some(&none_sig), false, false).is_none());
+        assert_eq!(
+            format_signature_badge(Some(&none_sig), false, true)
+                .unwrap()
+                .0,
+            "Unsigned"
+        );
+
+        assert_eq!(guess_attachment_content_type("vector.svg"), None);
+        assert_eq!(
+            sanitize_attachment_content_type(Some("image/svg+xml"), "x.svg"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            sanitize_attachment_content_type(Some("text/html; charset=utf-8"), "x.html"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            sanitize_attachment_content_type(Some("image/png"), "x.png"),
+            "image/png"
+        );
+        let svg_att = AttachmentMeta {
+            filename: "icon.svg".into(),
+            content_type: "image/svg+xml".into(),
+            url: "/bff/v1/veco/repo/alice%2Fdemo/attachments/a3/icon.svg".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            attachment_markdown_snippet(&svg_att),
+            "[icon.svg](/bff/v1/veco/repo/alice%2Fdemo/attachments/a3/icon.svg)"
+        );
     }
 }

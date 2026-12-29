@@ -5,17 +5,19 @@ use super::workspace::viewer_name;
 use crate::protocol::{
     BookItem, BranchInfo, CommentIssueReq, CreateIssueReq, CreatePatchReq, CreateReleaseLinkReq,
     CreateReleaseReq, EditCommentReq, EditIssueReq, EditPatchReq, EditReleaseReq, GitIssue,
-    GitPatch, GitRepoSummary, IssueComment, LabelItemReq, MarkdownPreviewReq, MergePatchReq,
-    PatchReadiness, PatchReview, ReactReq, RepoTab, RepoTemplate, RepoTemplates, ReviewPatchReq,
-    ReviewerSuggestion, SaveFileReq, SaveWikiReq, SetLockReq, SetMilestoneReq, SetPinReq,
-    SetStateReq, StackMergeReq, StackRestackReq, TransferIssueReq, TriggerCiReq,
-    UpdateIssueMetaReq, UpdatePatchBranchReq, UpdatePatchReq,
+    GitPatch, GitRepoSummary, IssueComment, LabelItemReq, MAX_ATTACHMENT_BYTES, MarkdownPreviewReq,
+    MergePatchReq, PatchReadiness, PatchReview, ReactReq, RepoTab, RepoTemplate, RepoTemplates,
+    RevertPatchReq, ReviewPatchReq, ReviewerSuggestion, SaveFileReq, SaveWikiReq, SetLockReq,
+    SetMilestoneReq, SetPinReq, SetStateReq, StackMergeReq, StackRestackReq, TransferIssueReq,
+    TriggerCiReq, UpdateIssueMetaReq, UpdatePatchBranchReq, UpdatePatchReq, UploadAttachmentReq,
+    WikiHistoryResponse, attachment_markdown_snippet, encode_base64, guess_attachment_content_type,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
     BookKeyNav, archive_href, fmt_when, mini_avatar, rel_time, render_diff_table,
     render_diff_table_interactive, render_jj_badges, rss_href, short_rid,
 };
+use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
@@ -35,6 +37,278 @@ const REACTION_EMOJIS: &[(&str, &str)] = &[
     ("rocket", "🚀"),
     ("eyes", "👀"),
 ];
+
+fn append_markdown_snippet(mut target: Signal<String>, snippet: &str) {
+    let mut current = target.write();
+    if !current.is_empty() && !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(snippet);
+    current.push('\n');
+}
+
+struct AttachmentPayload {
+    filename: String,
+    bytes: Vec<u8>,
+    content_type: Option<String>,
+}
+
+async fn upload_attachment_bytes(
+    client: &BrowserTransport,
+    repo: &str,
+    payload: AttachmentPayload,
+    value: Signal<String>,
+    mut uploading: Signal<u32>,
+    on_flash: EventHandler<Flash>,
+) {
+    if payload.bytes.is_empty() {
+        on_flash.call(Flash::error(format!(
+            "Attachment '{}' is empty",
+            payload.filename
+        )));
+        return;
+    }
+    if payload.bytes.len() > MAX_ATTACHMENT_BYTES {
+        on_flash.call(Flash::error(format!(
+            "'{}' exceeds the {} attachment limit",
+            payload.filename,
+            format_bytes(MAX_ATTACHMENT_BYTES as u64)
+        )));
+        return;
+    }
+    uploading.set(uploading() + 1);
+    let ct = payload
+        .content_type
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| guess_attachment_content_type(&payload.filename));
+    let req = UploadAttachmentReq {
+        filename: payload.filename,
+        content_base64: encode_base64(&payload.bytes),
+        content_type: ct,
+    };
+    match VecoStore::upload_attachment(client, repo, &req).await {
+        Ok(meta) => {
+            let snippet = attachment_markdown_snippet(&meta);
+            append_markdown_snippet(value, &snippet);
+            on_flash.call(Flash::success(format!("Attached {}", meta.filename)));
+        }
+        Err(e) => on_flash.call(Flash::error(e.message)),
+    }
+    uploading.set(uploading().saturating_sub(1));
+}
+
+#[component]
+fn MarkdownAttachmentEditor(
+    repo: String,
+    mut value: Signal<String>,
+    placeholder: String,
+    #[props(default)] rows: Option<u32>,
+    #[props(default)] textarea_class: String,
+    transport: BrowserTransport,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut drag_depth = use_signal(|| 0i32);
+    let mut picker_gen = use_signal(|| 0u64);
+    let uploading = use_signal(|| 0u32);
+    let repo_drop = repo.clone();
+    let repo_paste = repo.clone();
+    let repo_pick = repo.clone();
+    let tr_drop = transport.clone();
+    let tr_paste = transport.clone();
+    let tr_pick = transport.clone();
+
+    rsx! {
+        div {
+            class: if drag_depth() > 0 { "md-attach-wrap drag-over" } else { "md-attach-wrap" },
+            ondragenter: move |ev| {
+                ev.prevent_default();
+                drag_depth.set(drag_depth() + 1);
+            },
+            ondragover: move |ev| {
+                ev.prevent_default();
+                if drag_depth() <= 0 {
+                    drag_depth.set(1);
+                }
+            },
+            ondragleave: move |_| {
+                drag_depth.set((drag_depth() - 1).max(0));
+            },
+            ondrop: move |ev| {
+                ev.prevent_default();
+                drag_depth.set(0);
+                let files = ev.files();
+                for file in files {
+                    let fname = file.name();
+                    if file.size() > MAX_ATTACHMENT_BYTES as u64 {
+                        on_flash.call(Flash::error(format!(
+                            "'{fname}' exceeds the {} attachment limit",
+                            format_bytes(MAX_ATTACHMENT_BYTES as u64)
+                        )));
+                        continue;
+                    }
+                    let ct = file.content_type();
+                    let client = tr_drop.clone();
+                    let rname = repo_drop.clone();
+                    spawn(async move {
+                        match file.read_bytes().await {
+                            Ok(bytes) => {
+                                upload_attachment_bytes(
+                                    &client,
+                                    &rname,
+                                    AttachmentPayload {
+                                        filename: fname,
+                                        bytes: bytes.to_vec(),
+                                        content_type: ct,
+                                    },
+                                    value,
+                                    uploading,
+                                    on_flash,
+                                )
+                                .await;
+                            }
+                            Err(_) => on_flash.call(Flash::error(format!("Failed to read {fname}"))),
+                        }
+                    });
+                }
+            },
+            textarea {
+                rows: rows.map(|r| r.to_string()),
+                class: "{textarea_class}",
+                placeholder: "{placeholder}",
+                value: "{value}",
+                oninput: move |e| value.set(e.value()),
+                onpaste: move |ev| {
+                    use dioxus::web::WebEventExt;
+                    use wasm_bindgen::JsCast;
+                    if let Some(raw_ev) = ev.try_as_web_event()
+                        && let Some(clip) = raw_ev.dyn_ref::<web_sys::ClipboardEvent>()
+                        && let Some(dt) = clip.clipboard_data()
+                        && let Some(files) = dt.files()
+                        && files.length() > 0
+                    {
+                        ev.prevent_default();
+                        for idx in 0..files.length() {
+                            if let Some(file) = files.get(idx) {
+                                let raw_name = file.name();
+                                let ct = {
+                                    let t = file.type_();
+                                    (!t.is_empty()).then_some(t)
+                                };
+                                let fname = if raw_name.trim().is_empty() {
+                                    match ct.as_deref() {
+                                        Some("image/png") => "pasted-image.png".to_owned(),
+                                        Some("image/jpeg") => "pasted-image.jpg".to_owned(),
+                                        Some("image/webp") => "pasted-image.webp".to_owned(),
+                                        Some("image/gif") => "pasted-image.gif".to_owned(),
+                                        _ => "pasted-file.bin".to_owned(),
+                                    }
+                                } else {
+                                    raw_name
+                                };
+                                if file.size() > MAX_ATTACHMENT_BYTES as f64 {
+                                    on_flash.call(Flash::error(format!(
+                                        "'{fname}' exceeds the {} attachment limit",
+                                        format_bytes(MAX_ATTACHMENT_BYTES as u64)
+                                    )));
+                                    continue;
+                                }
+                                let client = tr_paste.clone();
+                                let rname = repo_paste.clone();
+                                spawn(async move {
+                                    match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                                        Ok(buf) => {
+                                            let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                                            upload_attachment_bytes(
+                                                &client,
+                                                &rname,
+                                                AttachmentPayload {
+                                                    filename: fname,
+                                                    bytes,
+                                                    content_type: ct,
+                                                },
+                                                value,
+                                                uploading,
+                                                on_flash,
+                                            )
+                                            .await;
+                                        }
+                                        Err(_) => on_flash.call(Flash::error("Failed to read pasted file")),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                },
+            }
+            div { class: "md-attach-bar",
+                label { class: "md-attach-btn",
+                    Icon { name: "upload".to_owned(), size: 13 }
+                    span {
+                        if uploading() > 0 {
+                            "Uploading…"
+                        } else {
+                            "Attach file"
+                        }
+                    }
+                    for pk in [picker_gen()] {
+                        {
+                            let tr_cur = tr_pick.clone();
+                            let repo_cur = repo_pick.clone();
+                            rsx! {
+                                input {
+                                    key: "{pk}",
+                                    r#type: "file",
+                                    multiple: true,
+                                    style: "display:none",
+                                    onchange: move |ev| {
+                                        let files = ev.files();
+                                        picker_gen.set(picker_gen() + 1);
+                                        for file in files {
+                                            let fname = file.name();
+                                            if file.size() > MAX_ATTACHMENT_BYTES as u64 {
+                                                on_flash.call(Flash::error(format!(
+                                                    "'{fname}' exceeds the {} attachment limit",
+                                                    format_bytes(MAX_ATTACHMENT_BYTES as u64)
+                                                )));
+                                                continue;
+                                            }
+                                            let ct = file.content_type();
+                                            let client = tr_cur.clone();
+                                            let rname = repo_cur.clone();
+                                            spawn(async move {
+                                                match file.read_bytes().await {
+                                                    Ok(bytes) => {
+                                                        upload_attachment_bytes(
+                                                            &client,
+                                                            &rname,
+                                                            AttachmentPayload {
+                                                                filename: fname,
+                                                                bytes: bytes.to_vec(),
+                                                                content_type: ct,
+                                                            },
+                                                            value,
+                                                            uploading,
+                                                            on_flash,
+                                                        )
+                                                        .await;
+                                                    }
+                                                    Err(_) => on_flash.call(Flash::error(format!("Failed to read {fname}"))),
+                                                }
+                                            });
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+                span { class: "md-attach-hint mute",
+                    "Drop, paste, or pick files (up to 10 MiB) to insert Markdown links"
+                }
+            }
+        }
+    }
+}
 
 #[component]
 fn ReactionBar(
@@ -345,7 +619,13 @@ fn IssuesSection(
                             label { "labels" }
                             input { placeholder: "bug, enhancement", value: "{new_labels}", oninput: move |e| new_labels.set(e.value()) }
                         }
-                        textarea { placeholder: "Describe the issue in Markdown…", value: "{new_body}", oninput: move |e| new_body.set(e.value()) }
+                        MarkdownAttachmentEditor {
+                            repo: repo.full_name.clone(),
+                            value: new_body,
+                            placeholder: "Describe the issue in Markdown…".to_owned(),
+                            transport: transport.clone(),
+                            on_flash,
+                        }
                         div { class: "actions",
                             {
                                 let rn = repo.full_name.clone();
@@ -900,10 +1180,12 @@ fn IssueDetailView(
                         }
                         div { class: "gbox-body",
                             div { class: "stack",
-                                textarea {
-                                    placeholder: "Leave a comment in Markdown…",
-                                    value: "{comment_body}",
-                                    oninput: move |e| comment_body.set(e.value()),
+                                MarkdownAttachmentEditor {
+                                    repo: repo.full_name.clone(),
+                                    value: comment_body,
+                                    placeholder: "Leave a comment in Markdown…".to_owned(),
+                                    transport: transport.clone(),
+                                    on_flash,
                                 }
                                 div { class: "actions",
                                     {
@@ -1642,7 +1924,13 @@ fn PatchesSection(
                             label { "labels" }
                             input { placeholder: "enhancement, review", value: "{np_labels}", oninput: move |e| np_labels.set(e.value()) }
                         }
-                        textarea { placeholder: "Describe these changes…", value: "{np_body}", oninput: move |e| np_body.set(e.value()) }
+                        MarkdownAttachmentEditor {
+                            repo: repo.full_name.clone(),
+                            value: np_body,
+                            placeholder: "Describe these changes…".to_owned(),
+                            transport: transport.clone(),
+                            on_flash,
+                        }
                         div { class: "actions",
                             {
                                 let rn = repo.full_name.clone();
@@ -1967,6 +2255,8 @@ fn PatchDetailView(
     let mut interdiff_head = use_signal(String::new);
     let mut show_interdiff = use_signal(|| false);
     let mut show_evolog = use_signal(|| false);
+    let mut reverting = use_signal(|| false);
+    let mut revert_draft = use_signal(|| false);
     let mut stack_busy = use_signal(|| false);
     let mut stack_merge_strategy = use_signal(|| "rebase".to_owned());
     let mut show_update_rev = use_signal(|| false);
@@ -2173,6 +2463,69 @@ fn PatchDetailView(
                             onclick: move |_| show_evolog.set(!show_evolog()),
                             Icon { name: "history".to_owned(), size: 13 }
                             span { "Evolog" }
+                        }
+                    }
+                    if signed_in && patch.state == "merged" {
+                        {
+                            let rn = repo.full_name.clone();
+                            let pid = patch_id.clone();
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm",
+                                    disabled: reverting(),
+                                    onclick: move |_| {
+                                        let client = c.clone();
+                                        let rname = rn.clone();
+                                        let pid_req = pid.clone();
+                                        let draft = revert_draft().then_some(true);
+                                        reverting.set(true);
+                                        spawn(async move {
+                                            let req = RevertPatchReq { title: None, draft };
+                                            match VecoStore::post_revert_patch(&client, &rname, &pid_req, &req).await {
+                                                Ok(created) => {
+                                                    let mut tmp = store.peek().clone();
+                                                    tmp.load_active_tab(&client).await;
+                                                    tmp.reload_active_summary(&client).await;
+                                                    {
+                                                        let mut live = store.write();
+                                                        if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                            live.patches = tmp.patches;
+                                                            if let Some(summary) = tmp.active_repo {
+                                                                live.active_repo = Some(summary);
+                                                            }
+                                                            if created.number > 0 {
+                                                                if let LoadState::Ready(list) = &mut live.patches
+                                                                    && !list.iter().any(|p| p.number == created.number)
+                                                                {
+                                                                    list.insert(0, created.clone());
+                                                                }
+                                                                live.active_patch_num = Some(created.number);
+                                                            }
+                                                        }
+                                                    }
+                                                    if created.number > 0 {
+                                                        on_flash.call(Flash::success(format!(
+                                                            "Opened revert patch #{}: {}",
+                                                            created.number, created.title
+                                                        )));
+                                                    } else {
+                                                        on_flash.call(Flash::success(format!(
+                                                            "Opened revert patch: {}",
+                                                            created.title
+                                                        )));
+                                                    }
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            reverting.set(false);
+                                        });
+                                    },
+                                    Icon { name: "refresh".to_owned(), size: 13 }
+                                    span { if reverting() { "Reverting…" } else { "Revert patch" } }
+                                }
+                            }
                         }
                     }
                     if signed_in {
@@ -3966,6 +4319,87 @@ fn PatchDetailView(
                         }
                     }
 
+                    if signed_in && patch.state == "merged" {
+                        div { class: "gbox", style: "margin-bottom:var(--s4)",
+                            div { class: "gbox-body",
+                                div { class: "inline-actions", style: "justify-content:space-between;flex-wrap:wrap;gap:8px",
+                                    span { class: "mute", "This patch has been merged. Create a revert patch to undo these changes." }
+                                    div { class: "inline-actions", style: "gap:10px;flex-wrap:wrap",
+                                        label { class: "inline-actions", style: "gap:5px;font-size:var(--site-font-small)",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: revert_draft(),
+                                                onchange: move |_| revert_draft.set(!revert_draft()),
+                                            }
+                                            span { "Open as draft" }
+                                        }
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let pid = patch_id.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "small",
+                                                    disabled: reverting(),
+                                                    onclick: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let pid_req = pid.clone();
+                                                        let draft = revert_draft().then_some(true);
+                                                        reverting.set(true);
+                                                        spawn(async move {
+                                                            let req = RevertPatchReq { title: None, draft };
+                                                            match VecoStore::post_revert_patch(&client, &rname, &pid_req, &req).await {
+                                                                Ok(created) => {
+                                                                    let mut tmp = store.peek().clone();
+                                                                    tmp.load_active_tab(&client).await;
+                                                                    tmp.reload_active_summary(&client).await;
+                                                                    {
+                                                                        let mut live = store.write();
+                                                                        if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                                            live.patches = tmp.patches;
+                                                                            if let Some(summary) = tmp.active_repo {
+                                                                                live.active_repo = Some(summary);
+                                                                            }
+                                                                            if created.number > 0 {
+                                                                                if let LoadState::Ready(list) = &mut live.patches
+                                                                                    && !list.iter().any(|p| p.number == created.number)
+                                                                                {
+                                                                                    list.insert(0, created.clone());
+                                                                                }
+                                                                                live.active_patch_num = Some(created.number);
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    if created.number > 0 {
+                                                                        on_flash.call(Flash::success(format!(
+                                                                            "Opened revert patch #{}: {}",
+                                                                            created.number, created.title
+                                                                        )));
+                                                                    } else {
+                                                                        on_flash.call(Flash::success(format!(
+                                                                            "Opened revert patch: {}",
+                                                                            created.title
+                                                                        )));
+                                                                    }
+                                                                }
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            reverting.set(false);
+                                                        });
+                                                    },
+                                                    Icon { name: "refresh".to_owned(), size: 14 }
+                                                    span { if reverting() { "Reverting…" } else { "Revert patch" } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if signed_in && patch.state == "closed" {
                         div { class: "gbox", style: "margin-bottom:var(--s4)",
                             div { class: "gbox-body",
@@ -4058,10 +4492,12 @@ fn PatchDetailView(
                                             option { value: "old", "old (base)" }
                                         }
                                     }
-                                    textarea {
-                                        placeholder: "Leave review feedback…",
-                                        value: "{rev_body}",
-                                        oninput: move |e| rev_body.set(e.value()),
+                                    MarkdownAttachmentEditor {
+                                        repo: repo.full_name.clone(),
+                                        value: rev_body,
+                                        placeholder: "Leave review feedback…".to_owned(),
+                                        transport: transport.clone(),
+                                        on_flash,
                                     }
                                     div { class: "actions",
                                         {
@@ -5117,6 +5553,8 @@ fn WikiSection(
     let collapsed = use_signal(BTreeSet::<String>::new);
     let mut active_slug = use_signal(String::new);
     let mut show_edit = use_signal(|| false);
+    let mut show_history = use_signal(|| false);
+    let mut history_refresh_tick = use_signal(|| 0u64);
     let mut edit_preview_tab = use_signal(|| false);
     let mut preview_html = use_signal(String::new);
     let mut slug_in = use_signal(|| "home".to_owned());
@@ -5698,7 +6136,15 @@ fn WikiSection(
                         if edit_preview_tab() {
                             article { class: "prose repo-book-article", dangerous_inner_html: "{preview_html}" }
                         } else {
-                            textarea { rows: 14, class: "md-editor-area", placeholder: "Write wiki Markdown…", value: "{content_in}", oninput: move |e| content_in.set(e.value()) }
+                            MarkdownAttachmentEditor {
+                                repo: repo.full_name.clone(),
+                                value: content_in,
+                                placeholder: "Write wiki Markdown…".to_owned(),
+                                rows: Some(14),
+                                textarea_class: "md-editor-area".to_owned(),
+                                transport: transport.clone(),
+                                on_flash,
+                            }
                         }
                         div { class: "actions",
                             {
@@ -5722,6 +6168,7 @@ fn WikiSection(
                                                     Ok(r) => {
                                                         active_slug.set(slug);
                                                         show_edit.set(false);
+                                                        history_refresh_tick.set(history_refresh_tick() + 1);
                                                         on_flash.call(Flash::success(r.message));
                                                     }
                                                     Err(e) => on_flash.call(Flash::error(e.message)),
@@ -5790,30 +6237,51 @@ fn WikiSection(
                                         span { class: "repo-book-meta mute", "{sel.reading_mins} min read · {sel.word_count} words" }
                                     }
                                 }
-                                if signed_in {
-                                    {
-                                        let rn = repo.full_name.clone();
-                                        let sl = sel.slug.clone();
-                                        let c = transport.clone();
-                                        rsx! {
-                                            ConfirmButton {
-                                                label: "Delete".to_owned(),
-                                                class: "small danger".to_owned(),
-                                                on_confirm: move |_| {
-                                                    let client = c.clone();
-                                                    let rname = rn.clone();
-                                                    let slug = sl.clone();
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.delete_wiki(&client, &rname, &slug).await {
-                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
+                                div { class: "inline-actions", style: "gap:6px",
+                                    button {
+                                        r#type: "button",
+                                        class: if show_history() { "gbtn sm primary" } else { "gbtn sm" },
+                                        onclick: move |_| show_history.set(!show_history()),
+                                        Icon { name: "history".to_owned(), size: 13 }
+                                        span { "History" }
+                                    }
+                                    if signed_in {
+                                        {
+                                            let rn = repo.full_name.clone();
+                                            let sl = sel.slug.clone();
+                                            let c = transport.clone();
+                                            rsx! {
+                                                ConfirmButton {
+                                                    label: "Delete".to_owned(),
+                                                    class: "small danger".to_owned(),
+                                                    on_confirm: move |_| {
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let slug = sl.clone();
+                                                        spawn(async move {
+                                                            let mut st = store.read().clone();
+                                                            match st.delete_wiki(&client, &rname, &slug).await {
+                                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                                            }
+                                                            store.set(st);
+                                                        });
+                                                    },
+                                                }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                            if show_history() {
+                                for hist_key in [format!("{}:{}", repo.full_name, sel.slug)] {
+                                    WikiHistoryDrawer {
+                                        key: "{hist_key}",
+                                        repo: repo.full_name.clone(),
+                                        slug: sel.slug.clone(),
+                                        refresh_tick: history_refresh_tick(),
+                                        transport: transport.clone(),
+                                        on_close: move |_| show_history.set(false),
                                     }
                                 }
                             }
@@ -5828,6 +6296,155 @@ fn WikiSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn WikiHistoryDrawer(
+    repo: String,
+    slug: String,
+    refresh_tick: u64,
+    transport: BrowserTransport,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut history_state = use_signal(|| LoadState::<WikiHistoryResponse>::Loading);
+    let mut selected_oid = use_signal(|| None::<String>);
+    let mut req_seq = use_signal(|| 0u64);
+
+    {
+        let client = transport.clone();
+        use_effect(use_reactive(
+            (&repo, &slug, &refresh_tick),
+            move |(rname, sl, _tick)| {
+                let oid = selected_oid();
+                let seq = *req_seq.peek() + 1;
+                req_seq.set(seq);
+                let c = client.clone();
+                history_state.set(LoadState::Loading);
+                spawn(async move {
+                    match VecoStore::fetch_wiki_history(&c, &rname, &sl, Some(30), oid.as_deref())
+                        .await
+                    {
+                        Ok(resp) => {
+                            if *req_seq.peek() == seq {
+                                history_state.set(LoadState::Ready(resp));
+                            }
+                        }
+                        Err(e) => {
+                            if *req_seq.peek() == seq {
+                                history_state.set(LoadState::Error(e));
+                            }
+                        }
+                    }
+                });
+            },
+        ));
+    }
+
+    rsx! {
+        div { class: "wiki-history-drawer",
+            div { class: "wiki-history-head",
+                span { class: "inline-actions", style: "gap:6px",
+                    Icon { name: "history".to_owned(), size: 14 }
+                    strong { "Revision history" }
+                    code { "{slug}" }
+                }
+                button {
+                    r#type: "button",
+                    class: "blob-icon-btn",
+                    title: "Close revision history",
+                    onclick: move |_| on_close.call(()),
+                    Icon { name: "x".to_owned(), size: 14 }
+                }
+            }
+            match history_state() {
+                LoadState::Loading | LoadState::Idle => rsx! {
+                    div { class: "gbox-body empty", "Loading wiki revision history…" }
+                },
+                LoadState::Error(e) => rsx! {
+                    div { class: "gbox-body empty", "{e.message}" }
+                },
+                LoadState::Ready(resp) => rsx! {
+                    if resp.commits.is_empty() {
+                        div { class: "gbox-body empty", "No revisions recorded for this page yet." }
+                    } else {
+                        div { class: "wiki-history-list",
+                            for commit in &resp.commits {
+                                {
+                                    let oid_click = commit.oid.clone();
+                                    let is_selected = selected_oid().as_deref() == Some(commit.oid.as_str());
+                                    let short = if commit.short_oid.is_empty() {
+                                        commit.oid.chars().take(7).collect::<String>()
+                                    } else {
+                                        commit.short_oid.clone()
+                                    };
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if is_selected { "wiki-history-row on" } else { "wiki-history-row" },
+                                            onclick: move |_| {
+                                                if selected_oid().as_deref() == Some(oid_click.as_str()) {
+                                                    selected_oid.set(None);
+                                                } else {
+                                                    selected_oid.set(Some(oid_click.clone()));
+                                                }
+                                            },
+                                            span { class: "commit-sha", "{short}" }
+                                            span { class: "wiki-history-subject", "{commit.subject}" }
+                                            span { class: "mute", style: "font-size:var(--site-font-tiny);white-space:nowrap",
+                                                if !commit.author_name.is_empty() {
+                                                    "{commit.author_name} · "
+                                                }
+                                                "{rel_time(&commit.authored_at)}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(diff) = &resp.diff {
+                            div { class: "wiki-history-diff",
+                                div { class: "wiki-history-diff-head",
+                                    span { class: "inline-actions", style: "gap:6px",
+                                        span { class: "commit-sha", "{diff.oid.chars().take(10).collect::<String>()}" }
+                                        strong { "{diff.subject}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| selected_oid.set(None),
+                                        "Hide diff"
+                                    }
+                                }
+                                if diff.files.is_empty() {
+                                    div { class: "gbox-body mute", "No diff content for this revision." }
+                                } else {
+                                    for file in &diff.files {
+                                        div { class: "diff-card",
+                                            div { class: "diff-head",
+                                                span { class: "inline-actions", style: "gap:6px",
+                                                    code { "{file.path}" }
+                                                    Badge { label: file.status.clone(), tone: StatusTone::None }
+                                                }
+                                                span { class: "inline-actions", style: "gap:6px",
+                                                    span { class: "diff-stat-add", "+{file.additions}" }
+                                                    span { class: "diff-stat-del", "-{file.deletions}" }
+                                                }
+                                            }
+                                            if file.patch.is_empty() {
+                                                div { class: "gbox-body mute", "No text diff available." }
+                                            } else {
+                                                {render_diff_table(&file.patch, Some(&file.path), false)}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
             }
         }
     }

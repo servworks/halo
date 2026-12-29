@@ -10,24 +10,24 @@ use crate::markdown::{
 };
 use crate::protocol::{
     AccessTokenSummary, AclAuditEntry, AclAuditFilter, AclCheckDecision, AclCheckReq,
-    AclPolicyResponse, AclTraceStep, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, BankPinSummary,
-    BlameLine, BookFlatEntry, BookItem, BookSearchHit, BranchInfo, BranchProtection,
-    BranchProtectionReq, CancelCiRunReq, CastRunSummary, CiCheck, CollaboratorReq, CommentIssueReq,
-    CommitSignature, CompareResult, CreateBranchReq, CreateFolderReq, CreateIssueReq,
-    CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
-    CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq,
-    CreateUserReq, CreatedPat, DailyCount, DeleteFileReq, DoctorReport, EditCommentReq,
-    EditIssueReq, EditPatchReq, EditReleaseReq, EvologEntry, EvologReport, FlakeInfo,
-    FlakeInputInfo, ForkRepoReq, GitCommitItem, GitFolder, GitIssue, GitOrgSummary, GitPatch,
-    GitRelease, GitRepoSummary, GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem,
-    GraphCommitItem, GraphRef, InterdiffResult, IssueComment, ItemIdReq, JjBookmarkDelta,
-    JjConflictTerm, JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, KnownHostEntry,
-    LabelItemReq, LfsLockInfo, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
-    MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam, PatchFileDiff,
-    PatchMergeability, PatchReadiness, PatchReadinessItem, PatchReview, PatchRevision,
-    ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView,
-    RadicleExternalCommit, RadicleExternalRepoDetail, RadicleExternalTreeEntry,
-    RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
+    AclPolicyResponse, AclTraceStep, AddDeployKeyReq, AddGpgKeyReq, AddWebhookReq, AttachmentMeta,
+    BankPinSummary, BlameLine, BookFlatEntry, BookItem, BookSearchHit, BranchInfo,
+    BranchProtection, BranchProtectionReq, CancelCiRunReq, CastRunSummary, CiCheck,
+    CollaboratorReq, CommentIssueReq, CommitOpReq, CommitOpResult, CommitSignature, CompareResult,
+    CreateBranchReq, CreateFolderReq, CreateIssueReq, CreateLabelReq, CreateMilestoneReq,
+    CreateOrgReq, CreatePatReq, CreatePatchReq, CreateReleaseLinkReq, CreateReleaseReq,
+    CreateRepoReq, CreateTagReq, CreateTeamReq, CreateUserReq, CreatedPat, DailyCount,
+    DeleteFileReq, DoctorReport, EditCommentReq, EditIssueReq, EditPatchReq, EditReleaseReq,
+    EvologEntry, EvologReport, FlakeInfo, FlakeInputInfo, ForkRepoReq, GitCommitItem, GitFolder,
+    GitIssue, GitOrgSummary, GitPatch, GitRelease, GitRepoSummary, GitUserSummary, GlobalIssueItem,
+    GlobalPatchItem, GpgKeyItem, GraphCommitItem, GraphRef, InterdiffResult, IssueComment,
+    ItemIdReq, JjBookmarkDelta, JjConflictTerm, JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq,
+    KnownHostEntry, LabelItemReq, LfsLockInfo, MarkdownPreviewReq, MarkdownPreviewResp,
+    MergePatchReq, MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq,
+    OrgTeam, PatchFileDiff, PatchMergeability, PatchReadiness, PatchReadinessItem, PatchReview,
+    PatchRevision, ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq,
+    RadicleExternalBlobView, RadicleExternalCommit, RadicleExternalRepoDetail,
+    RadicleExternalTreeEntry, RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
     RadicleHeartwoodCommentView, RadicleHeartwoodIssueView, RadicleHeartwoodPatchView,
     RadicleHeartwoodReviewView, RadicleHeartwoodRevisionView, RadicleImportExternalReq,
     RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq, RadicleRemoteView,
@@ -35,18 +35,20 @@ use crate::protocol::{
     RadicleSeededRepoView, RadicleThresholdReq, ReactReq, ReleaseAsset, ReleaseLink,
     RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
     RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTemplate,
-    RepoTemplates, RepoTreeView, RepoWebhook, RestoreTrashReq, ReviewPatchReq, ReviewerSuggestion,
-    SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq,
-    SetPinReq, SetRadicleReq, SetStateReq, StackMergeReport, StackMergeReq, StackRestackReport,
-    StackRestackReq, StackSyncReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
-    TrackerSearchOptions, TransferIssueReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq,
-    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq,
-    UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
-    compute_language_shares,
+    RepoTemplates, RepoTreeView, RepoWebhook, RestoreTrashReq, RevertPatchReq, ReviewPatchReq,
+    ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions,
+    SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq, StackMergeReport,
+    StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem, TagInfo,
+    TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TrashEntry, TreeEntry,
+    TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq,
+    UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq,
+    UploadAttachmentReq, VecoOverview, WebhookDelivery, WikiHistoryCommit, WikiHistoryResponse,
+    WikiPage, WikiRevisionDiff, compute_language_shares, is_safe_inline_image_mime,
+    sanitize_attachment_content_type,
 };
 use axum::{
     Json, Router,
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header as axum_header},
     response::{
         IntoResponse, Response,
@@ -63,7 +65,7 @@ use halo_plugin::bff::{
     env_cred_or_path, env_path, env_str,
 };
 use halo_protocol::{
-    ActionResult, CreateSshKeyReq, Identity, PluginManifest, ReadyzInfo, SshKeyItem,
+    ActionResult, CreateSshKeyReq, Identity, PluginManifest, ReadyzInfo, SshKeyItem, UiError,
     routes::{decode_percent, encode_path_segments, encode_repo_id, encode_segment},
 };
 use http_body_util::{BodyExt, Full};
@@ -325,8 +327,24 @@ impl HaloBffPlugin for VecoPlugin {
             )
             .route("/bff/v1/veco/repo/{repo}/commits", get(veco_commits))
             .route(
+                "/bff/v1/veco/repo/{repo}/commit/cherry-pick",
+                post(veco_commit_cherry_pick),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/commit/revert",
+                post(veco_commit_revert),
+            )
+            .route(
                 "/bff/v1/veco/repo/{repo}/commit/{sha}",
                 get(veco_commit_detail),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/attachments",
+                post(veco_upload_attachment).layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/attachments/{id}/{filename}",
+                get(veco_get_attachment),
             )
             .route("/bff/v1/veco/repo/{repo}/blame", get(veco_blame))
             .route(
@@ -404,6 +422,10 @@ impl HaloBffPlugin for VecoPlugin {
             .route(
                 "/bff/v1/veco/repo/{repo}/patches/{id}/interdiff",
                 get(veco_patch_interdiff),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/{id}/revert",
+                post(veco_revert_patch),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/patches/stack/sync",
@@ -486,6 +508,10 @@ impl HaloBffPlugin for VecoPlugin {
             .route(
                 "/bff/v1/veco/repo/{repo}/wiki",
                 get(veco_wiki).post(veco_save_wiki),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/wiki/history",
+                get(veco_wiki_history),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/wiki/{slug}",
@@ -1782,6 +1808,78 @@ async fn veco_commit_detail(
     Ok(Json(state.backend.commit_detail(&id, &repo, &sha).await?))
 }
 
+async fn veco_commit_cherry_pick(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<CommitOpReq>,
+) -> BffResult<Json<CommitOpResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.commit_cherry_pick(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_commit_revert(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<CommitOpReq>,
+) -> BffResult<Json<CommitOpResult>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.commit_revert(&id, &repo, &req).await?))
+}
+
+async fn veco_upload_attachment(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<UploadAttachmentReq>,
+) -> BffResult<Json<AttachmentMeta>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.upload_attachment(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_get_attachment(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, att_id, filename)): Path<(String, String, String)>,
+) -> BffResult<Response> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let resp = state
+        .backend
+        .get_attachment(&id, &repo, &att_id, &filename)
+        .await?;
+    let safe_ct = sanitize_attachment_content_type(resp.content_type.as_deref(), &filename);
+    let mut rh = HeaderMap::new();
+    let ct = HeaderValue::from_str(&safe_ct)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    rh.insert(axum_header::CONTENT_TYPE, ct);
+    let disp_header = format_attachment_disposition(&filename, is_safe_inline_image_mime(&safe_ct));
+    if let Ok(cd) = HeaderValue::from_str(&disp_header) {
+        rh.insert(axum_header::CONTENT_DISPOSITION, cd);
+    }
+    rh.insert(
+        axum_header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    rh.insert(
+        axum_header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    rh.insert(
+        axum_header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok((StatusCode::OK, rh, resp.bytes).into_response())
+}
+
 async fn veco_blame(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -2213,6 +2311,23 @@ async fn veco_patch_interdiff(
     ))
 }
 
+async fn veco_revert_patch(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, patch_id)): Path<(String, String)>,
+    Json(req): Json<RevertPatchReq>,
+) -> BffResult<Json<GitPatch>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    let patch_id = decode_percent(&patch_id);
+    Ok(Json(
+        state
+            .backend
+            .revert_patch(&id, &repo, &patch_id, &req)
+            .await?,
+    ))
+}
+
 async fn veco_patch_stack_sync(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -2496,6 +2611,15 @@ async fn veco_download_release_asset(
     }
 }
 
+#[derive(Deserialize)]
+struct WikiHistoryQuery {
+    slug: String,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    commit: Option<String>,
+}
+
 async fn veco_wiki(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -2504,6 +2628,22 @@ async fn veco_wiki(
     let id = state.host.identity(&headers);
     let repo = decode_percent(&repo);
     Ok(Json(state.backend.wiki(&id, &repo).await?))
+}
+
+async fn veco_wiki_history(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<WikiHistoryQuery>,
+) -> BffResult<Json<WikiHistoryResponse>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .wiki_history(&id, &repo, &q.slug, q.limit, q.commit.as_deref())
+            .await?,
+    ))
 }
 
 async fn veco_save_wiki(
@@ -3353,6 +3493,11 @@ pub enum UpstreamAssetResponse {
     Redirect(String),
 }
 
+pub struct UpstreamAttachmentResponse {
+    pub bytes: Bytes,
+    pub content_type: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct VecoAdminSnapshot {
     repos: Vec<GitRepoSummary>,
@@ -3753,6 +3898,108 @@ impl VecoBackend {
         Ok(UpstreamAssetResponse::Bytes {
             bytes,
             content_type: ct,
+        })
+    }
+
+    async fn call_attachment_bytes(
+        &self,
+        path_and_query: &str,
+        caller: &Identity,
+    ) -> BffResult<UpstreamAttachmentResponse> {
+        let hdrs = self.build_headers(caller, None).await;
+        let req_timeout = Duration::from_secs(30);
+        if let Some(base) = &self.http_url {
+            let url = format!("{}{}", base.trim_end_matches('/'), path_and_query);
+            let mut req = self.http.get(&url).timeout(req_timeout);
+            for (k, v) in &hdrs {
+                if k != "accept" {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+            }
+            let res = req
+                .send()
+                .await
+                .map_err(|e| BffError::upstream(format!("veco HTTP request failed: {e}")))?;
+            let st = res.status();
+            let content_type = res
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let bytes = res
+                .bytes()
+                .await
+                .map_err(|e| BffError::upstream(format!("veco HTTP read failed: {e}")))?;
+            if !st.is_success() {
+                let text = String::from_utf8_lossy(&bytes);
+                return Err(BffError::from_upstream_response(st, &text));
+            }
+            return Ok(UpstreamAttachmentResponse {
+                bytes,
+                content_type,
+            });
+        }
+
+        let sock = self
+            .socket_path
+            .as_ref()
+            .ok_or_else(|| BffError::internal("VECO_SOCKET or VECO_URL must be configured"))?;
+        let stream = UnixStream::connect(sock).await.map_err(|e| {
+            BffError::upstream(format!("failed to connect to {}: {e}", sock.display()))
+        })?;
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| BffError::upstream(format!("veco UDS handshake failed: {e}")))?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(path_and_query)
+            .header(header::HOST, "veco.local");
+        for (k, v) in &hdrs {
+            if k != "accept" {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+        }
+        let req = builder
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| BffError::internal(format!("failed to build UDS request: {e}")))?;
+        let (status, content_type, bytes) = tokio::time::timeout(req_timeout, async {
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| BffError::upstream(format!("veco UDS request failed: {e}")))?;
+            let status = resp.status();
+            let content_type = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let bytes = resp
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| BffError::upstream(format!("veco UDS read failed: {e}")))?
+                .to_bytes();
+            Ok::<_, BffError>((status, content_type, bytes))
+        })
+        .await
+        .map_err(|_| {
+            BffError::upstream(format!("veco UDS request timed out after {req_timeout:?}"))
+        })??;
+        if !status.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(BffError::from_upstream_response(
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                &text,
+            ));
+        }
+        Ok(UpstreamAttachmentResponse {
+            bytes,
+            content_type,
         })
     }
 
@@ -6638,6 +6885,159 @@ impl VecoBackend {
         Ok(item)
     }
 
+    async fn commit_op(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        op: &str,
+        req: &CommitOpReq,
+    ) -> BffResult<CommitOpResult> {
+        require_repo_path(repo)?;
+        let rev = req.rev.trim();
+        let target_branch = req.target_branch.trim();
+        if rev.is_empty() || target_branch.is_empty() {
+            return Err(BffError::bad_request("rev and target_branch are required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/commit/{op}",
+            encode_path_segments(repo)
+        );
+        let mut body = serde_json::json!({
+            "rev": rev,
+            "target_branch": target_branch,
+        });
+        if let Some(msg) = req
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("message".to_owned(), serde_json::json!(msg));
+        }
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(CommitOpResult {
+            commit_oid: s_any(&val, &["commit_oid", "oid", "sha"]),
+            branch: {
+                let b = s_any(&val, &["branch", "target_branch"]);
+                if b.is_empty() {
+                    target_branch.to_owned()
+                } else {
+                    b
+                }
+            },
+            change_id: {
+                let cid = s(&val, "change_id");
+                (!cid.is_empty()).then_some(cid)
+            },
+        })
+    }
+
+    pub async fn commit_cherry_pick(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &CommitOpReq,
+    ) -> BffResult<CommitOpResult> {
+        self.commit_op(caller, repo, "cherry-pick", req).await
+    }
+
+    pub async fn commit_revert(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &CommitOpReq,
+    ) -> BffResult<CommitOpResult> {
+        self.commit_op(caller, repo, "revert", req).await
+    }
+
+    pub async fn upload_attachment(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &UploadAttachmentReq,
+    ) -> BffResult<AttachmentMeta> {
+        const MAX_ATTACHMENT_BASE64_BYTES: usize = 14 * 1024 * 1024;
+        require_repo_path(repo)?;
+        let filename = req.filename.trim();
+        if !validate_attachment_filename(filename) {
+            return Err(BffError::bad_request("invalid attachment filename"));
+        }
+        let b64 = req.content_base64.trim();
+        if b64.is_empty() {
+            return Err(BffError::bad_request("attachment content is empty"));
+        }
+        if b64.len() > MAX_ATTACHMENT_BASE64_BYTES {
+            return Err(BffError(UiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                "payload_too_large",
+                "attachment exceeds maximum allowed size",
+            )));
+        }
+        let safe_req_ct = sanitize_attachment_content_type(req.content_type.as_deref(), filename);
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/attachments",
+            encode_path_segments(repo)
+        );
+        let body = serde_json::json!({
+            "filename": filename,
+            "content_base64": b64,
+            "content_type": safe_req_ct,
+        });
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        let id = s(&val, "id");
+        let ret_filename = {
+            let f = s(&val, "filename");
+            if f.is_empty() { filename.to_owned() } else { f }
+        };
+        if !validate_attachment_id(&id) || !validate_attachment_filename(&ret_filename) {
+            return Err(BffError::upstream(
+                "upstream returned invalid attachment identifier",
+            ));
+        }
+        let canonical = repo.trim().trim_matches('/');
+        let bff_url = format!(
+            "/bff/v1/veco/repo/{}/attachments/{}/{}",
+            encode_repo_id(canonical),
+            encode_segment(&id),
+            encode_segment(&ret_filename),
+        );
+        let upstream_ct = s(&val, "content_type");
+        let safe_ret_ct = sanitize_attachment_content_type(
+            (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+            &ret_filename,
+        );
+        Ok(AttachmentMeta {
+            id,
+            filename: ret_filename,
+            content_type: safe_ret_ct,
+            size: val.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            sha256: s(&val, "sha256"),
+            url: bff_url,
+        })
+    }
+
+    pub async fn get_attachment(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        att_id: &str,
+        filename: &str,
+    ) -> BffResult<UpstreamAttachmentResponse> {
+        require_repo_path(repo)?;
+        if !validate_attachment_id(att_id) || !validate_attachment_filename(filename) {
+            return Err(BffError::bad_request("invalid attachment path"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/attachments/{}/{}",
+            encode_path_segments(repo),
+            encode_segment(att_id),
+            encode_segment(filename),
+        );
+        self.call_attachment_bytes(&path, caller).await
+    }
+
     pub async fn blame(
         &self,
         caller: &Identity,
@@ -7894,6 +8294,43 @@ impl VecoBackend {
         })
     }
 
+    pub async fn revert_patch(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        patch_id: &str,
+        req: &RevertPatchReq,
+    ) -> BffResult<GitPatch> {
+        require_repo_path(repo)?;
+        let pid = patch_id.trim();
+        if pid.is_empty() {
+            return Err(BffError::bad_request("patch id is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/revert",
+            encode_path_segments(repo)
+        );
+        let mut body = serde_json::json!({ "id": pid });
+        if let Some(title) = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("title".to_owned(), serde_json::json!(title));
+        }
+        if let Some(draft) = req.draft
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("draft".to_owned(), serde_json::json!(draft));
+        }
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        let patch_val = val.get("patch").unwrap_or(&val);
+        Ok(parse_patch_item(patch_val, &[]))
+    }
+
     pub async fn set_patch_state(
         &self,
         caller: &Identity,
@@ -8336,6 +8773,38 @@ impl VecoBackend {
             message: format!("wiki page '{slug}' deleted"),
             redirect: None,
         })
+    }
+
+    pub async fn wiki_history(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        slug: &str,
+        limit: Option<u32>,
+        commit: Option<&str>,
+    ) -> BffResult<WikiHistoryResponse> {
+        require_repo_path(repo)?;
+        let clean_slug = slug.trim();
+        if clean_slug.is_empty()
+            || clean_slug.starts_with('/')
+            || clean_slug.contains("..")
+            || clean_slug.contains('\\')
+            || clean_slug.chars().any(|c| c.is_control())
+        {
+            return Err(BffError::bad_request("invalid wiki slug"));
+        }
+        let lim = limit.unwrap_or(30).clamp(1, 200);
+        let mut path = format!(
+            "/api/v1/veco/repo/{}/-/wiki/history?slug={}&limit={lim}",
+            encode_path_segments(repo),
+            encode_segment(clean_slug),
+        );
+        if let Some(c) = commit.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&commit=");
+            path.push_str(&encode_segment(c));
+        }
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_wiki_history(clean_slug, val))
     }
 
     pub async fn mirrors(&self, caller: &Identity, repo: &str) -> BffResult<Vec<MirrorLink>> {
@@ -10625,23 +11094,32 @@ fn parse_commit_signature(v: &serde_json::Value) -> Option<CommitSignature> {
     let fingerprint = s_any(sig, &["fingerprint", "key_fingerprint"]);
     let signer = s_any(sig, &["signer", "user", "identity"]);
     let reason = s_any(sig, &["reason", "message", "error"]);
-    if status.is_empty()
-        && !verified
-        && key_id.is_empty()
-        && fingerprint.is_empty()
-        && signer.is_empty()
-        && reason.is_empty()
-    {
+    let kind_is_present =
+        !kind.is_empty() && !matches!(kind.to_ascii_lowercase().as_str(), "none" | "unsigned");
+    let reason_low = reason.to_ascii_lowercase();
+    let reason_indicates_unsigned =
+        reason_low.contains("unsigned") || reason_low.contains("no signature");
+    let has_failure_indicator = !fingerprint.is_empty()
+        || !key_id.is_empty()
+        || !signer.is_empty()
+        || kind_is_present
+        || (!reason.is_empty() && !reason_indicates_unsigned);
+    if status.is_empty() && !verified && !has_failure_indicator && reason.is_empty() {
         return None;
     }
+    let resolved_status = if !status.is_empty() {
+        status
+    } else if verified {
+        "verified".to_owned()
+    } else if has_failure_indicator {
+        "unverified".to_owned()
+    } else {
+        "unsigned".to_owned()
+    };
     Some(CommitSignature {
-        status: if status.is_empty() {
-            if verified { "verified" } else { "unsigned" }.to_owned()
-        } else {
-            status
-        },
+        status: resolved_status,
         verified,
-        kind,
+        kind: if kind_is_present { kind } else { String::new() },
         key_id,
         fingerprint,
         signer,
@@ -10892,6 +11370,12 @@ fn parse_tags(val: serde_json::Value) -> Vec<TagInfo> {
                         .or_else(|| tg.get("name").and_then(|n| n.as_str()).map(str::to_owned))
                 })
                 .unwrap_or_default();
+            let signature = t.get("signature").and_then(parse_commit_signature);
+            let verified = signature
+                .as_ref()
+                .map(|sig| sig.verified)
+                .or_else(|| t.get("verified").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
             Some(TagInfo {
                 name,
                 tag_oid: s_any(&t, &["tag_oid", "oid"]),
@@ -10903,6 +11387,8 @@ fn parse_tags(val: serde_json::Value) -> Vec<TagInfo> {
                 message: s(&t, "message"),
                 tagger,
                 timestamp: ts_field(&t, &["timestamp", "date", "created_at"]),
+                verified,
+                signature,
             })
         })
         .collect()
@@ -11961,6 +12447,103 @@ fn make_multipart_boundary(payload: &[u8]) -> String {
         {
             return boundary;
         }
+    }
+}
+
+fn format_attachment_disposition(filename: &str, inline: bool) -> String {
+    let disp = if inline { "inline" } else { "attachment" };
+    let mut ascii = String::with_capacity(filename.len());
+    let mut needs_ext = false;
+    for ch in filename.chars() {
+        if ch.is_ascii() && !ch.is_ascii_control() && !matches!(ch, '"' | '\\' | ';') {
+            ascii.push(ch);
+        } else {
+            ascii.push('_');
+            needs_ext = true;
+        }
+    }
+    let fallback = if ascii.trim().is_empty() {
+        needs_ext = true;
+        "attachment".to_owned()
+    } else {
+        ascii
+    };
+    if needs_ext {
+        format!(
+            "{disp}; filename=\"{fallback}\"; filename*=UTF-8''{}",
+            encode_segment(filename)
+        )
+    } else {
+        format!("{disp}; filename=\"{fallback}\"")
+    }
+}
+
+fn validate_attachment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !matches!(id, "." | "..")
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn validate_attachment_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !matches!(name, "." | "..")
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn parse_wiki_history(fallback_slug: &str, val: serde_json::Value) -> WikiHistoryResponse {
+    let slug = {
+        let s_val = s(&val, "slug");
+        if s_val.is_empty() {
+            fallback_slug.to_owned()
+        } else {
+            s_val
+        }
+    };
+    let commits = arr_from(Some(val.clone()), "commits")
+        .into_iter()
+        .map(|c| {
+            let oid = s_any(&c, &["oid", "sha"]);
+            let short_oid = {
+                let sh = s_any(&c, &["short_oid", "short_sha"]);
+                if sh.is_empty() {
+                    oid.chars().take(7).collect()
+                } else {
+                    sh
+                }
+            };
+            WikiHistoryCommit {
+                oid,
+                short_oid,
+                subject: s_any(&c, &["subject", "message", "summary"]),
+                author_name: s_any(&c, &["author_name", "author"]),
+                authored_at: ts_field(&c, &["authored_at", "date", "timestamp"]),
+            }
+        })
+        .collect();
+    let diff = val
+        .get("diff")
+        .filter(|d| d.is_object())
+        .map(|d| WikiRevisionDiff {
+            oid: s_any(d, &["oid", "sha"]),
+            subject: s_any(d, &["subject", "message"]),
+            files: d
+                .get("files")
+                .and_then(|a| a.as_array())
+                .map(|arr| arr.iter().map(parse_file_diff).collect())
+                .unwrap_or_default(),
+        });
+    WikiHistoryResponse {
+        slug,
+        commits,
+        diff,
     }
 }
 
@@ -15863,6 +16446,620 @@ mod tests {
             log.iter()
                 .any(|(m, k, v)| m == "GET" && k == "templates" && v["rev"] == "main")
         );
+
+        bff_srv.abort();
+        up_srv.abort();
+    }
+
+    #[test]
+    fn parses_signed_tags_and_validates_attachment_segments() {
+        let tags = parse_tags(serde_json::json!({
+            "tags": [
+                {
+                    "name": "v1.2.0",
+                    "tag_oid": "aaa111",
+                    "target_commit_oid": "bbb222",
+                    "is_annotated": true,
+                    "message": "Release v1.2.0",
+                    "tagger": "alice",
+                    "signature": {
+                        "verified": true,
+                        "format": "pgp",
+                        "signer": "alice",
+                        "fingerprint": "DEADBEEF1234"
+                    }
+                },
+                {
+                    "name": "v1.1.0",
+                    "is_annotated": true,
+                    "signature": {
+                        "verified": true,
+                        "format": "ssh",
+                        "signer": "bob",
+                        "fingerprint": "SHA256:xyz"
+                    }
+                },
+                {
+                    "name": "v1.0.0",
+                    "is_annotated": false
+                }
+            ]
+        }));
+        assert_eq!(tags.len(), 3);
+        assert!(tags[0].verified);
+        assert_eq!(tags[0].signature.as_ref().unwrap().kind, "pgp");
+        assert!(tags[1].verified);
+        assert_eq!(tags[1].signature.as_ref().unwrap().kind, "ssh");
+        assert!(!tags[2].verified);
+        assert!(tags[2].signature.is_none());
+
+        assert!(validate_attachment_id("att-123_abc.1"));
+        assert!(!validate_attachment_id(""));
+        assert!(!validate_attachment_id(".."));
+        assert!(!validate_attachment_id("a/b"));
+        assert!(!validate_attachment_id("a..b"));
+
+        assert!(validate_attachment_filename("screenshot 1.png"));
+        assert!(!validate_attachment_filename(""));
+        assert!(!validate_attachment_filename("."));
+        assert!(!validate_attachment_filename(".."));
+        assert!(!validate_attachment_filename("dir/file.png"));
+        assert!(!validate_attachment_filename("a\\b.png"));
+        assert!(!validate_attachment_filename("bad..name.png"));
+        assert!(!validate_attachment_filename("bad\nname.png"));
+
+        // Signature parsing distinguishes unsigned ("none") from failed verification
+        assert!(
+            parse_commit_signature(&serde_json::json!({
+                "verified": false,
+                "format": "none"
+            }))
+            .is_none()
+        );
+        let failed = parse_commit_signature(&serde_json::json!({
+            "verified": false,
+            "format": "pgp",
+            "reason": "unknown key"
+        }))
+        .expect("failed PGP sig should parse");
+        assert!(!failed.verified);
+        assert_eq!(failed.status, "unverified");
+        assert_eq!(failed.kind, "pgp");
+
+        let disp_ascii = format_attachment_disposition("shot.png", true);
+        assert_eq!(disp_ascii, "inline; filename=\"shot.png\"");
+        let disp_utf8 = format_attachment_disposition("café.png", false);
+        assert!(disp_utf8.starts_with("attachment; filename=\"caf_.png\"; filename*=UTF-8''"));
+    }
+
+    #[tokio::test]
+    async fn phase4_routes_patch_revert_commit_ops_attachments_and_wiki_history() {
+        use axum::extract::Query as AxumQuery;
+        use halo_plugin::bff::{BffCache, BffHost, HostAuth};
+        use std::collections::{BTreeSet, HashMap};
+        use std::time::Duration;
+
+        struct MockAuth;
+        impl HostAuth for MockAuth {
+            fn resolve_identity(&self, headers: &HeaderMap) -> Identity {
+                let user = headers
+                    .get("x-test-user")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                Identity {
+                    user,
+                    roles: BTreeSet::new(),
+                }
+            }
+            fn check_same_origin(&self, _headers: &HeaderMap) -> BffResult<()> {
+                Ok(())
+            }
+            fn verify_csrf(&self, _headers: &HeaderMap) -> bool {
+                true
+            }
+        }
+
+        let captured: Arc<tokio::sync::Mutex<Vec<(String, String, serde_json::Value)>>> =
+            Arc::new(tokio::sync::Mutex::new(Vec::new()));
+
+        let cap_pr = Arc::clone(&captured);
+        let cap_cp = Arc::clone(&captured);
+        let cap_cr = Arc::clone(&captured);
+        let cap_att = Arc::clone(&captured);
+        let cap_wh = Arc::clone(&captured);
+
+        let upstream = Router::new()
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/revert",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_pr);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "patches/revert".into(), body));
+                        Json(serde_json::json!({
+                            "id": "p-revert-9",
+                            "number": 9,
+                            "title": "Revert \"Add feature\"",
+                            "body": "Reverts patch #4",
+                            "state": "open",
+                            "author": "alice",
+                            "head_branch": "revert-patch-4",
+                            "base_branch": "main",
+                            "created_at": "2026-04-02T00:00:00Z"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/commit/cherry-pick",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_cp);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "commit/cherry-pick".into(), body));
+                        Json(serde_json::json!({
+                            "commit_oid": "111122223333444455556666777788889999aaaa",
+                            "branch": "release/1.0",
+                            "change_id": "kxyzz1234"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/commit/revert",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_cr);
+                    async move {
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "commit/revert".into(), body));
+                        Json(serde_json::json!({
+                            "commit_oid": "bbbb22223333444455556666777788889999cccc",
+                            "branch": "main",
+                            "change_id": "mnpqr5678"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/attachments",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let cap = Arc::clone(&cap_att);
+                    async move {
+                        let fname = body["filename"].as_str().unwrap_or("shot.png").to_owned();
+                        let ct = body["content_type"]
+                            .as_str()
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        cap.lock()
+                            .await
+                            .push(("POST".into(), "attachments".into(), body));
+                        Json(serde_json::json!({
+                            "id": "att_01",
+                            "filename": fname,
+                            "content_type": ct,
+                            "size": 4,
+                            "sha256": "deadbeef",
+                            "url": "/api/v1/veco/repo/alice/demo/-/attachments/att_01/shot.png"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/attachments/{id}/{filename}",
+                get(|Path((id, filename)): Path<(String, String)>| async move {
+                    let mut h = HeaderMap::new();
+                    if filename.ends_with(".svg") {
+                        h.insert(
+                            axum_header::CONTENT_TYPE,
+                            HeaderValue::from_static("image/svg+xml"),
+                        );
+                        h.insert(
+                            axum_header::CONTENT_DISPOSITION,
+                            HeaderValue::from_static("inline; filename=\"evil.svg\""),
+                        );
+                        return (StatusCode::OK, h, Bytes::from_static(b"<svg/>"));
+                    }
+                    if id == "att_pct" && filename == "100%20done.png" {
+                        h.insert(
+                            axum_header::CONTENT_TYPE,
+                            HeaderValue::from_static("image/png"),
+                        );
+                        return (StatusCode::OK, h, Bytes::from_static(b"PCTOK"));
+                    }
+                    h.insert(
+                        axum_header::CONTENT_TYPE,
+                        HeaderValue::from_static("image/png"),
+                    );
+                    (StatusCode::OK, h, Bytes::from_static(b"\x89PNG"))
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/wiki/history",
+                get(move |AxumQuery(q): AxumQuery<HashMap<String, String>>| {
+                    let cap = Arc::clone(&cap_wh);
+                    async move {
+                        cap.lock().await.push((
+                            "GET".into(),
+                            "wiki/history".into(),
+                            serde_json::json!(q),
+                        ));
+                        let has_commit = q.get("commit").cloned();
+                        let diff = has_commit.map(|oid| {
+                            serde_json::json!({
+                                "oid": oid,
+                                "subject": "docs: update guide",
+                                "files": [{
+                                    "path": "guide/setup.md",
+                                    "status": "modified",
+                                    "additions": 3,
+                                    "deletions": 1,
+                                    "patch": "@@ -1 +1,3 @@\n-old\n+new\n+more"
+                                }]
+                            })
+                        });
+                        Json(serde_json::json!({
+                            "slug": q.get("slug").cloned().unwrap_or_default(),
+                            "commits": [{
+                                "oid": "aaaa1111bbbb2222",
+                                "short_oid": "aaaa111",
+                                "subject": "docs: update guide",
+                                "author_name": "alice",
+                                "authored_at": "2026-04-02T12:00:00Z"
+                            }],
+                            "diff": diff
+                        }))
+                    }
+                }),
+            );
+
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_srv = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let host = Arc::new(BffHost {
+            app_id: "halo-test".to_owned(),
+            mode_is_fixture: true,
+            http: reqwest::Client::new(),
+            cache: BffCache::new(Duration::from_secs(60), 64),
+            auth: Arc::new(MockAuth),
+        });
+        let plugin = VecoPlugin::new(VecoPluginConfig {
+            socket_path: None,
+            http_url: Some(format!("http://{up_addr}")),
+            ..Default::default()
+        });
+        let router = plugin.router(host).unwrap();
+
+        let bff_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bff_addr = bff_listener.local_addr().unwrap();
+        let bff_srv = tokio::spawn(async move {
+            let _ = axum::serve(bff_listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{bff_addr}");
+        let repo_enc = "alice%2Fdemo";
+
+        // 1. Auth guards on all Phase 4 mutation endpoints
+        for (path, body) in [
+            (
+                format!("{base}/bff/v1/veco/repo/{repo_enc}/patches/p4/revert"),
+                serde_json::json!({}),
+            ),
+            (
+                format!("{base}/bff/v1/veco/repo/{repo_enc}/commit/cherry-pick"),
+                serde_json::json!({ "rev": "abc123", "target_branch": "main" }),
+            ),
+            (
+                format!("{base}/bff/v1/veco/repo/{repo_enc}/commit/revert"),
+                serde_json::json!({ "rev": "abc123", "target_branch": "main" }),
+            ),
+            (
+                format!("{base}/bff/v1/veco/repo/{repo_enc}/attachments"),
+                serde_json::json!({ "filename": "shot.png", "content_base64": "iVBORw==" }),
+            ),
+        ] {
+            let res = client.post(&path).json(&body).send().await.unwrap();
+            assert_eq!(res.status(), 401, "expected 401 for {path}");
+        }
+
+        // 2. POST /patches/{id}/revert
+        let reverted_patch: GitPatch = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/patches/p4/revert"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "title": "Revert custom", "draft": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reverted_patch.number, 9);
+        assert_eq!(reverted_patch.id, "p-revert-9");
+
+        // 3. POST /commit/cherry-pick & /commit/revert
+        let cp: CommitOpResult = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/commit/cherry-pick"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "rev": "deadbeef",
+                "target_branch": "release/1.0",
+                "message": "backport fix"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cp.branch, "release/1.0");
+        assert_eq!(cp.change_id.as_deref(), Some("kxyzz1234"));
+
+        let cr: CommitOpResult = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/commit/revert"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "rev": "deadbeef",
+                "target_branch": "main"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cr.branch, "main");
+        assert_eq!(cr.change_id.as_deref(), Some("mnpqr5678"));
+
+        // Invalid commit op payload rejected
+        let bad_cp = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/commit/cherry-pick"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "rev": "", "target_branch": "main" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_cp.status(), 400);
+
+        // 4. POST /attachments rewrites url to Halo BFF path
+        let att: AttachmentMeta = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/attachments"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "filename": "shot.png",
+                "content_base64": "iVBORw==",
+                "content_type": "image/png"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(att.id, "att_01");
+        assert_eq!(
+            att.url,
+            "/bff/v1/veco/repo/alice%2Fdemo/attachments/att_01/shot.png"
+        );
+
+        // Unsafe active MIME type on upload is downgraded to application/octet-stream
+        let svg_att: AttachmentMeta = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/attachments"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "filename": "evil.svg",
+                "content_base64": "PHN2Zy8+",
+                "content_type": "image/svg+xml"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(svg_att.content_type, "application/octet-stream");
+
+        // Oversized base64 payload (> 14 MiB) is rejected with 413
+        let oversized = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/attachments"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "filename": "huge.bin",
+                "content_base64": "A".repeat(14 * 1024 * 1024 + 4)
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), 413);
+
+        let bad_att_post = client
+            .post(format!("{base}/bff/v1/veco/repo/{repo_enc}/attachments"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({
+                "filename": "../evil.png",
+                "content_base64": "iVBORw=="
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_att_post.status(), 400);
+
+        // 5. GET /attachments/{id}/{filename} enforces safe MIME, CSP, nosniff, no-store & rejects traversal
+        let att_get = client
+            .get(format!("{base}{}", att.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(att_get.status(), 200);
+        assert_eq!(
+            att_get
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            att_get
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok()),
+            Some("inline; filename=\"shot.png\"")
+        );
+        assert_eq!(
+            att_get
+                .headers()
+                .get(reqwest::header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(
+            att_get
+                .headers()
+                .get(reqwest::header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            att_get
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+        assert_eq!(att_get.bytes().await.unwrap().as_ref(), b"\x89PNG");
+
+        // SVG is forced to attachment + application/octet-stream
+        let svg_get = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/attachments/att_01/evil.svg"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(svg_get.status(), 200);
+        assert_eq!(
+            svg_get
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/octet-stream")
+        );
+        assert_eq!(
+            svg_get
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok()),
+            Some("attachment; filename=\"evil.svg\"")
+        );
+
+        // Non-ASCII filename emits valid ASCII fallback + RFC 5987 filename*
+        let utf8_get = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/attachments/att_01/caf%C3%A9.png"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(utf8_get.status(), 200);
+        let utf8_cd = utf8_get
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(utf8_cd.starts_with("inline; filename=\"caf_.png\"; filename*=UTF-8''"));
+
+        // Percent-encoded literal %20 in filename is not double-decoded
+        let pct_get = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/attachments/att_pct/100%2520done.png"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pct_get.status(), 200);
+        assert_eq!(pct_get.bytes().await.unwrap().as_ref(), b"PCTOK");
+
+        let bad_att_get = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/attachments/..%2Fbad/shot.png"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_att_get.status(), 400);
+
+        // 6. GET /wiki/history forwards slug, limit, commit and parses diff
+        let wh: WikiHistoryResponse = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/wiki/history?slug=guide%2Fsetup&limit=10&commit=aaaa1111bbbb2222"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wh.slug, "guide/setup");
+        assert_eq!(wh.commits.len(), 1);
+        assert_eq!(wh.commits[0].short_oid, "aaaa111");
+        let diff = wh.diff.expect("wiki diff should be present");
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "guide/setup.md");
+
+        let bad_wh = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/{repo_enc}/wiki/history?slug=..%2Fsecret"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_wh.status(), 400);
+
+        let log = captured.lock().await;
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "patches/revert"
+                && v["id"] == "p4"
+                && v["title"] == "Revert custom"
+                && v["draft"] == true
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "commit/cherry-pick"
+                && v["rev"] == "deadbeef"
+                && v["target_branch"] == "release/1.0"
+                && v["message"] == "backport fix"
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "commit/revert"
+                && v["rev"] == "deadbeef"
+                && v["target_branch"] == "main"
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "POST"
+                && k == "attachments"
+                && v["filename"] == "shot.png"
+                && v["content_base64"] == "iVBORw=="
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "GET"
+                && k == "wiki/history"
+                && v["slug"] == "guide/setup"
+                && v["limit"] == "10"
+                && v["commit"] == "aaaa1111bbbb2222"
+        }));
 
         bff_srv.abort();
         up_srv.abort();
