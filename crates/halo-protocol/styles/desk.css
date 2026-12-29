@@ -72,12 +72,12 @@ main:has(.jira-page) {
 .jira-epic-pill {
   display: inline-flex;
   align-items: center;
-  max-width: 190px;
-  height: 20px;
+  max-width: calc(190px * var(--density-wide));
+  height: var(--d-chip-h);
   box-sizing: border-box;
-  padding: 0 7px;
+  padding: 0 calc(7px * var(--density));
   border-radius: 3px;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -92,14 +92,14 @@ main:has(.jira-page) {
 .jira-label-chip {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: var(--d-chip-h);
   box-sizing: border-box;
-  padding: 0 6px;
+  padding: 0 var(--d-chip-px);
   border-radius: 3px;
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--mute);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   line-height: 1;
   white-space: nowrap;
 }
@@ -108,14 +108,14 @@ main:has(.jira-page) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 20px;
+  min-width: var(--d-pill-h);
+  height: var(--d-chip-h);
   box-sizing: border-box;
-  padding: 0 6px;
+  padding: 0 var(--d-chip-px);
   border-radius: 999px;
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--fg);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -132,12 +132,12 @@ main:has(.jira-page) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 22px;
+  height: var(--d-pill-h);
   box-sizing: border-box;
-  padding: 0 8px;
+  padding: 0 var(--s2);
   border-radius: 3px;
   font-family: var(--site-ui-font);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -163,11 +163,11 @@ main:has(.jira-page) {
 }
 
 select.jira-st-select {
-  height: 24px;
+  height: calc(24px * var(--density));
   min-height: 0;
-  padding: 0 8px;
+  padding: 0 var(--s2);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -175,8 +175,8 @@ select.jira-st-select {
 }
 select.jira-st-select.jira-st-lg {
   height: var(--control-height);
-  padding: 0 12px;
-  font-size: 12px;
+  padding: 0 var(--control-inset);
+  font-size: var(--site-font-tiny);
   border-radius: var(--site-radius-small);
 }
 select.jira-st-select.jira-st-progress {
@@ -191,15 +191,15 @@ select.jira-st-select.jira-st-done {
 .jira-dev-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
+  gap: var(--d-gap-1);
+  height: var(--d-chip-h);
   box-sizing: border-box;
-  padding: 0 6px;
+  padding: 0 var(--d-chip-px);
   border-radius: 3px;
   border: 1px solid var(--line);
   background: var(--panel);
   font-family: var(--site-code-font);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   line-height: 1;
   color: var(--fg);
   text-decoration: none;
@@ -212,7 +212,7 @@ select.jira-st-select.jira-st-done {
 .jira-inline-field {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   min-width: 0;
 }
 .jira-inline-field > :is(input, select) {
@@ -223,7 +223,7 @@ select.jira-st-select.jira-st-done {
 .jira-link-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--d-gap-1);
   padding: 0;
   min-height: 0;
   border: 0;
@@ -251,7 +251,7 @@ select.jira-st-select.jira-st-done {
 
 .jira-shell {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: var(--site-tree-width) minmax(0, 1fr);
   gap: var(--s3);
   align-items: start;
 }
@@ -265,7 +265,7 @@ select.jira-st-select.jira-st-done {
 .jira-sidebar {
   position: sticky;
   top: var(--s3);
-  max-height: calc(100dvh / var(--site-zoom, 1) - var(--site-header-height, 52px) - 24px);
+  max-height: calc(100dvh / var(--site-zoom, 1) - var(--site-header-height, 52px) - var(--s5));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
@@ -278,8 +278,8 @@ select.jira-st-select.jira-st-done {
 .jira-sb-proj {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 10px 10px 12px;
+  gap: var(--d-gap-4);
+  padding: var(--s3) var(--d-pad-row-x) var(--d-pad-row-x) var(--s3);
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
@@ -299,7 +299,7 @@ select.jira-st-select.jira-st-done {
   line-height: 1.3;
 }
 .jira-sb-proj-sub {
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   color: var(--mute);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -312,12 +312,12 @@ select.jira-st-select.jira-st-done {
 }
 
 .jira-sb-switch {
-  padding: 8px 10px 4px;
+  padding: var(--s2) var(--d-pad-row-x) var(--s1);
 }
 .jira-sb-switch select {
   width: 100%;
   height: var(--control-compact);
-  padding: 0 8px;
+  padding: 0 var(--s2);
   font-size: var(--site-font-tiny);
 }
 
@@ -326,35 +326,35 @@ select.jira-st-select.jira-st-done {
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 8px;
+  padding: var(--s2);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 
 .jira-sb-group-lbl {
-  padding: 10px 10px 4px;
+  padding: var(--d-gap-4) var(--d-gap-4) var(--s1);
   font-family: var(--site-ui-font);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--mute);
   text-transform: uppercase;
 }
 .jira-sb-nav > .jira-sb-group-lbl:first-child {
-  padding-top: 4px;
+  padding-top: var(--s1);
 }
 
 .jira-sb-item {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: var(--d-gap-3);
   width: 100%;
-  height: 30px;
+  height: calc(30px * var(--density));
   min-height: 0;
   box-sizing: border-box;
-  padding: 0 9px;
+  padding: 0 var(--d-pad-card-y);
   border: 0;
   border-radius: var(--site-radius-small);
   background: transparent;
@@ -367,8 +367,8 @@ select.jira-st-select.jira-st-done {
   transition: background-color 110ms ease, color 110ms ease;
 }
 .jira-sb-item svg {
-  width: 15px;
-  height: 15px;
+  width: calc(15px * var(--density-wide));
+  height: calc(15px * var(--density-wide));
   flex: none;
   color: var(--mute);
 }
@@ -391,11 +391,11 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: calc(18px * var(--density));
+  height: calc(18px * var(--density));
+  padding: 0 calc(5px * var(--density));
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   font-weight: 600;
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--mute);
@@ -406,12 +406,12 @@ select.jira-st-select.jira-st-done {
 }
 
 .jira-sb-foot {
-  padding: 8px;
+  padding: var(--s2);
   border-top: 1px solid var(--line);
   background: var(--panel);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 
 /* Main Workspace Canvas & Standalone Jira Pages */
@@ -434,13 +434,13 @@ select.jira-st-select.jira-st-done {
 .jira-canvas-title-col {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
   min-width: 0;
 }
 .jira-crumbs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   font-size: var(--site-font-tiny);
   color: var(--mute);
 }
@@ -453,7 +453,7 @@ select.jira-st-select.jira-st-done {
 }
 .jira-h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: calc(22px * var(--density));
   font-weight: 650;
   line-height: 1.25;
   letter-spacing: -0.015em;
@@ -462,18 +462,18 @@ select.jira-st-select.jira-st-done {
 .jira-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
 }
 
 .jira-repo-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   height: var(--control-height);
   min-height: 0;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -498,7 +498,7 @@ select.jira-st-select.jira-st-done {
   justify-content: space-between;
   gap: var(--s3);
   flex-wrap: wrap;
-  padding: 8px 12px;
+  padding: var(--s2) var(--s3);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -508,26 +508,26 @@ select.jira-st-select.jira-st-done {
 .jira-sprint-strip-right {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
   flex-wrap: wrap;
 }
 
 .jira-filter-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
 }
 
 .jira-search-box {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  width: 220px;
+  gap: var(--d-pad-row-y);
+  width: calc(220px * var(--density-wide));
   max-width: 100%;
   height: var(--control-height);
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
   border: 1px solid var(--line-strong);
   border-radius: var(--site-radius);
   background: var(--field);
@@ -559,13 +559,13 @@ select.jira-st-select.jira-st-done {
 .jira-avatar-stack {
   display: inline-flex;
   align-items: center;
-  padding-left: 4px;
+  padding-left: var(--s1);
 }
 .jira-av-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-left: -6px;
+  margin-left: calc(-6px * var(--density));
   padding: 0;
   min-height: 0;
   border: 0;
@@ -586,8 +586,8 @@ select.jira-st-select.jira-st-done {
   z-index: 3;
 }
 .jira-av-unassigned {
-  width: 28px;
-  height: 28px;
+  width: var(--control-compact);
+  height: var(--control-compact);
   border: 2px solid var(--raised);
   background: var(--panel);
   color: var(--mute);
@@ -601,11 +601,11 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   height: var(--control-compact);
   min-height: 0;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--raised);
@@ -628,7 +628,7 @@ select.jira-st-select.jira-st-done {
 
 .jira-filter-sel {
   height: var(--control-compact);
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
   font-size: var(--site-font-tiny);
   font-weight: 500;
   border-radius: var(--site-radius-small);
@@ -639,7 +639,7 @@ select.jira-st-select.jira-st-done {
   align-items: center;
   height: var(--control-compact);
   min-height: 0;
-  padding: 0 8px;
+  padding: 0 var(--s2);
   border: 0;
   background: transparent;
   color: var(--mute);
@@ -655,10 +655,10 @@ select.jira-st-select.jira-st-done {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-filter-lbl {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   font-weight: 700;
   letter-spacing: 0.05em;
   color: var(--mute);
@@ -671,13 +671,13 @@ select.jira-st-select.jira-st-done {
 .jira-lane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-lane-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
+  gap: var(--d-gap-3);
+  padding: var(--s1) 2px;
 }
 .jira-lane-title {
   font-size: var(--site-font-small);
@@ -688,10 +688,10 @@ select.jira-st-select.jira-st-done {
 .jira-board {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(268px, 1fr);
-  gap: 10px;
+  grid-auto-columns: minmax(calc(268px * var(--density-wide)), 1fr);
+  gap: var(--d-gap-4);
   overflow-x: auto;
-  padding-bottom: 6px;
+  padding-bottom: var(--d-gap-2);
   align-items: start;
   scrollbar-width: thin;
 }
@@ -699,7 +699,7 @@ select.jira-st-select.jira-st-done {
 .jira-col {
   display: flex;
   flex-direction: column;
-  min-height: 360px;
+  min-height: calc(360px * var(--density));
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--panel);
@@ -716,12 +716,12 @@ select.jira-st-select.jira-st-done {
 .jira-col-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px 6px;
+  gap: var(--d-gap-3);
+  padding: var(--s2) var(--d-pad-row-x) var(--d-pad-head-y);
 }
 .jira-col-title {
   font-family: var(--site-ui-font);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -734,13 +734,13 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
+  min-width: var(--d-chip-h);
+  height: calc(18px * var(--density));
+  padding: 0 var(--d-chip-px);
   border-radius: 999px;
   background: color-mix(in srgb, var(--fg) 9%, transparent);
   color: var(--mute);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -759,16 +759,16 @@ select.jira-st-select.jira-st-done {
 .jira-col-cards {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 0 6px 6px;
+  gap: calc(5px * var(--density));
+  padding: 0 var(--d-gap-2) var(--d-gap-2);
   flex: 1;
 }
 
 .jira-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: var(--d-gap-2);
+  padding: var(--s2) var(--d-pad-row-x);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--raised);
@@ -783,7 +783,7 @@ select.jira-st-select.jira-st-done {
 }
 
 .jira-card-title {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--density-type));
   font-weight: 450;
   line-height: 1.4;
   color: var(--fg);
@@ -796,7 +796,7 @@ select.jira-st-select.jira-st-done {
 .jira-card-mid {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   flex-wrap: wrap;
 }
 
@@ -804,20 +804,20 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 2px;
+  gap: var(--d-gap-3);
+  margin-top: calc(2px * var(--density));
 }
 .jira-card-foot-left,
 .jira-card-foot-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 
 .jira-card-key,
 .jira-row-key {
   font-family: var(--site-code-font);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--density-type));
   font-weight: 600;
   color: var(--mute);
   white-space: nowrap;
@@ -829,7 +829,7 @@ select.jira-st-select.jira-st-done {
 }
 
 .jira-sub-count {
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   color: var(--mute);
   font-variant-numeric: tabular-nums;
 }
@@ -838,11 +838,11 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
+  gap: var(--d-gap-2);
   width: 100%;
-  height: 32px;
+  height: var(--d-row-h);
   min-height: 0;
-  padding: 0 8px;
+  padding: 0 var(--s2);
   border: 0;
   border-radius: var(--site-radius-small);
   background: transparent;
@@ -860,15 +860,15 @@ select.jira-st-select.jira-st-done {
 .jira-inline-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-x);
   border: 2px solid var(--accent);
   border-radius: var(--site-radius-small);
   background: var(--raised);
 }
 .jira-inline-card textarea {
   width: 100%;
-  padding: 6px 8px;
+  padding: var(--d-pad-head-y) var(--s2);
   resize: none;
   font-size: var(--site-font-small);
 }
@@ -876,12 +876,12 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 .jira-inline-card-foot select {
-  height: 26px;
-  padding: 0 6px;
-  font-size: 11.5px;
+  height: calc(26px * var(--density));
+  padding: 0 var(--d-chip-px);
+  font-size: calc(11.5px * var(--density-type));
 }
 
 /* ============================================================================
@@ -895,7 +895,7 @@ select.jira-st-select.jira-st-done {
   align-items: start;
 }
 .jira-backlog-wrap.with-epics {
-  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-columns: calc(236px * var(--density-wide)) minmax(0, 1fr);
 }
 
 .jira-epics-panel {
@@ -910,7 +910,7 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px 8px 12px;
+  padding: var(--s2) var(--d-pad-row-x) var(--s2) var(--s3);
   border-bottom: 1px solid var(--line);
   background: var(--panel);
   font-size: var(--site-font-small);
@@ -919,10 +919,10 @@ select.jira-st-select.jira-st-done {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   width: 100%;
   min-height: 0;
-  padding: 9px 12px;
+  padding: var(--d-pad-card-y) var(--d-pad-card-x);
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
@@ -944,7 +944,7 @@ select.jira-st-select.jira-st-done {
 .jira-epic-item-top {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--density));
   min-width: 0;
 }
 .jira-epic-item-name {
@@ -957,8 +957,8 @@ select.jira-st-select.jira-st-done {
 .jira-epic-item-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
+  gap: var(--d-gap-3);
+  font-size: var(--d-font-micro);
 }
 
 .jira-backlog-main {
@@ -984,14 +984,14 @@ select.jira-st-select.jira-st-done {
   justify-content: space-between;
   gap: var(--s2);
   flex-wrap: wrap;
-  padding: 6px 10px;
+  padding: var(--d-pad-head-y) var(--d-pad-row-x);
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
 .jira-sprint-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
   padding: 0;
   min-height: 0;
@@ -1009,7 +1009,7 @@ select.jira-st-select.jira-st-done {
 }
 .jira-chev {
   display: inline-block;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   color: var(--mute);
   transition: transform 120ms ease;
 }
@@ -1025,18 +1025,18 @@ select.jira-st-select.jira-st-done {
 .jira-sprint-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 .jira-cnt-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: var(--d-pill-h);
+  height: var(--d-chip-h);
+  padding: 0 var(--d-chip-px);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -1047,15 +1047,15 @@ select.jira-st-select.jira-st-done {
 .jira-create-sprint-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: var(--d-pad-row-x) var(--s3);
   border-bottom: 1px solid var(--line);
   background: var(--raised);
 }
 .jira-create-sprint-bar input {
   height: var(--control-compact);
-  padding: 0 8px;
+  padding: 0 var(--s2);
 }
 
 .jira-sprint-rows {
@@ -1064,21 +1064,21 @@ select.jira-st-select.jira-st-done {
   background: var(--raised);
 }
 .jira-sprint-empty {
-  padding: 18px 16px;
+  padding: calc(18px * var(--density)) var(--s4);
   text-align: center;
   font-size: var(--site-font-small);
   color: var(--mute);
   border: 1px dashed var(--line);
-  margin: 8px;
+  margin: var(--s2);
   border-radius: var(--site-radius-small);
 }
 
 .jira-backlog-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 4px 10px;
+  gap: var(--d-gap-3);
+  min-height: var(--control-height);
+  padding: var(--s1) var(--d-pad-row-x);
   border-bottom: 1px solid var(--line);
   cursor: pointer;
   font-size: var(--site-font-small);
@@ -1107,15 +1107,15 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  height: 24px;
+  min-width: calc(24px * var(--density));
+  height: calc(24px * var(--density));
   min-height: 0;
-  padding: 0 6px;
+  padding: 0 var(--d-chip-px);
   border: 1px solid transparent;
   border-radius: var(--site-radius-small);
   background: transparent;
   color: var(--mute);
-  font-size: 12px;
+  font-size: var(--site-font-tiny);
   cursor: pointer;
 }
 .jira-row-move-btn:hover {
@@ -1129,11 +1129,11 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px;
+  gap: var(--d-gap-2);
   width: 100%;
-  height: 36px;
+  height: var(--d-head-h);
   min-height: 0;
-  padding: 0 12px;
+  padding: 0 var(--s3);
   border: 0;
   border-top: 1px solid var(--line);
   border-radius: 0;
@@ -1152,21 +1152,21 @@ select.jira-st-select.jira-st-done {
 .jira-backlog-create-form {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: var(--d-gap-3);
+  padding: var(--s2) var(--s3);
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
 .jira-backlog-create-form select {
   height: var(--control-compact);
-  padding: 0 8px;
+  padding: 0 var(--s2);
   font-size: var(--site-font-tiny);
 }
 .jira-backlog-create-form input {
   flex: 1;
   min-width: 0;
   height: var(--control-compact);
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
 }
 
 /* ============================================================================
@@ -1180,15 +1180,15 @@ select.jira-st-select.jira-st-done {
   align-items: start;
 }
 .jira-split-body.has-pane {
-  grid-template-columns: minmax(0, 1fr) min(460px, 44%);
+  grid-template-columns: minmax(0, 1fr) min(calc(460px * var(--density-wide)), 44%);
 }
 .jira-split-body.has-pane .jira-backlog-wrap.with-epics {
-  grid-template-columns: 184px minmax(0, 1fr);
+  grid-template-columns: calc(184px * var(--density-wide)) minmax(0, 1fr);
 }
 .jira-split-body.has-pane .jira-backlog-row {
   flex-wrap: wrap;
-  row-gap: 6px;
-  padding: 8px 10px;
+  row-gap: var(--d-gap-2);
+  padding: var(--s2) var(--d-pad-row-x);
 }
 .jira-split-body.has-pane .jira-backlog-row .jira-row-title {
   flex: 1 1 calc(100% - 110px);
@@ -1199,7 +1199,7 @@ select.jira-st-select.jira-st-done {
 
 .jira-nav-shell {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: var(--site-rail-width) minmax(0, 1fr);
   gap: var(--s4);
   align-items: start;
 }
@@ -1209,15 +1209,15 @@ select.jira-st-select.jira-st-done {
   border: 1px solid var(--line);
   border-radius: var(--site-radius-large);
   background: var(--raised);
-  padding: 8px;
+  padding: var(--s2);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 .jira-saved-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--d-gap-1);
 }
 .jira-nav-main {
   min-width: 0;
@@ -1236,8 +1236,8 @@ select.jira-st-select.jira-st-done {
 .jira-nav-item {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 7px 10px;
+  gap: calc(3px * var(--density));
+  padding: var(--d-pad-row-y) var(--d-pad-row-x);
   border-bottom: 1px solid var(--line);
   cursor: pointer;
 }
@@ -1254,7 +1254,7 @@ select.jira-st-select.jira-st-done {
 .jira-nav-item-top {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--density));
 }
 .jira-nav-item-title {
   font-size: var(--site-font-small);
@@ -1277,7 +1277,7 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: calc(20px * var(--density));
 }
 @supports (backdrop-filter: blur(1px)) {
   @media not (prefers-reduced-transparency: reduce) {
@@ -1300,7 +1300,7 @@ select.jira-st-select.jira-st-done {
 .jira-issue-split {
   position: sticky;
   top: var(--s3);
-  max-height: calc(100dvh / var(--site-zoom, 1) - var(--site-header-height, 52px) - 24px);
+  max-height: calc(100dvh / var(--site-zoom, 1) - var(--site-header-height, 52px) - var(--s5));
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -1314,7 +1314,7 @@ select.jira-st-select.jira-st-done {
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  padding: 10px 16px;
+  padding: var(--d-pad-row-x) var(--s4);
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   flex: none;
@@ -1323,7 +1323,7 @@ select.jira-st-select.jira-st-done {
 .jira-issue-top-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   min-width: 0;
 }
 .jira-issue-key {
@@ -1337,26 +1337,26 @@ select.jira-st-select.jira-st-done {
   min-height: 0;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 380px);
+  grid-template-columns: minmax(0, 1.55fr) minmax(calc(300px * var(--density-wide)), calc(380px * var(--density-wide)));
 }
 .jira-issue-body.split {
   grid-template-columns: minmax(0, 1fr);
 }
 
 .jira-issue-main {
-  padding: 20px 24px;
+  padding: calc(20px * var(--density)) var(--s5);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: calc(20px * var(--density));
   min-width: 0;
 }
 .jira-issue-body.split .jira-issue-main {
-  padding: 16px;
+  padding: var(--s4);
 }
 
 .jira-issue-h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--d-font-h2);
   font-weight: 650;
   line-height: 1.3;
   color: var(--fg);
@@ -1366,16 +1366,16 @@ select.jira-st-select.jira-st-done {
 .jira-action-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 .jira-strip-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   height: var(--control-compact);
   min-height: 0;
-  padding: 0 10px;
+  padding: 0 var(--control-tight);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
@@ -1393,13 +1393,13 @@ select.jira-st-select.jira-st-done {
 .jira-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-section-head h4,
 .jira-activity-head h4 {
@@ -1409,7 +1409,7 @@ select.jira-st-select.jira-st-done {
   color: var(--fg);
 }
 .jira-desc-empty {
-  padding: 10px 12px;
+  padding: var(--d-pad-row-x) var(--s3);
   border-radius: var(--site-radius-small);
   color: var(--mute);
   font-size: var(--site-font-small);
@@ -1428,8 +1428,8 @@ select.jira-st-select.jira-st-done {
 .jira-sub-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-y) var(--d-pad-row-x);
   border-bottom: 1px solid var(--line);
   font-size: var(--site-font-small);
   cursor: pointer;
@@ -1444,44 +1444,44 @@ select.jira-st-select.jira-st-done {
 .jira-activity-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
 }
 .jira-comments {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--d-gap-6);
 }
 .jira-comment-compose,
 .jira-comment-item {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 .jira-comment-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 .jira-comment-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
 }
 .jira-react {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: var(--d-pill-h);
   min-height: 0;
-  padding: 0 7px;
+  padding: 0 calc(7px * var(--density));
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel);
   color: var(--mute);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   cursor: pointer;
 }
 .jira-react.on {
@@ -1491,24 +1491,24 @@ select.jira-st-select.jira-st-done {
 }
 
 .jira-issue-side {
-  padding: 18px 20px;
+  padding: calc(18px * var(--density)) calc(20px * var(--density));
   border-left: 1px solid var(--line);
   background: var(--raised);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--d-gap-6);
   min-width: 0;
 }
 .jira-issue-body.split .jira-issue-side {
   border-left: 0;
   border-top: 1px solid var(--line);
-  padding: 16px;
+  padding: var(--s4);
 }
 
 .jira-status-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
   flex-wrap: wrap;
 }
 .jira-res-badge {
@@ -1528,8 +1528,8 @@ select.jira-st-select.jira-st-done {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 36px;
-  padding: 0 12px;
+  min-height: var(--d-head-h);
+  padding: 0 var(--s3);
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
@@ -1542,18 +1542,18 @@ select.jira-st-select.jira-st-done {
   filter: none;
 }
 .jira-side-card-body {
-  padding: 12px;
+  padding: var(--s3);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 
 .jira-details-grid {
   display: grid;
-  grid-template-columns: 108px minmax(0, 1fr);
-  gap: 9px 10px;
+  grid-template-columns: calc(108px * var(--density-wide)) minmax(0, 1fr);
+  gap: var(--d-pad-card-y) var(--d-gap-4);
   align-items: center;
-  padding: 12px;
+  padding: var(--s3);
   font-size: var(--site-font-tiny);
 }
 .jira-dt {
@@ -1564,29 +1564,29 @@ select.jira-st-select.jira-st-done {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--d-gap-1);
 }
 .jira-dd.jira-inline-field {
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-dd :is(input, select) {
   width: 100%;
   height: var(--control-compact);
-  padding: 0 8px;
+  padding: 0 var(--s2);
   font-size: var(--site-font-tiny);
 }
 
 .jira-dev-branch {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 .jira-dev-branch code {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1595,9 +1595,9 @@ select.jira-st-select.jira-st-done {
 .jira-side-foot {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: calc(3px * var(--density));
   font-size: var(--site-font-tiny);
-  padding-top: 8px;
+  padding-top: var(--s2);
   border-top: 1px solid var(--line);
 }
 
@@ -1620,23 +1620,23 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 20px;
+  padding: var(--d-gap-6) calc(20px * var(--density));
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
 .jira-create-head h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--d-font-title);
   font-weight: 600;
 }
 .jira-create-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px;
+  padding: var(--s4) calc(20px * var(--density));
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--d-gap-6);
 }
 .jira-create-hint {
   margin: 0;
@@ -1646,31 +1646,31 @@ select.jira-st-select.jira-st-done {
 .jira-create-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--s3);
 }
 .jira-create-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--s3);
 }
 .jira-create-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 20px;
+  gap: var(--s3);
+  padding: var(--s3) calc(20px * var(--density));
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
 .jira-create-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-check-inline {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-size: var(--site-font-small);
   color: var(--fg);
   cursor: pointer;
@@ -1691,8 +1691,8 @@ select.jira-st-select.jira-st-done {
 .jira-sum-kpi {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--d-gap-4);
+  padding: var(--d-pad-row-x) var(--s3);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -1700,11 +1700,11 @@ select.jira-st-select.jira-st-done {
 .jira-sum-kpi > div {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
   min-width: 0;
 }
 .jira-sum-kpi strong {
-  font-size: 16px;
+  font-size: var(--d-font-sub);
   font-weight: 650;
   color: var(--fg);
 }
@@ -1715,8 +1715,8 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: calc(38px * var(--density));
+  height: calc(38px * var(--density));
   border-radius: var(--site-radius-small);
   flex: none;
   background: var(--panel);
@@ -1735,8 +1735,8 @@ select.jira-st-select.jira-st-done {
 .jira-sum-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: var(--d-gap-4);
+  padding: var(--d-gap-6) var(--s4);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-large);
   background: var(--raised);
@@ -1744,11 +1744,11 @@ select.jira-st-select.jira-st-done {
 .jira-sum-card-head {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 .jira-sum-card-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--d-font-card);
   font-weight: 650;
 }
 .jira-sum-card-head span {
@@ -1758,12 +1758,12 @@ select.jira-st-select.jira-st-done {
 .jira-donut-wrap {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: var(--s5);
   flex-wrap: wrap;
 }
 .jira-donut-svg {
-  width: 148px;
-  height: 148px;
+  width: calc(148px * var(--density));
+  height: calc(148px * var(--density));
   flex: none;
 }
 .jira-donut-legend {
@@ -1771,17 +1771,17 @@ select.jira-st-select.jira-st-done {
   min-width: 140px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-size: var(--site-font-small);
 }
 .jira-legend-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 .jira-legend-swatch {
-  width: 11px;
-  height: 11px;
+  width: calc(11px * var(--density));
+  height: calc(11px * var(--density));
   border-radius: 3px;
   flex: none;
 }
@@ -1789,26 +1789,26 @@ select.jira-st-select.jira-st-done {
 .jira-bar-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 .jira-bar-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
   font-size: var(--site-font-small);
 }
 .jira-bar-lbl {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  width: 112px;
+  gap: calc(7px * var(--density));
+  width: calc(112px * var(--density-wide));
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .jira-bar-num {
-  width: 66px;
+  width: calc(66px * var(--density-wide));
   text-align: right;
   font-size: var(--site-font-tiny);
   font-variant-numeric: tabular-nums;
@@ -1816,26 +1816,26 @@ select.jira-st-select.jira-st-done {
 
 .jira-recent-list {
   border-top: 1px solid var(--line);
-  padding-top: 10px;
+  padding-top: var(--d-pad-row-x);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--d-gap-1);
 }
 .jira-recent-head {
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--mute);
-  margin-bottom: 4px;
+  margin-bottom: var(--s1);
 }
 .jira-recent-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   width: 100%;
   min-height: 0;
-  padding: 5px 6px;
+  padding: calc(5px * var(--density)) var(--d-gap-2);
   border: 0;
   border-radius: var(--site-radius-small);
   background: transparent;
@@ -1857,27 +1857,27 @@ select.jira-st-select.jira-st-done {
 }
 .jira-timeline-head {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: calc(300px * var(--density-wide)) minmax(0, 1fr);
   border-bottom: 1px solid var(--line);
   background: var(--panel);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--mute);
 }
 .jira-timeline-col-left {
-  padding: 10px 12px;
+  padding: var(--d-pad-row-x) var(--s3);
   border-right: 1px solid var(--line);
 }
 .jira-timeline-col-right {
   display: flex;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: var(--d-pad-row-x) var(--d-gap-6);
 }
 .jira-timeline-row {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: calc(300px * var(--density-wide)) minmax(0, 1fr);
   border-bottom: 1px solid var(--line);
   align-items: center;
 }
@@ -1885,13 +1885,13 @@ select.jira-st-select.jira-st-done {
   border-bottom: 0;
 }
 .jira-timeline-row.child .jira-timeline-label {
-  padding-left: 32px;
+  padding-left: var(--s6);
 }
 .jira-timeline-label {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
+  gap: calc(7px * var(--density));
+  padding: var(--d-pad-head-y) var(--d-pad-row-x);
   border-right: 1px solid var(--line);
   min-width: 0;
   font-size: var(--site-font-small);
@@ -1904,19 +1904,19 @@ select.jira-st-select.jira-st-done {
 }
 .jira-timeline-track {
   position: relative;
-  height: 32px;
+  height: var(--d-row-h);
   background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), color-mix(in srgb, var(--line) 50%, transparent) calc(25% - 1px) 25%);
 }
 .jira-timeline-bar {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  padding: 0 9px;
+  top: var(--d-pad-head-y);
+  bottom: var(--d-pad-head-y);
+  padding: 0 var(--d-pad-card-y);
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 24%, var(--raised));
   border: 1px solid var(--accent);
   color: var(--fg);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -1943,21 +1943,21 @@ select.jira-st-select.jira-st-done {
 .jira-bulk-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: var(--d-pad-row-x) var(--d-gap-6);
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--accent) 10%, var(--panel));
 }
 .jira-bulk-bar select {
   height: var(--control-compact);
-  padding: 0 8px;
+  padding: 0 var(--s2);
 }
 
 .jira-rel-prog {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-size: var(--site-font-tiny);
 }
 
@@ -1969,14 +1969,14 @@ select.jira-st-select.jira-st-done {
 .jira-code-meta > div {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--d-gap-1);
 }
 
 /* Your Work Recent Projects Grid */
 .jira-yw-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 .jira-yw-head {
   display: flex;
@@ -1992,8 +1992,8 @@ select.jira-st-select.jira-st-done {
 .jira-proj-tile {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 11px 13px;
+  gap: var(--d-pad-card-y);
+  padding: calc(11px * var(--density)) calc(13px * var(--density));
   border: 1px solid var(--line);
   border-left: 5px solid hsl(var(--pt-hue, 212) 68% 48%);
   border-radius: var(--site-radius);
@@ -2002,7 +2002,7 @@ select.jira-st-select.jira-st-done {
 .jira-proj-tile-top {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
   min-width: 0;
 }
 .jira-proj-tile-info {
@@ -2017,7 +2017,7 @@ select.jira-st-select.jira-st-done {
   border: 0;
   background: transparent;
   color: var(--fg);
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--density-type));
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -2031,7 +2031,7 @@ select.jira-st-select.jira-st-done {
   filter: none;
 }
 .jira-proj-tile-info span {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--density-type));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2039,8 +2039,8 @@ select.jira-st-select.jira-st-done {
 .jira-proj-tile-links {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 8px;
+  gap: var(--d-gap-1);
+  padding-top: var(--s2);
   border-top: 1px solid var(--line);
 }
 .jira-tile-qlink {
@@ -2048,8 +2048,8 @@ select.jira-st-select.jira-st-done {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 26px;
-  padding: 0 6px;
+  min-height: calc(26px * var(--density));
+  padding: 0 var(--d-chip-px);
   border: 0;
   border-radius: var(--site-radius-small);
   background: transparent;
@@ -2086,7 +2086,7 @@ select.jira-st-select.jira-st-done {
 .desk-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
   min-width: 0;
 }
 .desk-field > label {
@@ -2110,7 +2110,7 @@ select.jira-st-select.jira-st-done {
   padding: 0 var(--control-inset);
 }
 .desk-field textarea {
-  padding: 10px var(--control-inset);
+  padding: var(--d-pad-row-x) var(--control-inset);
   line-height: 1.5;
   resize: vertical;
 }
@@ -2125,7 +2125,7 @@ select.jira-st-select.jira-st-done {
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
-  gap: 4px;
+  gap: var(--d-gap-1);
   padding: var(--s3) var(--s4);
   border-radius: var(--site-radius);
   border: 1px solid var(--line);
@@ -2146,7 +2146,7 @@ select.jira-st-select.jira-st-done {
 .desk-choice-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-weight: 600;
   font-size: var(--site-font-small);
   color: var(--fg);
@@ -2172,7 +2172,7 @@ select.jira-st-select.jira-st-done {
   justify-content: space-between;
   gap: var(--s3);
   width: 100%;
-  padding: 6px 10px;
+  padding: var(--d-pad-head-y) var(--d-pad-row-x);
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
@@ -2188,7 +2188,7 @@ select.jira-st-select.jira-st-done {
 .desk-repo-opt-name {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-family: var(--site-code-font);
   font-weight: 500;
   min-width: 0;
@@ -2201,7 +2201,7 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: 5px 0;
+  padding: calc(5px * var(--density)) 0;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
   font-size: var(--site-font-small);
 }
@@ -2221,7 +2221,7 @@ select.jira-st-select.jira-st-done {
   background: var(--raised);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 .desk-comment-head {
   display: flex;
@@ -2256,22 +2256,22 @@ select.jira-st-select.jira-st-done {
   padding: var(--s3);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 .desk-cal-date {
   font-family: var(--site-code-font);
   font-weight: 600;
   font-size: var(--site-font-small);
   border-bottom: 1px solid var(--line);
-  padding-bottom: 6px;
+  padding-bottom: var(--d-pad-head-y);
 }
 .jira-cal-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   width: 100%;
-  min-height: 28px;
-  padding: 4px 7px;
+  min-height: var(--control-compact);
+  padding: var(--s1) var(--d-pad-row-y);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--raised);
@@ -2293,8 +2293,8 @@ select.jira-st-select.jira-st-done {
 }
 
 .desk-md { font-size: var(--site-font-small); line-height: 1.6; }
-.desk-md h3, .desk-md h4, .desk-md h5 { margin: 10px 0 4px; }
-.desk-md ul { margin: 4px 0 8px 18px; }
+.desk-md h3, .desk-md h4, .desk-md h5 { margin: var(--d-gap-4) 0 var(--s1); }
+.desk-md ul { margin: var(--s1) 0 var(--s2) calc(18px * var(--density)); }
 .desk-code {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -2308,7 +2308,7 @@ select.jira-st-select.jira-st-done {
   border-left: 3px solid var(--accent);
   padding-left: var(--s3);
   color: var(--mute);
-  margin: 6px 0;
+  margin: var(--d-gap-2) 0;
 }
 
 /* ============================================================================
@@ -2342,13 +2342,13 @@ select.jira-st-select.jira-st-done {
 .desk-plans-head-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
   min-width: 0;
 }
 
 .desk-plans-title {
-  font-size: 16px;
+  font-size: var(--d-font-sub);
   font-weight: 600;
   color: var(--fg);
 }
@@ -2361,15 +2361,15 @@ select.jira-st-select.jira-st-done {
 .desk-plans-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 
 .desk-ms-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
+  gap: var(--d-gap-1);
+  height: var(--d-pill-h);
+  padding: 0 calc(7px * var(--density));
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
@@ -2381,8 +2381,8 @@ select.jira-st-select.jira-st-done {
 .desk-plans-goal {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-card-y) var(--d-pad-card-x);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--panel);
@@ -2391,14 +2391,14 @@ select.jira-st-select.jira-st-done {
 .desk-plans-goal-text {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-size: var(--site-font-small);
   color: var(--fg);
   line-height: 1.45;
 }
 
 .desk-plans-goal-lbl {
-  font-size: 10px;
+  font-size: calc(10px * var(--density-type));
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--accent-ink);
@@ -2408,7 +2408,7 @@ select.jira-st-select.jira-st-done {
 .desk-plans-progress {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 
 .desk-plans-pct {
@@ -2429,16 +2429,16 @@ select.jira-st-select.jira-st-done {
 .desk-plans-metrics {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 
 .desk-metric-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
+  gap: var(--d-gap-1);
+  height: calc(24px * var(--density));
+  padding: 0 var(--s2);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
@@ -2458,21 +2458,21 @@ select.jira-st-select.jira-st-done {
 .desk-goal-checks {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 
 .desk-check-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
+  gap: var(--d-gap-1);
+  height: var(--d-pill-h);
+  padding: 0 calc(7px * var(--density));
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
   color: var(--mute);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -2513,16 +2513,16 @@ select.jira-st-select.jira-st-done {
 .desk-tree-epic-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-y) var(--d-pad-row-x);
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
 
 .desk-tree-chev {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--density));
+  height: calc(24px * var(--density));
   padding: 0;
 }
 
@@ -2541,7 +2541,7 @@ select.jira-st-select.jira-st-done {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   font-size: var(--site-font-tiny);
   font-variant-numeric: tabular-nums;
 }
@@ -2552,15 +2552,15 @@ select.jira-st-select.jira-st-done {
 }
 
 .desk-tree-empty {
-  padding: 10px 14px;
+  padding: var(--d-pad-row-x) var(--d-gap-6);
   font-size: var(--site-font-small);
 }
 
 .desk-tree-task-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px 7px 28px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-y) var(--s3) var(--d-pad-row-y) calc(28px * var(--density));
   border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
   font-size: var(--site-font-small);
   cursor: pointer;
@@ -2572,7 +2572,7 @@ select.jira-st-select.jira-st-done {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 
@@ -2581,14 +2581,14 @@ select.jira-st-select.jira-st-done {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  padding: 0 6px;
+  height: var(--d-chip-h);
+  padding: 0 var(--d-chip-px);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
   border-radius: var(--site-radius-small);
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
   color: var(--accent-ink);
   font-family: var(--site-code-font);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
@@ -2597,22 +2597,22 @@ select.jira-st-select.jira-st-done {
 .desk-lease-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 7px;
+  gap: calc(5px * var(--density));
+  height: var(--d-pill-h);
+  padding: 0 calc(7px * var(--density));
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   border-radius: var(--site-radius-small);
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
   color: var(--fg);
   font-family: var(--site-code-font);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   line-height: 1;
   white-space: nowrap;
 }
 .desk-lease-pill.compact {
-  height: 20px;
-  padding: 0 6px;
-  font-size: 10.5px;
+  height: var(--d-chip-h);
+  padding: 0 var(--d-chip-px);
+  font-size: calc(10.5px * var(--density-type));
 }
 
 .desk-lease-dot {
@@ -2626,9 +2626,9 @@ select.jira-st-select.jira-st-done {
 .desk-lease-strip {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
-  padding: 7px 10px;
+  padding: var(--d-pad-row-y) var(--d-pad-row-x);
   margin-bottom: var(--s2);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   border-radius: var(--site-radius);
@@ -2646,8 +2646,8 @@ select.jira-st-select.jira-st-done {
 .desk-leases-strip {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 12px;
+  gap: var(--d-gap-2);
+  padding: var(--d-pad-card-y) var(--d-pad-card-x);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
   border-radius: var(--site-radius);
   background: color-mix(in srgb, var(--accent) 8%, var(--raised));
@@ -2656,7 +2656,7 @@ select.jira-st-select.jira-st-done {
 .desk-leases-strip-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--density));
   font-size: var(--site-font-tiny);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2666,13 +2666,13 @@ select.jira-st-select.jira-st-done {
 .desk-leases-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 
 .desk-lease-chip-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
   font-size: var(--site-font-small);
 }
@@ -2680,8 +2680,8 @@ select.jira-st-select.jira-st-done {
 .desk-wave-cols {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(280px, 1fr);
-  gap: 10px;
+  grid-auto-columns: minmax(var(--site-side-width), 1fr);
+  gap: var(--d-gap-4);
   overflow-x: auto;
   padding-bottom: var(--s2);
   align-items: start;
@@ -2692,8 +2692,8 @@ select.jira-st-select.jira-st-done {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-x);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--panel);
@@ -2703,35 +2703,35 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-bottom: 6px;
+  gap: var(--d-gap-2);
+  padding-bottom: var(--d-pad-head-y);
   border-bottom: 1px solid var(--line);
 }
 
 .desk-wave-col-title {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   font-size: var(--site-font-small);
 }
 
 .desk-wave-col-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 
 .desk-wave-cards {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--d-gap-3);
 }
 
 .desk-wave-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
+  gap: calc(7px * var(--density));
+  padding: var(--d-pad-card-y) var(--d-pad-row-x);
   border: 1px solid var(--line);
   border-left: 3px solid var(--line-strong);
   border-radius: var(--site-radius-small);
@@ -2747,7 +2747,7 @@ select.jira-st-select.jira-st-done {
 .desk-wave-card-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 
 .desk-wave-card-title {
@@ -2760,21 +2760,21 @@ select.jira-st-select.jira-st-done {
 .desk-wave-deps {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--d-gap-1);
   flex-wrap: wrap;
 }
 
 .desk-dep-chip {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 6px;
+  height: var(--d-chip-h);
+  padding: 0 var(--d-chip-px);
   border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--line));
   border-radius: var(--site-radius-small);
   background: color-mix(in srgb, var(--bad) 10%, var(--panel));
   color: var(--bad);
   font-family: var(--site-code-font);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--density-type));
   cursor: pointer;
 }
 .desk-dep-chip.done {
@@ -2788,9 +2788,9 @@ select.jira-st-select.jira-st-done {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
-  padding-top: 6px;
+  padding-top: var(--d-pad-head-y);
   border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
 }
 
@@ -2798,14 +2798,14 @@ select.jira-st-select.jira-st-done {
 .desk-check-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 .desk-check-cell code { font-size: var(--site-font-tiny); }
 
 .desk-check-summary {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
   font-size: var(--site-font-tiny);
 }
@@ -2813,21 +2813,21 @@ select.jira-st-select.jira-st-done {
 .desk-check-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--d-gap-1);
   justify-content: flex-end;
 }
 
 .desk-checks-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--d-gap-2);
 }
 
 .desk-check-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
+  gap: calc(5px * var(--density));
+  padding: var(--s2) var(--d-pad-row-x);
   border: 1px solid var(--line);
   border-radius: var(--site-radius-small);
   background: var(--panel);
@@ -2836,7 +2836,7 @@ select.jira-st-select.jira-st-done {
 .desk-check-item-main {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
   font-size: var(--site-font-small);
 }
@@ -2854,7 +2854,7 @@ select.jira-st-select.jira-st-done {
   justify-content: space-between;
   gap: var(--s2);
   flex-wrap: wrap;
-  padding: 8px 10px;
+  padding: var(--s2) var(--d-pad-row-x);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -2863,21 +2863,21 @@ select.jira-st-select.jira-st-done {
 .desk-artifacts-filters {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   flex-wrap: wrap;
 }
 
 .desk-artifact-upload-inline {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--d-gap-3);
   flex-wrap: wrap;
 }
 
 .desk-file-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(5px * var(--density));
   cursor: pointer;
 }
 
@@ -2890,8 +2890,8 @@ select.jira-st-select.jira-st-done {
 .desk-artifact-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: var(--d-gap-3);
+  padding: var(--d-pad-row-x) var(--s3);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--raised);
@@ -2915,7 +2915,7 @@ select.jira-st-select.jira-st-done {
 .desk-artifact-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 
@@ -2929,23 +2929,23 @@ select.jira-st-select.jira-st-done {
 .desk-artifact-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
   font-size: var(--site-font-tiny);
   color: var(--mute);
 }
 .desk-artifact-meta code {
   font-family: var(--site-code-font);
-  font-size: 11px;
+  font-size: var(--d-font-micro);
 }
 
 .desk-artifact-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: var(--d-pad-head-y);
   border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
 }
 
@@ -2982,8 +2982,8 @@ select.jira-st-select.jira-st-done {
 .desk-validate-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: var(--d-gap-2);
+  padding: var(--d-pad-row-x) var(--s3);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--panel);
@@ -3000,7 +3000,7 @@ select.jira-st-select.jira-st-done {
 
 .desk-validate-list {
   margin: 0;
-  padding-left: 18px;
+  padding-left: calc(18px * var(--density));
   color: var(--bad);
   font-size: var(--site-font-tiny);
 }
@@ -3008,7 +3008,7 @@ select.jira-st-select.jira-st-done {
 .desk-validate-waves {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--d-gap-2);
   flex-wrap: wrap;
 }
 
@@ -3028,8 +3028,8 @@ select.jira-st-select.jira-st-done {
 .desk-agent-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
+  gap: var(--d-gap-4);
+  padding: var(--d-gap-6);
   border: 1px solid var(--line);
   border-radius: var(--site-radius);
   background: var(--page);
@@ -3048,7 +3048,7 @@ select.jira-st-select.jira-st-done {
 .desk-agent-card-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--d-gap-4);
 }
 
 .desk-agent-card-meta {
@@ -3056,7 +3056,7 @@ select.jira-st-select.jira-st-done {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--density));
 }
 
 .desk-agent-status {
@@ -3080,8 +3080,8 @@ select.jira-st-select.jira-st-done {
 .desk-agent-claim-box {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 9px 10px;
+  gap: calc(5px * var(--density));
+  padding: var(--d-pad-card-y) var(--d-pad-row-x);
   border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line));
   border-radius: var(--site-radius-small);
   background: color-mix(in srgb, var(--ok) 7%, var(--panel));
@@ -3090,9 +3090,9 @@ select.jira-st-select.jira-st-done {
 .desk-agent-stats {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--s3);
   flex-wrap: wrap;
-  padding-top: 6px;
+  padding-top: var(--d-pad-head-y);
   border-top: 1px solid var(--line);
   font-size: var(--site-font-tiny);
   color: var(--mute);
@@ -3104,10 +3104,10 @@ select.jira-st-select.jira-st-done {
 .desk-horizon-badge {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  height: var(--d-chip-h);
+  padding: 0 calc(7px * var(--density));
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--d-font-micro);
   font-weight: 600;
   border: 1px solid var(--line);
   background: var(--panel);

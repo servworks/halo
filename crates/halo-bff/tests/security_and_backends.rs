@@ -512,10 +512,55 @@ async fn gate_hosts_identity_pages_without_booting_the_protected_dashboard() {
             "/assets/gate-identity.js?",
             "account-styles",
             "account-modes",
+            "account-density",
         ] {
             assert!(html.contains(required), "{page}: {required}");
         }
         assert!(!html.contains("/ui/") && !html.contains("/assets/boot.js"));
+    }
+    let css = router
+        .clone()
+        .oneshot(
+            Request::get("/assets/halo.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(css.status(), StatusCode::OK);
+    let css_bytes = css.into_body().collect().await.unwrap().to_bytes();
+    let css_str = std::str::from_utf8(&css_bytes).unwrap();
+    for needle in [
+        r#":root[data-density="loose"]"#,
+        r#":root[data-density="normal"]"#,
+        r#":root[data-density="dense"]"#,
+        "--density: 0.9;",
+        "--density: 0.8;",
+        "--site-space: calc(8px * var(--density));",
+    ] {
+        assert!(
+            css_str.contains(needle),
+            "missing CSS density token: {needle}"
+        );
+    }
+    let init_js = router
+        .clone()
+        .oneshot(Request::get("/assets/init.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(init_js.status(), StatusCode::OK);
+    let init_bytes = init_js.into_body().collect().await.unwrap().to_bytes();
+    let init_str = std::str::from_utf8(&init_bytes).unwrap();
+    for needle in [
+        "bresilla_density",
+        "site-density",
+        "data-density",
+        "validDensity",
+    ] {
+        assert!(
+            init_str.contains(needle),
+            "missing init.js density hook: {needle}"
+        );
     }
     let script = router
         .oneshot(

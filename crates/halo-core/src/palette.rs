@@ -245,6 +245,27 @@ impl PaletteState {
                 "action:theme:system",
             ),
             (
+                "act:density-loose",
+                "Density: Loose",
+                "Spacious baseline layout density",
+                "list",
+                "action:density:loose",
+            ),
+            (
+                "act:density-normal",
+                "Density: Normal",
+                "Balanced layout density (10% denser)",
+                "list",
+                "action:density:normal",
+            ),
+            (
+                "act:density-dense",
+                "Density: Dense",
+                "Compact layout density (20% denser)",
+                "list",
+                "action:density:dense",
+            ),
+            (
                 "act:nav-top",
                 "Navigation: Top bar",
                 "Place navigation across the top bar",

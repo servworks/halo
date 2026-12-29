@@ -11,7 +11,9 @@
 
   function appearance() {
     document.querySelectorAll(".account-choice").forEach(button => {
-      button.setAttribute("aria-pressed", String(button.value === (root.dataset[button.dataset.preference] || "system")));
+      const pref = button.dataset.preference;
+      const fallback = pref === "density" ? "normal" : pref === "style" ? "pixel" : "system";
+      button.setAttribute("aria-pressed", String(button.value === (root.dataset[pref] || fallback)));
     });
   }
   appearance();

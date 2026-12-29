@@ -696,6 +696,75 @@ pub fn generate_tokens_css() -> String {
     out.push_str("}\n");
     out.push_str(
         r#":root {
+  --density: 0.9;
+  --density-type: 0.95;
+  --density-wide: 0.95;
+}
+:root[data-density="loose"] {
+  --density: 1;
+  --density-type: 1;
+  --density-wide: 1;
+}
+:root[data-density="normal"] {
+  --density: 0.9;
+  --density-type: 0.95;
+  --density-wide: 0.95;
+}
+:root[data-density="dense"] {
+  --density: 0.8;
+  --density-type: 0.9;
+  --density-wide: 0.9;
+}
+:root {
+  --site-font-size: calc(14px * var(--density-type));
+  --site-font-small: calc(13px * var(--density-type));
+  --site-font-tiny: calc(12px * var(--density-type));
+  --site-line-height: calc(0.4 + 1.2 * var(--density));
+  --site-space: calc(8px * var(--density));
+  --site-page-gutter: calc(24px * var(--density));
+  --site-rail-width: calc(228px * var(--density-wide));
+  --site-rail-collapsed: calc(58px * var(--density));
+  --site-tree-width: calc(244px * var(--density-wide));
+  --site-side-width: calc(280px * var(--density-wide));
+  --site-header-height: calc(52px * var(--density));
+  --site-context-height: calc(42px * var(--density));
+  --site-tab-height: calc(40px * var(--density));
+  --site-header-gap: calc(4px * var(--density));
+  --site-header-padding: calc(20px * var(--density));
+  --site-logo-size: calc(24px * var(--density-wide));
+  --site-brand-gap: calc(12px * var(--density));
+  --site-nav-height: calc(32px * var(--density));
+  --site-nav-pad: calc(12px * var(--density));
+  --site-account-gap: calc(12px * var(--density));
+  --site-sidebar-item-height: calc(36px * var(--density));
+  --d-gap-1: calc(4px * var(--density));
+  --d-gap-2: calc(6px * var(--density));
+  --d-gap-3: calc(8px * var(--density));
+  --d-gap-4: calc(10px * var(--density));
+  --d-gap-5: calc(12px * var(--density));
+  --d-gap-6: calc(14px * var(--density));
+  --d-pad-row-y: calc(7px * var(--density));
+  --d-pad-row-x: calc(10px * var(--density));
+  --d-pad-cell-y: calc(7px * var(--density));
+  --d-pad-cell-x: calc(10px * var(--density));
+  --d-pad-head-y: calc(6px * var(--density));
+  --d-pad-head-x: calc(12px * var(--density));
+  --d-pad-card-y: calc(9px * var(--density));
+  --d-pad-card-x: calc(12px * var(--density));
+  --d-head-h: calc(36px * var(--density));
+  --d-row-h: calc(32px * var(--density));
+  --d-pill-h: calc(22px * var(--density));
+  --d-chip-h: calc(20px * var(--density));
+  --d-pill-px: calc(10px * var(--density));
+  --d-chip-px: calc(6px * var(--density));
+  --d-icon: calc(16px * var(--density-wide));
+  --d-icon-sm: calc(14px * var(--density-wide));
+  --d-font-micro: calc(11px * var(--density-type));
+  --d-font-h1: calc(28px * var(--density));
+  --d-font-h2: calc(20px * var(--density));
+  --d-font-title: calc(18px * var(--density-type));
+  --d-font-sub: calc(16px * var(--density-type));
+  --d-font-card: calc(15px * var(--density-type));
   --accent: hsl(var(--site-accent-hue) var(--site-accent-saturation) var(--site-accent-lightness));
   --site-accent: var(--accent);
   --on-accent: color(from var(--accent) xyz-d65 calc(0.95047 * round(up, 0.17913 - y, 1)) round(up, 0.17913 - y, 1) calc(1.08883 * round(up, 0.17913 - y, 1)));

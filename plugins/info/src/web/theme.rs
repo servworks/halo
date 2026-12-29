@@ -1,7 +1,7 @@
 //! Global appearance settings (`info.bresilla.com` → applies across all `*.bresilla.com` sites).
 
 use dioxus::prelude::*;
-use halo_core::{NavLayout, StylePreset, ThemeMode, UiPrefs};
+use halo_core::{DensityMode, NavLayout, StylePreset, ThemeMode, UiPrefs};
 use halo_plugin::kit::{Badge, Icon, PageBand, UiPrefsCtx};
 use halo_protocol::StatusTone;
 
@@ -40,6 +40,14 @@ pub fn ThemeView() -> Element {
         if let Some(c) = ctx {
             let mut next = c.prefs.peek().clone();
             next.theme = mode;
+            c.on_change.call(next);
+        }
+    };
+
+    let set_density = move |density: DensityMode| {
+        if let Some(c) = ctx {
+            let mut next = c.prefs.peek().clone();
+            next.density = density;
             c.on_change.call(next);
         }
     };
@@ -155,6 +163,26 @@ pub fn ThemeView() -> Element {
                         }
                     }
 
+                    label { "Density" }
+                    div { class: "row",
+                        span { class: "seg",
+                            for density in [DensityMode::Loose, DensityMode::Normal, DensityMode::Dense] {
+                                {
+                                    let active = cur.density == density;
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: if active { "on" } else { "" },
+                                            aria_pressed: "{active}",
+                                            onclick: move |_| set_density(density),
+                                            "{density.label()}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     label { "Navigation" }
                     div { class: "row",
                         span { class: "seg",
@@ -261,7 +289,7 @@ pub fn ThemeView() -> Element {
         section { class: "set",
             h3 {
                 "Preview"
-                span { class: "note", "{cur.style.label()} · {cur.theme.as_str()} · {cur.accent_hue}°" }
+                span { class: "note", "{cur.style.label()} · {cur.theme.as_str()} · {cur.density.as_str()} · {cur.accent_hue}°" }
             }
             div {
                 div { class: "theme-preview-bar",

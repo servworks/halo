@@ -89,8 +89,8 @@
 .site-palette-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
+  gap: var(--d-gap-4);
+  padding: var(--s3) var(--s4);
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
@@ -127,12 +127,12 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  height: 22px;
+  height: var(--d-pill-h);
   min-height: 0;
   line-height: 1;
   background: var(--panel);
   flex: none;
-  padding: 0 6px;
+  padding: 0 var(--d-chip-px);
   border-radius: var(--site-radius-small);
   border: 1px solid var(--line-strong);
   color: var(--mute);
@@ -143,7 +143,7 @@
 .site-palette-list {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px;
+  padding: var(--s2);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -151,9 +151,9 @@
 .site-palette-list > * { flex: none; }
 .site-palette-kbd:hover { color: var(--accent-ink); }
 .site-palette-count:empty { display: none; }
-.site-palette-count { padding: 10px 18px 0; color: var(--mute); font-size: var(--site-font-tiny); }
+.site-palette-count { padding: var(--d-gap-4) calc(18px * var(--density)) 0; color: var(--mute); font-size: var(--site-font-tiny); }
 .site-palette-group {
-  padding: 8px 10px 4px;
+  padding: var(--s2) var(--d-gap-4) var(--s1);
   font-size: var(--site-font-tiny);
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -162,12 +162,12 @@
 .site-palette-item {
   scroll-margin-block: 6px;
   min-width: 0;
-  min-height: 36px;
+  min-height: var(--d-head-h);
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 2px 12px;
-  padding: 8px 10px;
+  gap: 2px var(--s3);
+  padding: var(--s2) var(--d-gap-4);
   border: 0;
   border-radius: var(--site-radius);
   background: transparent;
@@ -252,8 +252,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 14px;
+  gap: var(--s2);
+  padding: var(--d-pad-row-y) var(--d-gap-6);
   border-top: 1px solid var(--line);
   background: var(--panel);
   color: var(--mute);

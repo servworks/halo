@@ -99,11 +99,57 @@ impl NavLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DensityMode {
+    Loose,
+    #[default]
+    Normal,
+    Dense,
+}
+
+impl DensityMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Loose => "loose",
+            Self::Normal => "normal",
+            Self::Dense => "dense",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Loose => "Loose",
+            Self::Normal => "Normal",
+            Self::Dense => "Dense",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "loose" | "comfortable" | "spacious" => Some(Self::Loose),
+            "normal" | "default" | "medium" => Some(Self::Normal),
+            "dense" | "compact" | "tight" => Some(Self::Dense),
+            _ => None,
+        }
+    }
+
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Loose => Self::Normal,
+            Self::Normal => Self::Dense,
+            Self::Dense => Self::Loose,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiPrefs {
     pub theme: ThemeMode,
     #[serde(default)]
     pub style: StylePreset,
+    #[serde(default)]
+    pub density: DensityMode,
     pub accent_hue: u16,
     #[serde(default)]
     pub hue_locked: bool,
@@ -119,6 +165,7 @@ impl Default for UiPrefs {
         Self {
             theme: ThemeMode::System,
             style: StylePreset::Pixel,
+            density: DensityMode::Normal,
             accent_hue: 210,
             hue_locked: false,
             zoom_pct: 100,

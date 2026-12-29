@@ -6,8 +6,8 @@ mod registry;
 use dioxus::prelude::*;
 use external::ExternalPluginView;
 use halo_core::{
-    HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteState, StylePreset, ThemeMode,
-    UiPrefs,
+    DensityMode, HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteState, StylePreset,
+    ThemeMode, UiPrefs,
 };
 use halo_plugin::{
     kit::{
@@ -52,6 +52,10 @@ fn load_prefs() -> UiPrefs {
     prefs.style = root
         .get_attribute("data-style")
         .and_then(|s| StylePreset::parse(&s))
+        .unwrap_or_default();
+    prefs.density = root
+        .get_attribute("data-density")
+        .and_then(|s| DensityMode::parse(&s))
         .unwrap_or_default();
     prefs.theme = match root.get_attribute("data-theme").as_deref() {
         Some("light") => ThemeMode::Light,
@@ -106,6 +110,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             ThemeMode::System => "system",
         };
         let style_str = prefs.style.as_str();
+        let density_str = prefs.density.as_str();
         let zoom_f = (prefs.zoom_pct as f64) / 100.0;
         let zoom_str = format!("{zoom_f:.2}");
         let hue_str = prefs.accent_hue.to_string();
@@ -123,6 +128,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
             }
             let _ = storage.set_item("site-theme", theme_str);
             let _ = storage.set_item("site-style", style_str);
+            let _ = storage.set_item("site-density", density_str);
             let _ = storage.set_item("accent-hue", &hue_str);
             let _ = storage.set_item("site-accent-mode", accent_mode);
             let _ = storage.set_item("site-zoom", &zoom_str);
@@ -131,6 +137,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
         }
         write_shared_cookie(&win, "bresilla_theme", theme_str, 31_536_000);
         write_shared_cookie(&win, "bresilla_style", style_str, 31_536_000);
+        write_shared_cookie(&win, "bresilla_density", density_str, 31_536_000);
         write_shared_cookie(
             &win,
             "bresilla_hue",
@@ -164,6 +171,7 @@ fn apply_and_save_prefs(prefs: &UiPrefs) {
                 }
             }
             let _ = root.set_attribute("data-style", style_str);
+            let _ = root.set_attribute("data-density", density_str);
             if let Ok(html_el) = root.dyn_into::<web_sys::HtmlElement>() {
                 let style = html_el.style();
                 let _ =
@@ -589,6 +597,24 @@ fn App() -> Element {
         "theme:system" => {
             let mut next = prefs();
             next.theme = ThemeMode::System;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "density:loose" => {
+            let mut next = prefs();
+            next.density = DensityMode::Loose;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "density:normal" => {
+            let mut next = prefs();
+            next.density = DensityMode::Normal;
+            apply_and_save_prefs(&next);
+            prefs.set(next);
+        }
+        "density:dense" => {
+            let mut next = prefs();
+            next.density = DensityMode::Dense;
             apply_and_save_prefs(&next);
             prefs.set(next);
         }

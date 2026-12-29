@@ -1,8 +1,8 @@
 //! Pure Rust unit tests for `halo-core` formatters, validators, plugin palette, prefs, and transport mock.
 
 use halo_core::{
-    HaloTransportExt, MockHaloTransport, PaletteItem, PaletteKind, PaletteState, StylePreset,
-    ThemeMode, UiPrefs,
+    DensityMode, HaloTransportExt, MockHaloTransport, PaletteItem, PaletteKind, PaletteState,
+    StylePreset, ThemeMode, UiPrefs,
     format::{
         bar_state, compute_language_shares, format_bytes, format_duration, format_relative_time,
         parse_quota_bytes, parse_repo_name_from_url, parse_ttl, strip_ansi, validate_bucket,
@@ -236,6 +236,17 @@ fn command_palette_prefs_and_mock_transport_work() {
     let mut prefs = UiPrefs::default();
     assert_eq!(prefs.theme, ThemeMode::System);
     assert_eq!(prefs.style, StylePreset::Pixel);
+    assert_eq!(prefs.density, DensityMode::Normal);
+    assert_eq!(DensityMode::parse("loose"), Some(DensityMode::Loose));
+    assert_eq!(DensityMode::parse("normal"), Some(DensityMode::Normal));
+    assert_eq!(DensityMode::parse("dense"), Some(DensityMode::Dense));
+    assert_eq!(DensityMode::parse("invalid"), None);
+    assert_eq!(prefs.density.cycle(), DensityMode::Dense);
+    assert_eq!(prefs.density.cycle().cycle(), DensityMode::Loose);
+    assert_eq!(prefs.density.cycle().cycle().cycle(), DensityMode::Normal);
+    pal.open_palette();
+    pal.set_query("density".into());
+    assert_eq!(pal.filtered().len(), 3);
     assert_eq!(
         StylePreset::parse("tsugimori"),
         Some(StylePreset::Tsugumori)
@@ -257,6 +268,7 @@ fn command_palette_prefs_and_mock_transport_work() {
     let legacy: UiPrefs =
         serde_json::from_str(r#"{"theme":"dark","accent_hue":120,"zoom_pct":100}"#).unwrap();
     assert_eq!(legacy.style, StylePreset::Pixel);
+    assert_eq!(legacy.density, DensityMode::Normal);
     prefs.theme = prefs.theme.cycle();
     assert_eq!(prefs.theme, ThemeMode::Dark);
     prefs.set_hue(400);

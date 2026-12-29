@@ -193,7 +193,7 @@ header.site-rail {
   flex-direction: column;
   align-items: stretch;
   gap: var(--s2);
-  padding: 12px 10px;
+  padding: var(--s3) var(--d-gap-4);
   border-bottom: 0;
   border-right: var(--site-header-border) solid var(--site-accent);
   overflow: visible;
@@ -202,9 +202,9 @@ header.site-rail {
 header.site-rail .rail-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 2px 10px;
+  gap: var(--s2);
+  min-height: var(--d-head-h);
+  padding: 0 2px var(--d-gap-4);
   border-bottom: 1px solid var(--line);
 }
 
@@ -212,8 +212,8 @@ header.site-rail .rail-brand {
   flex: 0 1 auto;
   margin-right: auto;
   min-width: 0;
-  padding-right: 12px;
-  font-size: 15px;
+  padding-right: var(--s3);
+  font-size: var(--d-font-card);
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 24px;
@@ -268,11 +268,11 @@ header.site-rail nav button {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 10px;
+  gap: var(--d-gap-4);
   width: 100%;
   height: var(--site-sidebar-item-height, 36px);
   box-sizing: border-box;
-  padding: 0 26px 0 10px;
+  padding: 0 calc(26px * var(--density)) 0 var(--d-gap-4);
   border-radius: var(--site-nav-radius);
   color: var(--mute);
   white-space: nowrap;
@@ -351,8 +351,8 @@ header.site-rail .who {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
-  padding-top: 10px;
+  gap: var(--d-gap-2);
+  padding-top: var(--d-gap-4);
   border-top: 1px solid var(--line);
 }
 
@@ -585,8 +585,8 @@ header.site-rail .rail-signin:hover {
 /* Appearance controls inside Looks sub-view */
 .account-appearance {
   display: grid;
-  gap: 8px;
-  padding: 6px 4px 4px;
+  gap: var(--s2);
+  padding: var(--d-gap-2) var(--s1) var(--s1);
 }
 .account-caption {
   color: var(--mute);
@@ -595,24 +595,25 @@ header.site-rail .rail-signin:hover {
 }
 .account-styles,
 .account-modes,
+.account-density,
 .account-zoom {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
+  gap: var(--s1);
 }
 .account-appearance .account-choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
-  gap: 5px;
+  gap: var(--s1);
   min-width: 0;
-  min-height: 30px;
-  padding: 4px 2px;
+  min-height: calc(30px * var(--density));
+  padding: var(--s1) 2px;
   border: 1px solid transparent;
   border-radius: var(--site-radius-small);
   background: transparent;
   color: var(--mute);
-  font: 12px/1.35 var(--site-ui-font);
+  font: var(--site-font-tiny)/1.35 var(--site-ui-font);
   text-transform: capitalize;
   cursor: pointer;
 }
@@ -627,6 +628,7 @@ header.site-rail .rail-signin:hover {
   color: var(--accent-ink);
 }
 .account-modes,
+.account-density,
 .account-zoom {
   background: var(--page);
   padding: 2px;

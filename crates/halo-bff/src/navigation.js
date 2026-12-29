@@ -20,7 +20,7 @@
     const account = target.closest("details.site-account[open]");
     const railNav = group.matches("header.site-rail > nav");
     const compact = railNav || group.matches(".site-nav-toggle[aria-expanded=true] + nav");
-    const appearGroups = ".account-styles,.account-modes,.account-nav-mode,.account-hues,.account-zoom";
+    const appearGroups = ".account-styles,.account-modes,.account-density,.account-nav-mode,.account-hues,.account-zoom";
     if (vertical && group.matches(appearGroups)) {
       const appearance = group.closest(".account-appearance");
       const groups = appearance ? Array.from(appearance.querySelectorAll(appearGroups)) : [];
@@ -35,7 +35,7 @@
     }
     const stacked = account && (vertical || key === "Home" || key === "End");
     if (vertical && !stacked && !compact) return;
-    if (!stacked && !group.matches("header > nav,.account-styles,.account-modes,.account-nav-mode,.account-hues,.account-zoom,.seg,.prio-seg,.filter-pills,.tabs,.cast-switch,.branch-tabs,.clone-tabs")) return;
+    if (!stacked && !group.matches("header > nav,.account-styles,.account-modes,.account-density,.account-nav-mode,.account-hues,.account-zoom,.seg,.prio-seg,.filter-pills,.tabs,.cast-switch,.branch-tabs,.clone-tabs")) return;
     const buttons = Array.from((stacked || group).querySelectorAll(stacked ? "button, a[href]" : ":scope > :is(button,a[href])"))
       .filter(el => el.getClientRects().length && !el.matches(":disabled,[aria-disabled=true]"));
     let index = buttons.indexOf(target);

@@ -2,7 +2,7 @@
 .fields textarea { min-width: 0; width: 100%; }
 label.check { display: inline-flex; align-items: center; gap: var(--s2); cursor: pointer; color: var(--fg); font-size: var(--site-font-small); }
 label.check input[type=checkbox], .fields label.check input[type=checkbox] { width: auto; flex: none; margin: 0; }
-.tag-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.tag-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--d-gap-2); align-items: center; margin-bottom: var(--d-gap-2); }
 .tag-row > button, .scope-row > button { min-height: var(--control-height); }
 .tag-row input { min-width: 0; width: 100%; height: var(--control-height); padding: 0 var(--control-inset); font-size: var(--site-font-small); }
 .share-box { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
@@ -18,7 +18,7 @@ label.check input[type=checkbox], .fields label.check input[type=checkbox] { wid
 .code-lines .lc pre { margin: 0; padding: 0; background: none; border-radius: 0; overflow: visible; max-height: none; white-space: pre; }
 .csv-wrap { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--site-radius-small); }
 .csv-table { width: 100%; border-collapse: collapse; font-size: var(--site-font-small); }
-.csv-table th, .csv-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.csv-table th, .csv-table td { padding: var(--s1) var(--s2); border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
 .hex-dump { font-family: var(--site-code-font); font-size: var(--site-font-tiny); line-height: 1.45; white-space: pre; overflow: auto; }
 .inline-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .chip-form { display: inline-flex; align-items: center; gap: 4px; margin: 0; }

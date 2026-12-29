@@ -661,11 +661,11 @@
 :root[data-style="material"] {
   --site-font: "Halo Roboto", Roboto, "Halo Sans", system-ui, sans-serif;
   --site-ui-font: var(--site-font);
-  --site-radius-small: 6px;
-  --site-radius: 10px;
-  --site-radius-large: 18px;
-  --site-nav-radius: 14px;
-  --button-radius: 14px;
+  --site-radius-small: calc(6px * var(--density-wide));
+  --site-radius: calc(10px * var(--density-wide));
+  --site-radius-large: calc(18px * var(--density-wide));
+  --site-nav-radius: calc(14px * var(--density-wide));
+  --button-radius: calc(14px * var(--density-wide));
   --primary: light-dark(oklch(from var(--accent) .465 .132 h), oklch(from var(--accent) .825 .106 h));
   --on-primary: light-dark(white, oklch(from var(--accent) .238 .069 h));
   --primary-container: light-dark(oklch(from var(--accent) .893 .066 h), oklch(from var(--accent) .39 .089 h));
@@ -1037,9 +1037,9 @@
     background-color: var(--secondary-container); color: var(--on-secondary); border-color: transparent;
   }
   & :is(.account-appearance .account-choice, .theme-card) { border-color: transparent; }
-  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-sample, .account-appearance .account-shuffle, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
-  & :is(.account-modes, .account-nav-mode, .account-zoom, .account-choice) { border-radius: var(--site-radius); }
-  & :is(.account-modes, .account-nav-mode) [aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
+  & :is(.account-modes, .account-density, .account-nav-mode, .account-zoom, .account-sample, .account-appearance .account-shuffle, .site-palette-kbd, .shortcut-grid kbd) { background-color: var(--page); border-color: transparent; }
+  & :is(.account-modes, .account-density, .account-nav-mode, .account-zoom, .account-choice) { border-radius: var(--site-radius); }
+  & :is(.account-modes, .account-density, .account-nav-mode) [aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
   & .account-styles .account-choice[aria-pressed=true] .account-sample { background-color: var(--raised); }
   & :is(.account-caption, .site-palette-group) { color: var(--primary); font-weight: 550; }
   & .site-account > div hr.acct-sep { border-color: transparent; }
@@ -1773,7 +1773,7 @@
     }
   }
   /* Keep the moving fill behind every label in the group. */
-  :root[data-style="material"] :is(header:not(.site-rail) nav, .seg, .filter-pills, .account-modes, .account-nav-mode) {
+  :root[data-style="material"] :is(header:not(.site-rail) nav, .seg, .filter-pills, .account-modes, .account-density, .account-nav-mode) {
     isolation: isolate;
     & > :is(button, a) {
       position: relative;

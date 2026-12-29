@@ -3,8 +3,8 @@
 use crate::web::BrowserTransport;
 use dioxus::prelude::*;
 use halo_core::{
-    HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteMode, PaletteState, StylePreset,
-    ThemeMode, UiPrefs,
+    DensityMode, HaloTransportExt, NavLayout, PaletteItem, PaletteKind, PaletteMode, PaletteState,
+    StylePreset, ThemeMode, UiPrefs,
     format::{bar_state, format_relative_time},
 };
 use halo_protocol::{
@@ -1233,6 +1233,7 @@ fn AccountAppearance() -> Element {
     let current = ctx.prefs.read();
     let cur_style = current.style;
     let cur_theme = current.theme;
+    let cur_density = current.density;
     let cur_nav = current.nav_layout;
     let cur_hue = current.accent_hue;
     let cur_locked = current.hue_locked;
@@ -1278,6 +1279,21 @@ fn AccountAppearance() -> Element {
                             ctx.on_change.call(prefs);
                         },
                         "{mode.as_str()}"
+                    }
+                }
+            }
+            div { class: "account-caption", "Density" }
+            div { class: "account-density", role: "group", aria_label: "Density",
+                for density in [DensityMode::Loose, DensityMode::Normal, DensityMode::Dense] {
+                    button {
+                        r#type: "button", class: "account-choice",
+                        aria_pressed: cur_density == density,
+                        onclick: move |_| {
+                            let mut prefs = ctx.prefs.peek().clone();
+                            prefs.density = density;
+                            ctx.on_change.call(prefs);
+                        },
+                        "{density.as_str()}"
                     }
                 }
             }
