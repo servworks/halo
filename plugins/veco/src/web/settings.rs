@@ -1271,6 +1271,33 @@ pub fn RepoSettingsSection(
                         let c_dadd = transport.clone();
                         let c_thresh = transport.clone();
                         rsx! {
+                            if let LoadState::Error(ref err) = current.radicle {
+                                div { class: "alert-banner", style: "margin-bottom:var(--s4);justify-content:space-between",
+                                    div { class: "inline-actions", style: "gap:8px",
+                                        Icon { name: "warning".to_owned(), size: 15 }
+                                        span { "Failed to load Radicle status: {err.message}" }
+                                    }
+                                    {
+                                        let c = transport.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                onclick: move |_| {
+                                                    let client = c.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        st.active_tab = RepoTab::Radicle;
+                                                        st.load_active_tab(&client).await;
+                                                        store.write().radicle = st.radicle;
+                                                    });
+                                                },
+                                                "Retry"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if repo.private {
                                 div { class: "alert-banner", style: "margin-bottom:var(--s4)",
                                     Icon { name: "lock".to_owned(), size: 15 }
@@ -4040,7 +4067,7 @@ pub fn SiteAdminPage(
                                                             Ok(r) => on_flash.call(Flash::success(r.message)),
                                                             Err(e) => on_flash.call(Flash::error(e.message)),
                                                         }
-                                                        store.set(st);
+                                                        store.write().radicle_node = st.radicle_node;
                                                     });
                                                 },
                                                 "Announce Inventory"
@@ -4161,17 +4188,6 @@ pub fn SiteAdminPage(
                                             checked: rad_seed_fetch(),
                                             onchange: move |_| rad_seed_fetch.set(!rad_seed_fetch()),
                                         }
-                                        if !sessions.is_empty() {
-                                            label { "fetch peer" }
-                                            select {
-                                                value: "{rad_fetch_peer}",
-                                                onchange: move |e| rad_fetch_peer.set(e.value()),
-                                                option { value: "", "Any connected peer" }
-                                                for s in sessions.iter().filter(|s| s.connected) {
-                                                    option { value: "{s.nid}", "{short_did(&s.nid)} ({s.addr})" }
-                                                }
-                                            }
-                                        }
                                     }
                                     div { class: "actions", style: "margin-top:8px",
                                         {
@@ -4197,11 +4213,11 @@ pub fn SiteAdminPage(
                                                             match st.radicle_seed_external(&client, req).await {
                                                                 Ok(r) => {
                                                                     rad_seed_rid.set(String::new());
-                                                                    on_flash.call(Flash::success(r.message));
+                                                                    on_flash.call(if r.ok { Flash::success(r.message) } else { Flash::error(r.message) });
                                                                 }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
-                                                            store.set(st);
+                                                            store.write().radicle_node = st.radicle_node;
                                                         });
                                                     },
                                                     "Seed Repository"
@@ -4211,6 +4227,19 @@ pub fn SiteAdminPage(
                                     }
                                 }
                                 if !external_repos.is_empty() {
+                                    if !sessions.is_empty() {
+                                        div { class: "gbox-row", style: "justify-content:flex-end;gap:8px",
+                                            span { class: "mute", "Fetch peer for row actions:" }
+                                            select {
+                                                value: "{rad_fetch_peer}",
+                                                onchange: move |e| rad_fetch_peer.set(e.value()),
+                                                option { value: "", "Any connected peer" }
+                                                for s in sessions.iter().filter(|s| s.connected) {
+                                                    option { value: "{s.nid}", "{short_did(&s.nid)} ({s.addr})" }
+                                                }
+                                            }
+                                        }
+                                    }
                                     table {
                                         thead { tr { th { "RID" } th { "Project & Branch" } th { "Policy / Scope" } th { "Delegates" } th { "Storage" } th { "Actions" } } }
                                         tbody {
@@ -4292,7 +4321,7 @@ pub fn SiteAdminPage(
                                                                                     Ok(res) => on_flash.call(if res.ok { Flash::success(res.message) } else { Flash::error(res.message) }),
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
-                                                                                store.set(st);
+                                                                                store.write().radicle_node = st.radicle_node;
                                                                             });
                                                                         },
                                                                         "Fetch"
@@ -4308,7 +4337,7 @@ pub fn SiteAdminPage(
                                                                                     Ok(res) => on_flash.call(Flash::success(res.message)),
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
-                                                                                store.set(st);
+                                                                                store.write().radicle_node = st.radicle_node;
                                                                             });
                                                                         },
                                                                     }
@@ -4361,7 +4390,7 @@ pub fn SiteAdminPage(
                                                                 }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
-                                                            store.set(st);
+                                                            store.write().radicle_node = st.radicle_node;
                                                         });
                                                     },
                                                     "Connect"
@@ -4415,7 +4444,7 @@ pub fn SiteAdminPage(
                                                                                     Ok(res) => on_flash.call(Flash::success(res.message)),
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
-                                                                                store.set(st);
+                                                                                store.write().radicle_node = st.radicle_node;
                                                                             });
                                                                         },
                                                                         "Disconnect"
@@ -4473,7 +4502,7 @@ pub fn SiteAdminPage(
                                                                 }
                                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                                             }
-                                                            store.set(st);
+                                                            store.write().radicle_node = st.radicle_node;
                                                         });
                                                     },
                                                     "Follow"
@@ -4517,7 +4546,7 @@ pub fn SiteAdminPage(
                                                                                         Ok(res) => on_flash.call(Flash::success(res.message)),
                                                                                         Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                     }
-                                                                                    store.set(st);
+                                                                                    store.write().radicle_node = st.radicle_node;
                                                                                 });
                                                                             },
                                                                         }
@@ -4533,7 +4562,7 @@ pub fn SiteAdminPage(
                                                                                     Ok(res) => on_flash.call(Flash::success(res.message)),
                                                                                     Err(e) => on_flash.call(Flash::error(e.message)),
                                                                                 }
-                                                                                store.set(st);
+                                                                                store.write().radicle_node = st.radicle_node;
                                                                             });
                                                                         },
                                                                     }
@@ -4549,7 +4578,7 @@ pub fn SiteAdminPage(
                             }
                             div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head",
-                                    span { "Network Routing Table ({routing.len()} shown / {rs.routing_entries} total)" }
+                                    span { "Network Routing Table ({filtered_routing.len()} shown / {rs.routing_entries} total)" }
                                     input {
                                         placeholder: "Filter by RID or NID…",
                                         style: "max-width:240px",
@@ -4583,10 +4612,10 @@ pub fn SiteAdminPage(
                                                                             spawn(async move {
                                                                                 let mut st = store.read().clone();
                                                                                 match st.radicle_seed_external(&client, RadicleSeedExternalReq { rid, scope: Some("followed".to_owned()), fetch: true }).await {
-                                                                                    Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                                                    Ok(res) => on_flash.call(if res.ok { Flash::success(res.message) } else { Flash::error(res.message) }),
                                                                                     Err(err) => on_flash.call(Flash::error(err.message)),
                                                                                 }
-                                                                                store.set(st);
+                                                                                store.write().radicle_node = st.radicle_node;
                                                                             });
                                                                         },
                                                                         "Seed"

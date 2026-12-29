@@ -214,19 +214,22 @@ pub fn RadicleRepoBrowserPage(
         if loaded_key() == key {
             return;
         }
-        loaded_key.set(key);
+        loaded_key.set(key.clone());
         current_dir.set(String::new());
         sub_tree.set(None);
         active_blob.set(None);
         store.write().radicle_external_repo = LoadState::Loading;
         let client = t_eff.clone();
         let r = rid_eff.clone();
+        let key_for_task = key;
         spawn(async move {
             let mut st = store.read().clone();
             let _ = st
                 .load_radicle_external_repo(&client, &r, rev_now.as_deref())
                 .await;
-            store.write().radicle_external_repo = st.radicle_external_repo;
+            if *loaded_key.peek() == key_for_task {
+                store.write().radicle_external_repo = st.radicle_external_repo;
+            }
         });
     });
 
@@ -246,15 +249,37 @@ pub fn RadicleRepoBrowserPage(
             };
         }
         LoadState::Error(err) => {
+            let t_retry = transport.clone();
+            let r_retry = rid.clone();
             return rsx! {
                 div { class: "gbox",
                     div { class: "gbox-head",
                         span { "Radicle Repository" }
-                        button {
-                            r#type: "button",
-                            class: "gbtn sm ghost",
-                            onclick: move |_| page.set(VecoPage::RadicleHub),
-                            "Back to Radicle Hub"
+                        div { class: "inline-actions", style: "gap:6px",
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm ghost",
+                                onclick: move |_| {
+                                    let client = t_retry.clone();
+                                    let r = r_retry.clone();
+                                    let rev_now = selected_rev();
+                                    store.write().radicle_external_repo = LoadState::Loading;
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        let _ = st
+                                            .load_radicle_external_repo(&client, &r, rev_now.as_deref())
+                                            .await;
+                                        store.write().radicle_external_repo = st.radicle_external_repo;
+                                    });
+                                },
+                                "Retry"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm ghost",
+                                onclick: move |_| page.set(VecoPage::RadicleHub),
+                                "Back to Radicle Hub"
+                            }
                         }
                     }
                     div { class: "gbox-body",
@@ -315,13 +340,12 @@ pub fn RadicleRepoBrowserPage(
                                     class: "gbtn sm ghost",
                                     onclick: move |_| {
                                         page.set(VecoPage::Root);
-                                        let client = t_open.clone();
-                                        let target = vp_open.clone();
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            st.open_repo(&client, target, RepoTab::Code).await;
-                                            store.set(st);
-                                        });
+                                        super::explore::open_repo_action(
+                                            vp_open.clone(),
+                                            RepoTab::Code,
+                                            t_open.clone(),
+                                            store,
+                                        );
                                     },
                                     "Open in Veco"
                                 }
@@ -343,16 +367,19 @@ pub fn RadicleRepoBrowserPage(
                                     onclick: move |_| {
                                         let client = c_fetch.clone();
                                         let r = r_fetch.clone();
+                                        let rev_now = selected_rev();
                                         spawn(async move {
                                             let mut st = store.read().clone();
                                             match st.radicle_fetch_rid(&client, RadicleFetchExternalReq { rid: r.clone(), from: None }).await {
                                                 Ok(res) => {
                                                     on_flash.call(if res.ok { Flash::success(res.message) } else { Flash::error(res.message) });
-                                                    let _ = st.load_radicle_external_repo(&client, &r, None).await;
+                                                    let _ = st.load_radicle_external_repo(&client, &r, rev_now.as_deref()).await;
                                                 }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
-                                            store.set(st);
+                                            let mut w = store.write();
+                                            w.radicle_external_repo = st.radicle_external_repo;
+                                            w.radicle_node = st.radicle_node;
                                         });
                                     },
                                     "Fetch"
@@ -384,7 +411,7 @@ pub fn RadicleRepoBrowserPage(
                                                 }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
-                                            store.set(st);
+                                            store.write().radicle_node = st.radicle_node;
                                         });
                                     },
                                 }
@@ -500,16 +527,21 @@ pub fn RadicleRepoBrowserPage(
                                         let client = c.clone();
                                         let rid_c = r.clone();
                                         let priv_flag = import_private();
+                                        let rev_now = selected_rev();
                                         spawn(async move {
                                             let mut st = store.read().clone();
                                             match st.radicle_import_external(&client, &rid_c, RadicleImportExternalReq { target_path: target, private: priv_flag }).await {
                                                 Ok(res) => {
                                                     show_import.set(false);
+                                                    let _ = st.load_radicle_external_repo(&client, &rid_c, rev_now.as_deref()).await;
                                                     on_flash.call(Flash::success(res.message));
                                                 }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
                                             }
-                                            store.set(st);
+                                            let mut w = store.write();
+                                            w.radicle_external_repo = st.radicle_external_repo;
+                                            w.radicle_node = st.radicle_node;
+                                            w.overview = st.overview;
                                         });
                                     },
                                     "Import Repository"
@@ -798,16 +830,25 @@ pub fn RadicleRepoBrowserPage(
                                 }
                                 span { class: "mute", "{p.revisions_count} rev(s) · {p.merges_count} merge(s)" }
                             }
+                            if !p.description.is_empty() {
+                                p { class: "mute", style: "margin:0;white-space:pre-wrap", "{p.description}" }
+                            }
                             if !p.revisions.is_empty() {
                                 for rev in &p.revisions {
                                     div { class: "mute", style: "font-size:var(--site-font-tiny);padding-left:12px",
                                         code { "{rev.id.chars().take(7).collect::<String>()}" }
                                         " ({rev.base.chars().take(7).collect::<String>()} → {rev.oid.chars().take(7).collect::<String>()})"
                                         for rv in &rev.reviews {
-                                            span { style: "margin-left:8px",
+                                            div { class: "inline-actions", style: "gap:6px;margin-top:3px;padding-left:8px;flex-wrap:wrap",
                                                 Badge {
                                                     label: if rv.verdict.is_empty() { "comment".to_owned() } else { rv.verdict.clone() },
                                                     tone: if rv.verdict == "accept" { StatusTone::Ok } else if rv.verdict == "reject" { StatusTone::Fail } else { StatusTone::None },
+                                                }
+                                                if !rv.author.is_empty() {
+                                                    code { title: "{rv.author}", "{short_did(&rv.author)}" }
+                                                }
+                                                if !rv.summary.is_empty() {
+                                                    span { "{rv.summary}" }
                                                 }
                                             }
                                         }

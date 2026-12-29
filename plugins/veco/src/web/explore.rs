@@ -2673,6 +2673,7 @@ pub fn MirrorsHubPage(
 #[component]
 pub fn RadicleHubPage(
     signed_in: bool,
+    is_admin: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     mut page: Signal<VecoPage>,
@@ -2849,7 +2850,19 @@ pub fn RadicleHubPage(
             div { class: "kpi", span { class: "label", "Connected peers" } span { class: "val", "{rs.connected_peers} ({rs.inbound_peers} in / {rs.outbound_peers} out)" } }
             div { class: "kpi", span { class: "label", "Seeded repos" } span { class: "val", "{all_seeded.len().max(rs.seeded_repos)} ({rs.external_seeded_repos} ext)" } }
             div { class: "kpi", span { class: "label", "Routing entries" } span { class: "val", "{rs.routing_entries}" } }
-            div { class: "kpi", span { class: "label", "Storage" } span { class: "val", "{halo_core::format::format_bytes(rs.storage_bytes)}" } }
+            {
+                let shown_storage = if is_admin {
+                    Some(rs.storage_bytes)
+                } else {
+                    let vis_bytes: u64 = all_seeded.iter().map(|r| r.disk_bytes).sum();
+                    (vis_bytes > 0).then_some(vis_bytes)
+                };
+                rsx! {
+                    if let Some(sb) = shown_storage {
+                        div { class: "kpi", span { class: "label", "Storage" } span { class: "val", "{halo_core::format::format_bytes(sb)}" } }
+                    }
+                }
+            }
         }
 
         visuals::RadicleTopologySvg {
@@ -3140,7 +3153,9 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
         .to_owned();
     let repo = obj
         .and_then(|o| {
-            o.get("repo")
+            o.get("repo_path")
+                .or_else(|| o.get("new_path"))
+                .or_else(|| o.get("repo"))
                 .or_else(|| o.get("path"))
                 .or_else(|| o.get("rid"))
                 .and_then(|v| v.as_str())
@@ -3157,10 +3172,19 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
         })
         .unwrap_or("")
         .to_owned();
+    let first_update = obj
+        .and_then(|o| o.get("updates"))
+        .and_then(|u| u.as_array())
+        .and_then(|arr| arr.first());
     let ref_name = obj
         .and_then(|o| {
             o.get("ref")
                 .or_else(|| o.get("branch"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            first_update
+                .and_then(|u| u.get("ref_name"))
                 .and_then(|v| v.as_str())
         })
         .unwrap_or("")
@@ -3171,6 +3195,11 @@ fn parse_live_event_msg(val: &serde_json::Value) -> Option<LiveEvent> {
                 .or_else(|| o.get("sha"))
                 .or_else(|| o.get("oid"))
                 .or_else(|| o.get("after"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            first_update
+                .and_then(|u| u.get("new_oid"))
                 .and_then(|v| v.as_str())
         })
         .unwrap_or("")
@@ -3245,6 +3274,13 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
             "/bff/v1/veco/events",
             &[
                 "push",
+                "repo_created",
+                "repo_trashed",
+                "repo_restored",
+                "repo_moved",
+                "cob_changed",
+                "ci_status_updated",
+                "radicle",
                 "repo",
                 "repo.created",
                 "repo.deleted",
@@ -3257,7 +3293,6 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
                 "release",
                 "tag",
                 "mirror",
-                "radicle",
             ],
             move || conn_state.set("live".to_owned()),
             move || conn_state.set("reconnecting".to_owned()),
@@ -3392,19 +3427,37 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
                                                 strong { "{ev.actor}" }
                                             }
                                             if !ev.repo.is_empty() {
-                                                a {
-                                                    class: "row-link",
-                                                    href: "#",
-                                                    onclick: move |e| {
-                                                        e.prevent_default();
-                                                        open_repo_action(
-                                                            repo_open.clone(),
-                                                            RepoTab::Code,
-                                                            t_repo.clone(),
-                                                            store,
-                                                        );
-                                                    },
-                                                    "{ev.repo}"
+                                                {
+                                                    let nav_page = try_use_context::<Signal<VecoPage>>();
+                                                    let is_rid = repo_open.starts_with("rad:z");
+                                                    let href_val = if is_rid {
+                                                        format!("/radicle/{repo_open}")
+                                                    } else {
+                                                        "#".to_owned()
+                                                    };
+                                                    rsx! {
+                                                        a {
+                                                            class: "row-link",
+                                                            href: "{href_val}",
+                                                            onclick: move |e| {
+                                                                e.prevent_default();
+                                                                if is_rid {
+                                                                    if let Some(mut pg) = nav_page {
+                                                                        store.write().active_repo = None;
+                                                                        pg.set(VecoPage::RadicleRepo(repo_open.clone()));
+                                                                    }
+                                                                } else {
+                                                                    open_repo_action(
+                                                                        repo_open.clone(),
+                                                                        RepoTab::Code,
+                                                                        t_repo.clone(),
+                                                                        store,
+                                                                    );
+                                                                }
+                                                            },
+                                                            "{ev.repo}"
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if !ev.commit_sha.is_empty() && !ev.repo.is_empty() {
@@ -3653,5 +3706,30 @@ mod radicle_event_tests {
         assert_eq!(ev.repo, "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5");
         assert_eq!(ev.actor, "z6MkPeer");
         assert_eq!(ev.summary, "local refs announced");
+    }
+
+    #[test]
+    fn parses_veco_snake_case_live_events() {
+        let push_msg = serde_json::json!({
+            "event": "push",
+            "data": "{\"repo_path\":\"alice/demo\",\"actor\":\"alice\",\"updates\":[{\"ref_name\":\"refs/heads/main\",\"new_oid\":\"deadbeef123456\"}]}"
+        });
+        let push_ev = parse_live_event_msg(&push_msg).expect("push event should parse");
+        assert_eq!(push_ev.category, "push");
+        assert_eq!(push_ev.repo, "alice/demo");
+        assert_eq!(push_ev.ref_name, "refs/heads/main");
+        assert_eq!(push_ev.commit_sha, "deadbeef123456");
+
+        let moved_msg = serde_json::json!({
+            "event": "repo_moved",
+            "data": "{\"new_path\":\"org/moved-demo\",\"actor\":\"alice\"}"
+        });
+        let moved_ev = parse_live_event_msg(&moved_msg).expect("repo_moved should parse");
+        assert_eq!(moved_ev.category, "repo");
+        assert_eq!(moved_ev.repo, "org/moved-demo");
+
+        assert_eq!(classify_event_category("repo_created"), "repo");
+        assert_eq!(classify_event_category("cob_changed"), "cob");
+        assert_eq!(classify_event_category("ci_status_updated"), "ci");
     }
 }

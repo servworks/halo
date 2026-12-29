@@ -661,14 +661,15 @@ fn RepoRightSidebar(
                         .as_ref()
                         .map(|s| s.node_online)
                         .unwrap_or(rad_global.0);
+                    let has_seed_telemetry = rad_state.as_ref().is_some_and(|s| s.total_seeds > 0);
                     let (synced_n, total_n) = match rad_state.as_ref() {
                         Some(s) if s.total_seeds > 0 => (s.synced_seeds, s.total_seeds),
-                        _ => (0, rad_global.1),
+                        _ => (0, 0),
                     };
                     let pct = (synced_n * 100).checked_div(total_n).unwrap_or(0);
                     let dot_class = if !node_online {
                         "sidebar-dot sidebar-dot-warn"
-                    } else if total_n == 0 || synced_n > 0 {
+                    } else if !has_seed_telemetry || synced_n > 0 {
                         "sidebar-dot sidebar-dot-ok"
                     } else {
                         "sidebar-dot sidebar-dot-warn"

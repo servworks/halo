@@ -1051,8 +1051,10 @@ pub fn VecoView(
         };
     }
 
-    // Account menu & top-level special tabs
-    if cur_tab_str == "settings" || cur_tab_str == "tokens" || cur_tab_str == "trash" {
+    // Account menu & top-level special tabs (only when on Root page so dedicated SPA routes work)
+    if page() == VecoPage::Root
+        && (cur_tab_str == "settings" || cur_tab_str == "tokens" || cur_tab_str == "trash")
+    {
         let init_sub = match cur_tab_str.as_str() {
             "tokens" => "tokens",
             "trash" => "trash",
@@ -1070,7 +1072,7 @@ pub fn VecoView(
         };
     }
 
-    if cur_tab_str == "admin" || cur_tab_str == "ops" {
+    if page() == VecoPage::Root && (cur_tab_str == "admin" || cur_tab_str == "ops") {
         return rsx! {
             settings::SiteAdminPage {
                 is_admin,
@@ -1088,7 +1090,7 @@ pub fn VecoView(
             .unwrap_or("overview");
         return rsx! {for section in [start]{workspace::Workspace {key:"workspace-{section}", start:section.to_owned(), user:current_user.clone().unwrap_or_default(),store}}};
     }
-    if cur_tab_str == "search" {
+    if page() == VecoPage::Root && cur_tab_str == "search" {
         return rsx! {
             explore::GlobalSearchPage {
                 transport: transport.clone(),
@@ -1119,6 +1121,7 @@ pub fn VecoView(
             return rsx! {
                 explore::RadicleHubPage {
                     signed_in,
+                    is_admin,
                     transport: transport.clone(),
                     store,
                     page,
@@ -1196,6 +1199,7 @@ pub fn VecoView(
         return rsx! {
             explore::RadicleHubPage {
                 signed_in,
+                is_admin,
                 transport: transport.clone(),
                 store,
                 page,
