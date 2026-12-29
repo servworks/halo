@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 #[component]
-pub(super) fn Projects(repos: Vec<String>) -> Element {
+pub(in crate::web) fn Projects(repos: Vec<String>) -> Element {
     let work = use_context::<Work>();
     let mut selected = use_signal(BTreeSet::<String>::new);
     let mut filter = use_signal(String::new);

@@ -7,8 +7,8 @@ use crate::protocol::{
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
-    VecoPage, file_icon, fmt_when, folder_subpath_of, mirror_badge, rel_time, root_owner_of,
-    settings::ScopedTokensPanel, short_did, short_rid, visuals,
+    NavSection, VecoPage, file_icon, fmt_when, folder_subpath_of, mirror_badge, normalize_folder,
+    rel_time, root_owner_of, settings::ScopedTokensPanel, short_did, short_rid, visuals,
 };
 use dioxus::prelude::*;
 use halo_plugin::{
@@ -18,7 +18,10 @@ use halo_plugin::{
     },
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{
+    Flash, StatusTone,
+    routes::{encode_path_segments, encode_segment},
+};
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
@@ -107,7 +110,12 @@ fn build_folder_tree(root: &str, folders: &[GitFolder], repos: &[&GitRepoSummary
 fn find_folder_node<'a>(tree: &'a FolderNode, subpath: &str) -> Option<&'a FolderNode> {
     let mut cur = tree;
     for seg in split_ns(subpath) {
-        cur = cur.children.get(seg)?;
+        cur = cur.children.get(seg).or_else(|| {
+            cur.children
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(seg))
+                .map(|(_, v)| v)
+        })?;
     }
     Some(cur)
 }
@@ -120,7 +128,21 @@ fn count_folders(node: &FolderNode) -> usize {
     n
 }
 
+fn folder_href(root: &str, is_org: bool, subpath: &str) -> String {
+    let base = if is_org {
+        format!("/org/{}", encode_segment(root))
+    } else {
+        format!("/u/{}", encode_segment(root))
+    };
+    match normalize_folder(Some(subpath)) {
+        Some(sub) => format!("{base}/-/folder/{}", encode_path_segments(&sub)),
+        None => base,
+    }
+}
+
 fn render_folder_nodes(
+    root: &str,
+    is_org: bool,
     node: &FolderNode,
     active_folder: &str,
     filter_q: &str,
@@ -142,7 +164,14 @@ fn render_folder_nodes(
                     let is_active = active_lower == child_lower;
                     let is_anc = active_lower.starts_with(&format!("{child_lower}/"));
                     let c_path = child.path.clone();
-                    let row_cls = if is_active { "ns-tree-row on" } else { "ns-tree-row" };
+                    let link_href = folder_href(root, is_org, &c_path);
+                    let row_cls = if is_active {
+                        "ns-tree-row on"
+                    } else if is_anc {
+                        "ns-tree-row is-ancestor"
+                    } else {
+                        "ns-tree-row"
+                    };
                     let cnt_cls = if child.repo_count == 0 {
                         "ns-tree-cnt is-zero"
                     } else {
@@ -156,12 +185,12 @@ fn render_folder_nodes(
                                     Icon { name: "chevron-right".to_owned(), size: 12, class: "ns-tree-chev".to_owned() }
                                     a {
                                         class: "ns-tree-link",
-                                        href: "#",
+                                        href: "{link_href}",
                                         onclick: move |e| {
                                             e.prevent_default();
                                             on_select.call(c_path.clone());
                                         },
-                                        if is_active {
+                                        if is_active || is_anc {
                                             Icon { name: "folder-open".to_owned(), size: 15, class: "fi fi-dir".to_owned() }
                                         } else {
                                             {file_icon(&child.name, true)}
@@ -171,13 +200,15 @@ fn render_folder_nodes(
                                     span { class: "{cnt_cls}", "{child.repo_count}" }
                                 }
                                 div { class: "ns-tree-children",
-                                    {render_folder_nodes(child, active_folder, filter_q, depth + 1, on_select)}
+                                    {render_folder_nodes(root, is_org, child, active_folder, filter_q, depth + 1, on_select)}
                                 }
                             }
                         }
                     } else {
                         let leaf_cls = if is_active {
                             "ns-tree-row ns-tree-leaf on"
+                        } else if is_anc {
+                            "ns-tree-row ns-tree-leaf is-ancestor"
                         } else {
                             "ns-tree-row ns-tree-leaf"
                         };
@@ -186,7 +217,7 @@ fn render_folder_nodes(
                                 span { class: "ns-tree-spacer", aria_hidden: "true" }
                                 a {
                                     class: "ns-tree-link",
-                                    href: "#",
+                                    href: "{link_href}",
                                     onclick: move |e| {
                                         e.prevent_default();
                                         on_select.call(c_path.clone());
@@ -327,9 +358,12 @@ fn render_repo_flex_row(
 #[component]
 fn NamespaceMainPane(
     root: String,
+    is_org: bool,
     ov: VecoOverview,
     signed_in: bool,
-    mut active_folder: Signal<String>,
+    active_folder: String,
+    on_folder: EventHandler<String>,
+    #[props(default)] on_back_orgs: Option<EventHandler<()>>,
     mut open_drawer: Signal<Option<String>>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
@@ -349,13 +383,19 @@ fn NamespaceMainPane(
     let mut new_repo_branch = use_signal(|| "main".to_owned());
     let mut new_repo_priv = use_signal(|| false);
 
+    use_effect(use_reactive((&root,), move |(next_root,)| {
+        if *new_repo_owner.peek() != next_root {
+            new_repo_owner.set(next_root);
+        }
+    }));
+
     let root_repos: Vec<&GitRepoSummary> = ov
         .repos
         .iter()
         .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&root))
         .collect();
     let tree = build_folder_tree(&root, &ov.folders, &root_repos);
-    let clean_active = active_folder().trim_matches('/').to_owned();
+    let clean_active = active_folder.trim_matches('/').to_owned();
     let cur_node = if clean_active.is_empty() {
         Some(&tree)
     } else {
@@ -417,6 +457,11 @@ fn NamespaceMainPane(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    let parent_folder = if segs.len() <= 1 {
+        String::new()
+    } else {
+        segs[..segs.len() - 1].join("/")
+    };
     let is_empty_folder = !clean_active.is_empty()
         && cur_node.is_some_and(|n| n.repo_count == 0 && n.children.is_empty());
 
@@ -429,6 +474,7 @@ fn NamespaceMainPane(
 
     let copy_path = full_display.clone();
     let drawer_now = open_drawer();
+    let root_href = folder_href(&root, is_org, "");
 
     rsx! {
         div { class: "ns-path-bar",
@@ -436,17 +482,29 @@ fn NamespaceMainPane(
                 if !clean_active.is_empty() {
                     Icon { name: "folder-open".to_owned(), size: 16, class: "fi fi-dir".to_owned() }
                 } else {
-                    Icon { name: "repo".to_owned(), size: 15 }
+                    Icon { name: if is_org { "org".to_owned() } else { "repo".to_owned() }, size: 15 }
+                }
+                if let Some(back_orgs) = on_back_orgs {
+                    a {
+                        class: "ns-crumb-orgs",
+                        href: "/orgs",
+                        onclick: move |e| {
+                            e.prevent_default();
+                            back_orgs.call(());
+                        },
+                        "Organizations"
+                    }
+                    span { class: "ns-crumb-sep", "/" }
                 }
                 if segs.is_empty() {
                     strong { class: "ns-crumb-cur", "{root}" }
                 } else {
                     a {
                         class: "ns-crumb-root",
-                        href: "#",
+                        href: "{root_href}",
                         onclick: move |e| {
                             e.prevent_default();
-                            active_folder.set(String::new());
+                            on_folder.call(String::new());
                         },
                         "{root}"
                     }
@@ -457,12 +515,13 @@ fn NamespaceMainPane(
                         } else {
                             {
                                 let target = segs[..=idx].join("/");
+                                let seg_href = folder_href(&root, is_org, &target);
                                 rsx! {
                                     a {
-                                        href: "#",
+                                        href: "{seg_href}",
                                         onclick: move |e| {
                                             e.prevent_default();
-                                            active_folder.set(target.clone());
+                                            on_folder.call(target.clone());
                                         },
                                         "{seg}"
                                     }
@@ -483,6 +542,20 @@ fn NamespaceMainPane(
             }
 
             div { class: "ns-path-actions",
+                if !clean_active.is_empty() {
+                    {
+                        let up_target = parent_folder.clone();
+                        rsx! {
+                            button {
+                                r#type: "button",
+                                class: "gbtn sm ghost ns-up-btn",
+                                title: "Up to parent folder",
+                                onclick: move |_| on_folder.call(up_target.clone()),
+                                "← Up"
+                            }
+                        }
+                    }
+                }
                 if !direct_folders.is_empty() {
                     div { class: "seg ns-depth-seg", role: "group",
                         button {
@@ -557,6 +630,7 @@ fn NamespaceMainPane(
                     if is_empty_folder {
                         {
                             let del_path = full_display.clone();
+                            let after_del = parent_folder.clone();
                             let c = transport.clone();
                             rsx! {
                                 ConfirmButton {
@@ -565,11 +639,12 @@ fn NamespaceMainPane(
                                     on_confirm: move |_| {
                                         let client = c.clone();
                                         let p = del_path.clone();
+                                        let up = after_del.clone();
                                         spawn(async move {
                                             let mut st = store.read().clone();
                                             match st.delete_folder(&client, &p).await {
                                                 Ok(r) => {
-                                                    active_folder.set(String::new());
+                                                    on_folder.call(up);
                                                     on_flash.call(Flash::success(r.message));
                                                 }
                                                 Err(e) => on_flash.call(Flash::error(e.message)),
@@ -863,7 +938,7 @@ fn NamespaceMainPane(
                                             let mut st = store.read().clone();
                                             match st.rename_folder(&client, RenameFolderReq { src, dst: dst_full }).await {
                                                 Ok(r) => {
-                                                    active_folder.set(next);
+                                                    on_folder.call(next);
                                                     open_drawer.set(None);
                                                     on_flash.call(Flash::success(r.message));
                                                 }
@@ -900,13 +975,14 @@ fn NamespaceMainPane(
                                 if sub_n == 1 { "folder" } else { "folders" }
                             ));
                         }
+                        let sub_href = folder_href(&root, is_org, &cpath);
                         rsx! {
                             a {
                                 class: "ns-subcard",
-                                href: "#",
+                                href: "{sub_href}",
                                 onclick: move |e| {
                                     e.prevent_default();
-                                    active_folder.set(cpath.clone());
+                                    on_folder.call(cpath.clone());
                                 },
                                 span { class: "ns-subcard-icon", {file_icon(&child.name, true)} }
                                 span { class: "ns-subcard-body",
@@ -967,6 +1043,7 @@ fn NamespaceMainPane(
 #[component]
 pub fn ProfilePage(
     username: String,
+    #[props(default)] folder: Option<String>,
     initial_sub: ReadSignal<String>,
     signed_in: bool,
     transport: BrowserTransport,
@@ -975,11 +1052,19 @@ pub fn ProfilePage(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut tab = use_signal(|| initial_sub.peek().clone());
-    let mut active_folder = use_signal(String::new);
+    let mut active_folder = use_signal(|| folder.clone().unwrap_or_default());
     let mut tree_open = use_signal(|| false);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
     let mut hm_loaded_for = use_signal(String::new);
+    let nav = try_use_context::<NavSection>();
+
+    use_effect(use_reactive((&folder,), move |(next_folder,)| {
+        let next = next_folder.unwrap_or_default();
+        if *active_folder.peek() != next {
+            active_folder.set(next);
+        }
+    }));
 
     use_effect(move || {
         let next = initial_sub();
@@ -1119,15 +1204,22 @@ pub fn ProfilePage(
                                 for o in user_orgs {
                                     {
                                         let oname = o.name.clone();
+                                        let ohref = format!("/org/{}", encode_segment(&o.name));
                                         let ch = o.name.chars().next().unwrap_or('O').to_ascii_uppercase().to_string();
                                         rsx! {
                                             a {
                                                 class: "profile-org-tile",
-                                                href: "#",
+                                                href: "{ohref}",
                                                 title: "{o.name}",
                                                 onclick: move |e| {
                                                     e.prevent_default();
-                                                    page.set(VecoPage::Org(oname.clone()));
+                                                    if let Some(n) = nav {
+                                                        n.select("orgs");
+                                                    }
+                                                    page.set(VecoPage::Org {
+                                                        org: oname.clone(),
+                                                        folder: None,
+                                                    });
                                                 },
                                                 "{ch}"
                                             }
@@ -1175,32 +1267,51 @@ pub fn ProfilePage(
                             div {
                                 class: if active_folder().is_empty() { "ns-tree-row ns-tree-leaf ns-tree-root on" } else { "ns-tree-row ns-tree-leaf ns-tree-root" },
                                 span { class: "ns-tree-spacer", aria_hidden: "true" }
-                                a {
-                                    class: "ns-tree-link",
-                                    href: "#",
-                                    onclick: move |e| {
-                                        e.prevent_default();
-                                        tree_open.set(false);
-                                        active_folder.set(String::new());
-                                    },
-                                    Icon { name: "repo".to_owned(), size: 14 }
-                                    span { "All repositories" }
+                                {
+                                    let uname_root = user.username.clone();
+                                    let root_href = folder_href(&user.username, false, "");
+                                    rsx! {
+                                        a {
+                                            class: "ns-tree-link",
+                                            href: "{root_href}",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                tree_open.set(false);
+                                                active_folder.set(String::new());
+                                                page.set(VecoPage::User {
+                                                    username: uname_root.clone(),
+                                                    folder: None,
+                                                });
+                                            },
+                                            Icon { name: "repo".to_owned(), size: 14 }
+                                            span { "All repositories" }
+                                        }
+                                    }
                                 }
                                 span { class: "ns-tree-cnt", "{tree.repo_count}" }
                             }
                             if tree.children.is_empty() {
                                 div { class: "ns-tree-empty mute", "No subfolders yet" }
                             } else {
-                                {render_folder_nodes(
-                                    &tree,
-                                    &active_folder(),
-                                    &tree_filter(),
-                                    0,
-                                    EventHandler::new(move |p| {
-                                        tree_open.set(false);
-                                        active_folder.set(p);
-                                    }),
-                                )}
+                                {
+                                    let uname_tree = user.username.clone();
+                                    render_folder_nodes(
+                                        &user.username,
+                                        false,
+                                        &tree,
+                                        &active_folder(),
+                                        &tree_filter(),
+                                        0,
+                                        EventHandler::new(move |p: String| {
+                                            tree_open.set(false);
+                                            active_folder.set(p.clone());
+                                            page.set(VecoPage::User {
+                                                username: uname_tree.clone(),
+                                                folder: normalize_folder(Some(&p)),
+                                            });
+                                        }),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1301,15 +1412,28 @@ pub fn ProfilePage(
                         }
                     }
                 } else {
-                    NamespaceMainPane {
-                        root: user.username,
-                        ov: ov.clone(),
-                        signed_in,
-                        active_folder,
-                        open_drawer,
-                        transport,
-                        store,
-                        on_flash,
+                    {
+                        let uname_pane = user.username.clone();
+                        rsx! {
+                            NamespaceMainPane {
+                                root: user.username,
+                                is_org: false,
+                                ov: ov.clone(),
+                                signed_in,
+                                active_folder: active_folder(),
+                                on_folder: move |p: String| {
+                                    active_folder.set(p.clone());
+                                    page.set(VecoPage::User {
+                                        username: uname_pane.clone(),
+                                        folder: normalize_folder(Some(&p)),
+                                    });
+                                },
+                                open_drawer,
+                                transport,
+                                store,
+                                on_flash,
+                            }
+                        }
                     }
                 }
             }
@@ -1318,28 +1442,25 @@ pub fn ProfilePage(
 }
 
 // ---------------------------------------------------------------------------
-// Explore Page (.band.band-center: Repositories | Organizations)
+// Explore Page (01 EXPLORE: Repositories + Workspace Pulse + Live Activity + Workspace sub-tabs)
 // ---------------------------------------------------------------------------
 
 #[component]
 pub fn ExplorePage(
     initial_sub: ReadSignal<String>,
     auto_open_new: ReadSignal<bool>,
+    nav_seq: ReadSignal<u64>,
     signed_in: bool,
     current_user: Option<String>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
-    mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut sub = use_signal(|| initial_sub.peek().clone());
     let mut query = use_signal(String::new);
     let mut kind = use_signal(|| "all".to_owned());
     let mut sort = use_signal(|| "updated".to_owned());
-    let mut tree_open = use_signal(|| false);
-    let mut ns_filter = use_signal(String::new);
-    let mut show_new_repo = use_signal(|| auto_open_new() && initial_sub() == "repos");
-    let mut show_new_org = use_signal(|| auto_open_new() && initial_sub() == "orgs");
+    let mut show_new_repo = use_signal(|| *auto_open_new.peek());
 
     let mut nr_owner = use_signal(|| current_user.clone().unwrap_or_default());
     let mut nr_folder = use_signal(String::new);
@@ -1349,19 +1470,16 @@ pub fn ExplorePage(
     let mut nr_branch = use_signal(|| "main".to_owned());
     let mut nr_priv = use_signal(|| false);
 
-    let mut no_name = use_signal(String::new);
-    let mut no_full = use_signal(String::new);
-    let mut no_desc = use_signal(String::new);
-
     use_effect(move || {
+        let _seq = nav_seq();
         let next_sub = initial_sub();
         let auto = auto_open_new();
         if sub.peek().as_str() != next_sub.as_str() {
-            sub.set(next_sub.clone());
+            sub.set(next_sub);
         }
         if auto {
-            show_new_repo.set(next_sub == "repos");
-            show_new_org.set(next_sub == "orgs");
+            sub.set("repos".to_owned());
+            show_new_repo.set(true);
         }
     });
 
@@ -1448,7 +1566,306 @@ pub fn ExplorePage(
         _ => filtered_repos.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
     }
 
-    let mut filtered_orgs: Vec<&GitOrgSummary> = orgs
+    let all_repo_names: Vec<String> = repos.iter().map(|r| r.full_name.clone()).collect();
+    let viewer = current_user.clone().unwrap_or_default();
+    let active_sub = if !signed_in && sub() != "activity" {
+        "repos".to_owned()
+    } else {
+        sub()
+    };
+
+    let repo_column = rsx! {
+        div { class: "toolbar",
+            halo_plugin::kit::FilterField {
+                placeholder: "Search repos…",
+                value: "{query}",
+                on_filter: move |value| query.set(value),
+            }
+            div { class: "inline ghost-selects",
+                select {
+                    aria_label: "Filter repositories",
+                    value: "{kind}",
+                    onchange: move |e| kind.set(e.value()),
+                    option { value: "all", "Filter ({repos.len()})" }
+                    option { value: "mirrored", "Mirrored ({mirrored_n})" }
+                    option { value: "radicle", "Radicle ({radicle_n})" }
+                    if signed_in {
+                        option { value: "private", "Private ({private_n})" }
+                    }
+                }
+                select {
+                    aria_label: "Sort repositories",
+                    value: "{sort}",
+                    onchange: move |e| sort.set(e.value()),
+                    option { value: "updated", "Sort: Updated" }
+                    option { value: "stars", "Sort: Stars" }
+                    option { value: "name", "Sort: Name" }
+                }
+            }
+            if signed_in {
+                button {
+                    r#type: "button",
+                    class: "gbtn sm primary",
+                    onclick: move |_| show_new_repo.set(!show_new_repo()),
+                    Icon { name: "plus".to_owned(), size: 14 }
+                    span { "New repository" }
+                }
+            }
+        }
+
+        if signed_in && show_new_repo() {
+            div { class: "ns-drawer",
+                div { class: "ns-drawer-head",
+                    span { Icon { name: "plus".to_owned(), size: 14 } " New repository" }
+                    button {
+                        r#type: "button",
+                        class: "ns-icon-btn",
+                        aria_label: "Close form",
+                        onclick: move |_| show_new_repo.set(false),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                div { class: "stack",
+                    div { class: "fields",
+                        label { "owner" }
+                        select {
+                            value: "{nr_owner}",
+                            onchange: move |e| nr_owner.set(e.value()),
+                            for o in &owners {
+                                option { value: "{o}", "{o}" }
+                            }
+                        }
+                        label { "folder path (optional)" }
+                        input { placeholder: "infra/nix", value: "{nr_folder}", oninput: move |e| nr_folder.set(e.value()) }
+                        label { "repository name" }
+                        input { placeholder: "my-tool", value: "{nr_name}", oninput: move |e| nr_name.set(e.value()) }
+                        label { "description" }
+                        input { placeholder: "Short description", value: "{nr_desc}", oninput: move |e| nr_desc.set(e.value()) }
+                        label { "template repository (optional)" }
+                        select {
+                            value: "{nr_tpl}",
+                            onchange: move |e| nr_tpl.set(e.value()),
+                            option { value: "", "None (empty repository)" }
+                            for (marked, label) in [(true, "Templates"), (false, "Other repositories")] {
+                                if repos.iter().any(|r| r.is_template == marked) {
+                                    optgroup { label,
+                                        for r in repos.iter().filter(|r| r.is_template == marked) {
+                                            option { value: "{r.full_name}", "{r.full_name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        label { "default branch" }
+                        input { placeholder: "main", value: "{nr_branch}", oninput: move |e| nr_branch.set(e.value()) }
+                    }
+                    div { class: "options",
+                        label { class: "choice",
+                            input { r#type: "radio", name: "ex_priv", checked: !nr_priv(), onchange: move |_| nr_priv.set(false) }
+                            b { "Public" }
+                            span { "visible to everyone, eligible for GitHub two-way mirror and Radicle publishing" }
+                        }
+                        label { class: "choice",
+                            input { r#type: "radio", name: "ex_priv", checked: nr_priv(), onchange: move |_| nr_priv.set(true) }
+                            b { "Private" }
+                            span { "restricted to signed-in collaborators; never mirrored or published to Radicle" }
+                        }
+                    }
+                    div { class: "actions",
+                        {
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let folder = nr_folder().trim().trim_matches('/').to_owned();
+                                        let owner = if folder.is_empty() {
+                                            nr_owner()
+                                        } else {
+                                            format!("{}/{folder}", nr_owner())
+                                        };
+                                        let req = CreateRepoReq {
+                                            owner,
+                                            name: nr_name().trim().to_owned(),
+                                            description: nr_desc().trim().to_owned(),
+                                            private: nr_priv(),
+                                            template: Some(nr_tpl().trim().to_owned())
+                                                .filter(|s| !s.is_empty()),
+                                            default_branch: Some(
+                                                nr_branch().trim().to_owned(),
+                                            )
+                                            .filter(|s| !s.is_empty()),
+                                        };
+                                        let client = c.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.create_repo(&client, req).await {
+                                                Ok(r) => {
+                                                    nr_name.set(String::new());
+                                                    nr_desc.set(String::new());
+                                                    show_new_repo.set(false);
+                                                    on_flash.call(Flash::success(r.message));
+                                                }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Create repository"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if filtered_repos.is_empty() {
+            div { class: "gbox", EmptyState { icon: "repo", title: "No matching repositories" } }
+        } else {
+            div { class: "gbox ns-repo-box",
+                div { class: "flex-list",
+                    for r in filtered_repos {
+                        {render_repo_flex_row(r, false, "", transport.clone(), store)}
+                    }
+                }
+            }
+        }
+    };
+
+    rsx! {
+        div { class: "band band-center",
+            nav { class: "tabs", aria_label: "Explore sections",
+                button {
+                    r#type: "button",
+                    class: if active_sub == "repos" { "on" } else { "" },
+                    onclick: move |_| sub.set("repos".to_owned()),
+                    Icon { name: "repo".to_owned(), size: 15 }
+                    span { class: "label", "Repositories" }
+                    span { class: "count", "{repos.len()}" }
+                }
+                button {
+                    r#type: "button",
+                    class: if active_sub == "activity" { "on" } else { "" },
+                    onclick: move |_| sub.set("activity".to_owned()),
+                    Icon { name: "activity".to_owned(), size: 15 }
+                    span { class: "label", "Live Activity" }
+                }
+                if signed_in {
+                    for (id, label, icon) in [
+                        ("inbox", "Inbox", "comment"),
+                        ("reviews", "Reviews", "pr"),
+                        ("discover", "Discover", "globe"),
+                        ("library", "Saved", "star"),
+                        ("snippets", "Snippets", "code"),
+                        ("projects", "Projects", "folder"),
+                    ] {
+                        button {
+                            r#type: "button",
+                            class: if active_sub == id { "on" } else { "" },
+                            onclick: move |_| sub.set(id.to_owned()),
+                            Icon { name: icon.to_owned(), size: 15 }
+                            span { class: "label", "{label}" }
+                        }
+                    }
+                }
+            }
+        }
+
+        if signed_in {
+            datalist { id: "ws-repos",
+                for name in &all_repo_names {
+                    option { value: "{name}" }
+                }
+            }
+        }
+
+        match active_sub.as_str() {
+            "activity" => {
+                if signed_in {
+                    rsx! {
+                        div { class: "dash-grid",
+                            div { class: "dash-feed",
+                                LiveActivityFeed { transport: transport.clone(), store }
+                            }
+                            div { class: "dash-side",
+                                super::workspace::FollowingFeed {
+                                    on_discover: EventHandler::new(move |_| sub.set("discover".to_owned())),
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    rsx! { LiveActivityFeed { transport: transport.clone(), store } }
+                }
+            }
+            "inbox" => rsx! { div { class: "ws stack", super::workspace::Inbox {} } },
+            "reviews" => rsx! { div { class: "ws stack", super::workspace::Reviews {} } },
+            "discover" => rsx! { div { class: "ws stack", super::workspace::Discovery { user: viewer } } },
+            "library" => rsx! { div { class: "ws stack", super::workspace::Library { user: viewer } } },
+            "snippets" => rsx! { div { class: "ws stack", super::workspace::Snippets { user: viewer } } },
+            "projects" => rsx! { div { class: "ws stack", super::workspace::Projects { repos: all_repo_names } } },
+            _ => {
+                if signed_in {
+                    rsx! {
+                        div { class: "dash-grid",
+                            div { class: "dash-feed", {repo_column} }
+                            super::workspace::WorkspacePulseRail {
+                                on_select: move |t: String| sub.set(t),
+                            }
+                        }
+                    }
+                } else {
+                    rsx! { div { class: "ns-browser-main", {repo_column} } }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Organizations Directory Page (03 ORGANIZATIONS: signed-in root directory)
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn OrganizationsPage(
+    auto_open_new: ReadSignal<bool>,
+    nav_seq: ReadSignal<u64>,
+    signed_in: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    mut page: Signal<VecoPage>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let mut show_new_org = use_signal(|| *auto_open_new.peek());
+    let mut no_name = use_signal(String::new);
+    let mut no_full = use_signal(String::new);
+    let mut no_desc = use_signal(String::new);
+    let nav = try_use_context::<NavSection>();
+
+    use_effect(move || {
+        let _seq = nav_seq();
+        if auto_open_new() {
+            show_new_org.set(true);
+        }
+    });
+
+    let current = store.read().clone();
+    let Some(ov) = current.overview.data().cloned() else {
+        return match current.overview {
+            LoadState::Error(e) => {
+                rsx! { div { class: "gbox", div { class: "gbox-body empty", "{e.message}" } } }
+            }
+            _ => {
+                rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading organizations…" } } }
+            }
+        };
+    };
+
+    let q_low = query().trim().to_ascii_lowercase();
+    let mut filtered_orgs: Vec<&GitOrgSummary> = ov
+        .orgs
         .iter()
         .filter(|o| {
             q_low.is_empty()
@@ -1459,150 +1876,118 @@ pub fn ExplorePage(
         .collect();
     filtered_orgs.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Build global namespace roots (users + orgs)
-    let mut ns_roots: Vec<(String, bool)> = Vec::new();
-    let mut seen_ns = std::collections::HashSet::new();
-    for u in &ov.users {
-        let low = u.username.to_ascii_lowercase();
-        if seen_ns.contains(&low) {
-            continue;
-        }
-        let has_any = repos
-            .iter()
-            .any(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&u.username))
-            || ov
-                .folders
-                .iter()
-                .any(|f| f.root.eq_ignore_ascii_case(&u.username));
-        if has_any {
-            seen_ns.insert(low);
-            ns_roots.push((u.username.clone(), false));
-        }
-    }
-    for o in orgs {
-        let low = o.name.to_ascii_lowercase();
-        if seen_ns.insert(low) {
-            ns_roots.push((o.name.clone(), true));
-        }
-    }
-
-    let nfq = ns_filter().trim().to_ascii_lowercase();
+    let small_lbl = if ov.orgs.len() == 1 {
+        "1 organization".to_owned()
+    } else {
+        format!("{} organizations", ov.orgs.len())
+    };
 
     rsx! {
-        div { class: "band band-center",
-            nav { class: "tabs", aria_label: "Explore sections",
+        PageBand {
+            title: "Organizations",
+            icon: "org",
+            small: small_lbl,
+        }
+
+        div { class: "toolbar",
+            halo_plugin::kit::FilterField {
+                placeholder: "Search organizations…",
+                value: "{query}",
+                on_filter: move |value| query.set(value),
+            }
+            if signed_in {
                 button {
                     r#type: "button",
-                    class: if sub() == "repos" { "on" } else { "" },
-                    onclick: move |_| sub.set("repos".to_owned()),
-                    Icon { name: "repo".to_owned(), size: 15 }
-                    span { class: "label", "Repositories" }
-                    span { class: "count", "{repos.len()}" }
-                }
-                button {
-                    r#type: "button",
-                    class: if sub() == "orgs" { "on" } else { "" },
-                    onclick: move |_| sub.set("orgs".to_owned()),
-                    Icon { name: "org".to_owned(), size: 15 }
-                    span { class: "label", "Organizations" }
-                    span { class: "count", "{orgs.len()}" }
-                }
-                button {
-                    r#type: "button",
-                    class: if sub() == "activity" { "on" } else { "" },
-                    onclick: move |_| sub.set("activity".to_owned()),
-                    Icon { name: "activity".to_owned(), size: 15 }
-                    span { class: "label", "Live Activity" }
+                    class: "gbtn sm primary",
+                    onclick: move |_| show_new_org.set(!show_new_org()),
+                    Icon { name: "plus".to_owned(), size: 14 }
+                    span { "New organization" }
                 }
             }
         }
 
-        if sub() == "activity" {
-            LiveActivityFeed { transport: transport.clone(), store }
-        } else if sub() == "orgs" {
-            div { class: "toolbar",
-                halo_plugin::kit::FilterField {
-                    placeholder: "Search orgs…",
-                    value: "{query}",
-                    on_filter: move |value| query.set(value),
-                }
-                if signed_in {
+        if signed_in && show_new_org() {
+            div { class: "ns-drawer",
+                div { class: "ns-drawer-head",
+                    span { Icon { name: "org".to_owned(), size: 14 } " New organization" }
                     button {
                         r#type: "button",
-                        class: "gbtn sm primary",
-                        onclick: move |_| show_new_org.set(!show_new_org()),
-                        Icon { name: "plus".to_owned(), size: 14 }
-                        span { "New organization" }
+                        class: "ns-icon-btn",
+                        aria_label: "Close form",
+                        onclick: move |_| show_new_org.set(false),
+                        Icon { name: "x".to_owned(), size: 14 }
                     }
                 }
-            }
-
-            if signed_in && show_new_org() {
-                div { class: "ns-drawer",
-                    div { class: "ns-drawer-head",
-                        span { Icon { name: "org".to_owned(), size: 14 } " New organization" }
-                        button { r#type: "button", class: "ns-icon-btn", aria_label: "Close form", onclick: move |_| show_new_org.set(false),
-                            Icon { name: "x".to_owned(), size: 14 }
-                        }
+                div { class: "stack",
+                    div { class: "fields",
+                        label { "slug" }
+                        input { placeholder: "labs", value: "{no_name}", oninput: move |e| no_name.set(e.value()) }
+                        label { "full name" }
+                        input { placeholder: "Labs", value: "{no_full}", oninput: move |e| no_full.set(e.value()) }
+                        label { "description" }
+                        input { placeholder: "Experimental repos", value: "{no_desc}", oninput: move |e| no_desc.set(e.value()) }
                     }
-                    div { class: "stack",
-                        div { class: "fields",
-                            label { "slug" }
-                            input { placeholder: "labs", value: "{no_name}", oninput: move |e| no_name.set(e.value()) }
-                            label { "full name" }
-                            input { placeholder: "Labs", value: "{no_full}", oninput: move |e| no_full.set(e.value()) }
-                            label { "description" }
-                            input { placeholder: "Experimental repos", value: "{no_desc}", oninput: move |e| no_desc.set(e.value()) }
-                        }
-                        div { class: "actions",
-                            {
-                                let c = transport.clone();
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        onclick: move |_| {
-                                            let req = CreateOrgReq {
-                                                name: no_name().trim().to_owned(),
-                                                display_name: no_full().trim().to_owned(),
-                                                description: no_desc().trim().to_owned(),
-                                            };
-                                            let client = c.clone();
-                                            spawn(async move {
-                                                let mut st = store.read().clone();
-                                                match st.create_org(&client, req).await {
-                                                    Ok(r) => {
-                                                        no_name.set(String::new());
-                                                        no_full.set(String::new());
-                                                        no_desc.set(String::new());
-                                                        show_new_org.set(false);
-                                                        on_flash.call(Flash::success(r.message));
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                    div { class: "actions",
+                        {
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        let req = CreateOrgReq {
+                                            name: no_name().trim().to_owned(),
+                                            display_name: no_full().trim().to_owned(),
+                                            description: no_desc().trim().to_owned(),
+                                        };
+                                        let client = c.clone();
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.create_org(&client, req).await {
+                                                Ok(r) => {
+                                                    no_name.set(String::new());
+                                                    no_full.set(String::new());
+                                                    no_desc.set(String::new());
+                                                    show_new_org.set(false);
+                                                    on_flash.call(Flash::success(r.message));
                                                 }
-                                                store.set(st);
-                                            });
-                                        },
-                                        "Create organization"
-                                    }
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    "Create organization"
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            if filtered_orgs.is_empty() {
-                div { class: "gbox", EmptyState { icon: "org", title: "No matching organizations" } }
-            } else {
-                div { class: "flex-list",
+        if filtered_orgs.is_empty() {
+            div { class: "gbox",
+                EmptyState {
+                    icon: "org",
+                    title: if q_low.is_empty() { "No organizations yet" } else { "No matching organizations" },
+                    hint: if q_low.is_empty() { "Create an organization to group repositories and folder trees." } else { "Try a different organization name or description." },
+                }
+            }
+        } else {
+            div { class: "gbox ns-repo-box",
+                div { class: "flex-list org-dir-list",
                     for o in filtered_orgs {
                         {
                             let oname = o.name.clone();
+                            let ohref = format!("/org/{}", encode_segment(&o.name));
                             let ch = o.name.chars().next().unwrap_or('O').to_ascii_uppercase().to_string();
-                            let rcnt = repos
+                            let org_repos: Vec<&GitRepoSummary> = ov
+                                .repos
                                 .iter()
                                 .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&o.name))
-                                .count();
+                                .collect();
+                            let rcnt = org_repos.len();
+                            let fcnt = count_folders(&build_folder_tree(&o.name, &ov.folders, &org_repos));
+                            let mcnt = o.members.len();
                             rsx! {
                                 div { class: "flex-item open-row",
                                     span { class: "org-avatar", "{ch}" }
@@ -1610,12 +1995,21 @@ pub fn ExplorePage(
                                         div { class: "flex-item-title",
                                             a {
                                                 class: "org-list-name row-target",
-                                                href: "#",
+                                                href: "{ohref}",
                                                 onclick: move |e| {
                                                     e.prevent_default();
-                                                    page.set(VecoPage::Org(oname.clone()));
+                                                    if let Some(n) = nav {
+                                                        n.select("orgs");
+                                                    }
+                                                    page.set(VecoPage::Org {
+                                                        org: oname.clone(),
+                                                        folder: None,
+                                                    });
                                                 },
                                                 "{o.name}"
+                                            }
+                                            if !o.full_name.is_empty() && o.full_name != o.name {
+                                                span { class: "mute", "{o.full_name}" }
                                             }
                                             if o.visibility != "public" && !o.visibility.is_empty() {
                                                 Badge { label: o.visibility.clone(), tone: StatusTone::None }
@@ -1624,283 +2018,24 @@ pub fn ExplorePage(
                                         if !o.description.is_empty() {
                                             p { class: "flex-item-desc", span { "{o.description}" } }
                                         }
-                                        div { class: "flex-item-meta",
-                                            span { Icon { name: "repo".to_owned(), size: 13 } " {rcnt} repositories" }
-                                            span { Icon { name: "user".to_owned(), size: 13 } " {o.members.len()} members" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            div { class: "ns-browser-grid",
-                aside { class: "ns-tree-panel ns-tree-side", aria_label: "Namespaces",
-                    div { class: "ns-tree-head",
-                        halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Namespaces" }
-                        span { class: "ns-tree-title",
-                            Icon { name: "folder".to_owned(), size: 14 }
-                            span { "Namespaces" }
-                        }
-                    }
-                    input {
-                        r#type: "search",
-                        class: "ns-tree-filter",
-                        aria_label: "Filter namespaces",
-                        placeholder: "Filter namespaces…",
-                        value: "{ns_filter}",
-                        oninput: move |e| ns_filter.set(e.value()),
-                    }
-                    nav { class: "ns-tree-list", aria_label: "All namespaces",
-                        div { class: "ns-tree-row ns-tree-leaf ns-tree-root on",
-                            span { class: "ns-tree-spacer", aria_hidden: "true" }
-                            a {
-                                class: "ns-tree-link",
-                                href: "#",
-                                onclick: move |e| {
-                                    e.prevent_default();
-                                    tree_open.set(false);
-                                    query.set(String::new());
-                                },
-                                Icon { name: "repo".to_owned(), size: 14 }
-                                span { "All repositories" }
-                            }
-                            span { class: "ns-tree-cnt", "{repos.len()}" }
-                        }
-                        for (root_name, is_org) in &ns_roots {
-                            {
-                                let r_name = root_name.clone();
-                                let is_o = *is_org;
-                                let root_repos: Vec<&GitRepoSummary> = repos
-                                    .iter()
-                                    .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&r_name))
-                                    .collect();
-                                let tree = build_folder_tree(&r_name, &ov.folders, &root_repos);
-                                let cnt_cls = if root_repos.is_empty() {
-                                    "ns-tree-cnt is-zero"
-                                } else {
-                                    "ns-tree-cnt"
-                                };
-                                let matches = nfq.is_empty()
-                                    || r_name.to_ascii_lowercase().contains(&nfq)
-                                    || child_matches_filter(&tree, &nfq);
-                                if !matches {
-                                    rsx! {}
-                                } else if !tree.children.is_empty() {
-                                    let r_click = r_name.clone();
-                                    let r_child = r_name.clone();
-                                    rsx! {
-                                        details { class: "ns-tree-dir", open: true,
-                                            summary { class: "ns-tree-row",
-                                                Icon { name: "chevron-right".to_owned(), size: 12, class: "ns-tree-chev".to_owned() }
-                                                a {
-                                                    class: "ns-tree-link",
-                                                    href: "#",
-                                                    onclick: move |e| {
-                                                        e.prevent_default();
-                                                        if is_o {
-                                                            page.set(VecoPage::Org(r_click.clone()));
-                                                        } else {
-                                                            page.set(VecoPage::User(r_click.clone()));
-                                                        }
-                                                    },
-                                                    Icon { name: if is_o { "org".to_owned() } else { "user".to_owned() }, size: 14 }
-                                                    span { "{r_name}" }
-                                                }
-                                                span { class: "{cnt_cls}", "{root_repos.len()}" }
+                                        div { class: "flex-item-meta org-dir-meta",
+                                            span {
+                                                Icon { name: "repo".to_owned(), size: 13 }
+                                                if rcnt == 1 { " 1 repository" } else { " {rcnt} repositories" }
                                             }
-                                            div { class: "ns-tree-children",
-                                                {render_folder_nodes(
-                                                    &tree,
-                                                    "",
-                                                    &nfq,
-                                                    1,
-                                                    EventHandler::new(move |subpath: String| {
-                                                        query.set(format!("{r_child}/{subpath}"));
-                                                    }),
-                                                )}
+                                            span {
+                                                Icon { name: "folder".to_owned(), size: 13 }
+                                                if fcnt == 1 { " 1 folder" } else { " {fcnt} folders" }
+                                            }
+                                            span {
+                                                Icon { name: "user".to_owned(), size: 13 }
+                                                if mcnt == 1 { " 1 member" } else { " {mcnt} members" }
                                             }
                                         }
                                     }
-                                } else {
-                                    let r_click = r_name.clone();
-                                    rsx! {
-                                        div { class: "ns-tree-row ns-tree-leaf",
-                                            span { class: "ns-tree-spacer", aria_hidden: "true" }
-                                            a {
-                                                class: "ns-tree-link",
-                                                href: "#",
-                                                onclick: move |e| {
-                                                    e.prevent_default();
-                                                    if is_o {
-                                                        page.set(VecoPage::Org(r_click.clone()));
-                                                    } else {
-                                                        page.set(VecoPage::User(r_click.clone()));
-                                                    }
-                                                },
-                                                Icon { name: if is_o { "org".to_owned() } else { "user".to_owned() }, size: 14 }
-                                                span { "{r_name}" }
-                                            }
-                                            span { class: "{cnt_cls}", "{root_repos.len()}" }
-                                        }
+                                    div { class: "flex-item-side",
+                                        Icon { name: "chevron-right".to_owned(), size: 15, class: "mute".to_owned() }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                div { class: "ns-browser-main",
-                    div { class: "toolbar",
-                        halo_plugin::kit::FilterField {
-                    placeholder: "Search repos…",
-                    value: "{query}",
-                    on_filter: move |value| query.set(value),
-                }
-                        div { class: "inline ghost-selects",
-                            select {
-                                aria_label: "Filter repositories",
-                                value: "{kind}",
-                                onchange: move |e| kind.set(e.value()),
-                                option { value: "all", "Filter ({repos.len()})" }
-                                option { value: "mirrored", "Mirrored ({mirrored_n})" }
-                                option { value: "radicle", "Radicle ({radicle_n})" }
-                                if signed_in {
-                                    option { value: "private", "Private ({private_n})" }
-                                }
-                            }
-                            select {
-                                aria_label: "Sort repositories",
-                                value: "{sort}",
-                                onchange: move |e| sort.set(e.value()),
-                                option { value: "updated", "Sort: Updated" }
-                                option { value: "stars", "Sort: Stars" }
-                                option { value: "name", "Sort: Name" }
-                            }
-                        }
-                        if signed_in {
-                            button {
-                                r#type: "button",
-                                class: "gbtn sm primary",
-                                onclick: move |_| show_new_repo.set(!show_new_repo()),
-                                Icon { name: "plus".to_owned(), size: 14 }
-                                span { "New repository" }
-                            }
-                        }
-                    }
-
-                    if signed_in && show_new_repo() {
-                        div { class: "ns-drawer",
-                            div { class: "ns-drawer-head",
-                                span { Icon { name: "plus".to_owned(), size: 14 } " New repository" }
-                                button { r#type: "button", class: "ns-icon-btn", aria_label: "Close form", onclick: move |_| show_new_repo.set(false),
-                                    Icon { name: "x".to_owned(), size: 14 }
-                                }
-                            }
-                            div { class: "stack",
-                                div { class: "fields",
-                                    label { "owner" }
-                                    select {
-                                        value: "{nr_owner}",
-                                        onchange: move |e| nr_owner.set(e.value()),
-                                        for o in &owners {
-                                            option { value: "{o}", "{o}" }
-                                        }
-                                    }
-                                    label { "folder path (optional)" }
-                                    input { placeholder: "infra/nix", value: "{nr_folder}", oninput: move |e| nr_folder.set(e.value()) }
-                                    label { "repository name" }
-                                    input { placeholder: "my-tool", value: "{nr_name}", oninput: move |e| nr_name.set(e.value()) }
-                                    label { "description" }
-                                    input { placeholder: "Short description", value: "{nr_desc}", oninput: move |e| nr_desc.set(e.value()) }
-                                    label { "template repository (optional)" }
-                                    select {
-                                        value: "{nr_tpl}",
-                                        onchange: move |e| nr_tpl.set(e.value()),
-                                        option { value: "", "None (empty repository)" }
-                                        for (marked,label) in [(true,"Templates"),(false,"Other repositories")]{
-                                            if repos.iter().any(|r|r.is_template==marked){
-                                                optgroup{label,
-                                                    for r in repos.iter().filter(|r|r.is_template==marked){
-                                                        option { value: "{r.full_name}", "{r.full_name}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    label { "default branch" }
-                                    input { placeholder: "main", value: "{nr_branch}", oninput: move |e| nr_branch.set(e.value()) }
-                                }
-                                div { class: "options",
-                                    label { class: "choice",
-                                        input { r#type: "radio", name: "ex_priv", checked: !nr_priv(), onchange: move |_| nr_priv.set(false) }
-                                        b { "Public" }
-                                        span { "visible to everyone, eligible for GitHub two-way mirror and Radicle publishing" }
-                                    }
-                                    label { class: "choice",
-                                        input { r#type: "radio", name: "ex_priv", checked: nr_priv(), onchange: move |_| nr_priv.set(true) }
-                                        b { "Private" }
-                                        span { "restricted to signed-in collaborators; never mirrored or published to Radicle" }
-                                    }
-                                }
-                                div { class: "actions",
-                                    {
-                                        let c = transport.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                onclick: move |_| {
-                                                    let folder = nr_folder().trim().trim_matches('/').to_owned();
-                                                    let owner = if folder.is_empty() {
-                                                        nr_owner()
-                                                    } else {
-                                                        format!("{}/{folder}", nr_owner())
-                                                    };
-                                                    let req = CreateRepoReq {
-                                                        owner,
-                                                        name: nr_name().trim().to_owned(),
-                                                        description: nr_desc().trim().to_owned(),
-                                                        private: nr_priv(),
-                                                        template: Some(nr_tpl().trim().to_owned())
-                                                            .filter(|s| !s.is_empty()),
-                                                        default_branch: Some(
-                                                            nr_branch().trim().to_owned(),
-                                                        )
-                                                        .filter(|s| !s.is_empty()),
-                                                    };
-                                                    let client = c.clone();
-                                                    spawn(async move {
-                                                        let mut st = store.read().clone();
-                                                        match st.create_repo(&client, req).await {
-                                                            Ok(r) => {
-                                                                nr_name.set(String::new());
-                                                                nr_desc.set(String::new());
-                                                                show_new_repo.set(false);
-                                                                on_flash.call(Flash::success(r.message));
-                                                            }
-                                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                                        }
-                                                        store.set(st);
-                                                    });
-                                                },
-                                                "Create repository"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if filtered_repos.is_empty() {
-                        div { class: "gbox", EmptyState { icon: "repo", title: "No matching repositories" } }
-                    } else {
-                        div { class: "gbox ns-repo-box",
-                            div { class: "flex-list",
-                                for r in filtered_repos {
-                                    {render_repo_flex_row(r, false, "", transport.clone(), store)}
                                 }
                             }
                         }
@@ -1912,12 +2047,13 @@ pub fn ExplorePage(
 }
 
 // ---------------------------------------------------------------------------
-// Org Detail Page (.org-header + Repositories / Members / Teams)
+// Org Detail Page (.org-header + hierarchical folder browser + Members / Teams)
 // ---------------------------------------------------------------------------
 
 #[component]
 pub fn OrgDetailPage(
     org_name: String,
+    #[props(default)] folder: Option<String>,
     signed_in: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
@@ -1925,12 +2061,20 @@ pub fn OrgDetailPage(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut tab = use_signal(|| "repos".to_owned());
-    let mut active_folder = use_signal(String::new);
+    let mut active_folder = use_signal(|| folder.clone().unwrap_or_default());
     let mut tree_open = use_signal(|| false);
     let mut tree_filter = use_signal(String::new);
     let mut open_drawer = use_signal(|| Option::<String>::None);
     let mut new_member = use_signal(String::new);
     let mut new_role = use_signal(|| "member".to_owned());
+    let nav = try_use_context::<NavSection>();
+
+    use_effect(use_reactive((&folder,), move |(next_folder,)| {
+        let next = next_folder.unwrap_or_default();
+        if *active_folder.peek() != next {
+            active_folder.set(next);
+        }
+    }));
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -1990,12 +2134,30 @@ pub fn OrgDetailPage(
                             }
                         }
                     }
-                }
-                button {
-                    r#type: "button",
-                    class: "gbtn sm ghost",
-                    onclick: move |_| page.set(VecoPage::Root),
-                    "← Explore"
+                    a {
+                        class: "gbtn sm ghost",
+                        href: "/orgs",
+                        onclick: move |e| {
+                            e.prevent_default();
+                            if let Some(n) = nav {
+                                n.select("orgs");
+                            }
+                            page.set(VecoPage::Orgs);
+                        },
+                        "← Organizations"
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| {
+                            if let Some(n) = nav {
+                                n.select("explore");
+                            }
+                            page.set(VecoPage::Root);
+                        },
+                        "← Explore"
+                    }
                 }
             }
         }
@@ -2104,10 +2266,13 @@ pub fn OrgDetailPage(
                                             div {
                                                 a {
                                                     class: "row-link",
-                                                    href: "#",
+                                                    href: "/u/{u_click}",
                                                     onclick: move |e| {
                                                         e.prevent_default();
-                                                        page.set(VecoPage::User(u_click.clone()));
+                                                        page.set(VecoPage::User {
+                                                            username: u_click.clone(),
+                                                            folder: None,
+                                                        });
                                                     },
                                                     "{u.filter(|x| !x.full_name.is_empty()).map(|x| x.full_name.as_str()).unwrap_or(uname)}"
                                                 }
@@ -2176,6 +2341,21 @@ pub fn OrgDetailPage(
             } else {
                 div { class: "ns-browser-grid",
                     aside { class: "ns-tree-panel ns-tree-side", aria_label: "Folder explorer",
+                        if signed_in {
+                            a {
+                                class: "ns-tree-back",
+                                href: "/orgs",
+                                onclick: move |e| {
+                                    e.prevent_default();
+                                    tree_open.set(false);
+                                    if let Some(n) = nav {
+                                        n.select("orgs");
+                                    }
+                                    page.set(VecoPage::Orgs);
+                                },
+                                "← All organizations"
+                            }
+                        }
                         div { class: "ns-tree-head",
                             halo_plugin::kit::TreeToggle { expanded: tree_open, label: "Folders", current: active_folder() }
                             span { class: "ns-tree-title",
@@ -2209,45 +2389,86 @@ pub fn OrgDetailPage(
                             div {
                                 class: if active_folder().is_empty() { "ns-tree-row ns-tree-leaf ns-tree-root on" } else { "ns-tree-row ns-tree-leaf ns-tree-root" },
                                 span { class: "ns-tree-spacer", aria_hidden: "true" }
-                                a {
-                                    class: "ns-tree-link",
-                                    href: "#",
-                                    onclick: move |e| {
-                                        e.prevent_default();
-                                        tree_open.set(false);
-                                        active_folder.set(String::new());
-                                    },
-                                    Icon { name: "repo".to_owned(), size: 14 }
-                                    span { "All repositories" }
+                                {
+                                    let oname_root = org.name.clone();
+                                    let root_href = folder_href(&org.name, true, "");
+                                    rsx! {
+                                        a {
+                                            class: "ns-tree-link",
+                                            href: "{root_href}",
+                                            onclick: move |e| {
+                                                e.prevent_default();
+                                                tree_open.set(false);
+                                                active_folder.set(String::new());
+                                                page.set(VecoPage::Org {
+                                                    org: oname_root.clone(),
+                                                    folder: None,
+                                                });
+                                            },
+                                            Icon { name: "repo".to_owned(), size: 14 }
+                                            span { "All repositories" }
+                                        }
+                                    }
                                 }
                                 span { class: "ns-tree-cnt", "{tree.repo_count}" }
                             }
                             if tree.children.is_empty() {
                                 div { class: "ns-tree-empty mute", "No subfolders yet" }
                             } else {
-                                {render_folder_nodes(
-                                    &tree,
-                                    &active_folder(),
-                                    &tree_filter(),
-                                    0,
-                                    EventHandler::new(move |p| {
-                                        tree_open.set(false);
-                                        active_folder.set(p);
-                                    }),
-                                )}
+                                {
+                                    let oname_tree = org.name.clone();
+                                    render_folder_nodes(
+                                        &org.name,
+                                        true,
+                                        &tree,
+                                        &active_folder(),
+                                        &tree_filter(),
+                                        0,
+                                        EventHandler::new(move |p: String| {
+                                            tree_open.set(false);
+                                            active_folder.set(p.clone());
+                                            page.set(VecoPage::Org {
+                                                org: oname_tree.clone(),
+                                                folder: normalize_folder(Some(&p)),
+                                            });
+                                        }),
+                                    )
+                                }
                             }
                         }
                     }
                     div { class: "ns-browser-main",
-                        NamespaceMainPane {
-                            root: org.name,
-                            ov: ov.clone(),
-                            signed_in,
-                            active_folder,
-                            open_drawer,
-                            transport,
-                            store,
-                            on_flash,
+                        {
+                            let oname_pane = org.name.clone();
+                            let on_back_orgs = signed_in.then(|| {
+                                EventHandler::new(move |_| {
+                                    if let Some(n) = nav {
+                                        n.select("orgs");
+                                    }
+                                    page.set(VecoPage::Orgs);
+                                })
+                            });
+                            rsx! {
+                                NamespaceMainPane {
+                                    root: org.name,
+                                    is_org: true,
+                                    ov: ov.clone(),
+                                    signed_in,
+                                    active_folder: active_folder(),
+                                    on_folder: move |p: String| {
+                                        active_folder.set(p.clone());
+                                        page.set(VecoPage::Org {
+                                            org: oname_pane.clone(),
+                                            folder: normalize_folder(Some(&p)),
+                                        });
+                                    },
+                                    on_back_orgs,
+                                    open_drawer,
+                                    transport,
+                                    store,
+                                    on_flash,
+                                }
+                            }
                         }
                     }
                 }
@@ -3085,7 +3306,12 @@ pub fn RadicleHubPage(
                                     super::radicle_explorer::RadicleDidBadge {
                                         did_or_nid: did.clone(),
                                         users: users.clone(),
-                                        on_open_user: Some(EventHandler::new(move |un| page.set(VecoPage::User(un)))),
+                                        on_open_user: Some(EventHandler::new(move |un| {
+                                            page.set(VecoPage::User {
+                                                username: un,
+                                                folder: None,
+                                            })
+                                        })),
                                         on_flash: Some(on_flash),
                                     }
                                 }
@@ -3902,7 +4128,36 @@ pub fn GlobalSearchPage(
 
 #[cfg(test)]
 mod radicle_event_tests {
-    use super::{classify_event_category, parse_live_event_msg};
+    use super::{
+        GitFolder, GitRepoSummary, build_folder_tree, classify_event_category, find_folder_node,
+        parse_live_event_msg,
+    };
+
+    #[test]
+    fn find_folder_node_matches_segments_case_insensitively() {
+        let folders = vec![GitFolder {
+            root: "acme".to_owned(),
+            path: "Infra/Nix".to_owned(),
+            full_path: "acme/Infra/Nix".to_owned(),
+        }];
+        let repo = GitRepoSummary {
+            owner: "acme/Infra/Nix".to_owned(),
+            name: "flake".to_owned(),
+            full_name: "acme/Infra/Nix/flake".to_owned(),
+            ..Default::default()
+        };
+        let tree = build_folder_tree("acme", &folders, &[&repo]);
+        assert!(find_folder_node(&tree, "Infra/Nix").is_some());
+        assert_eq!(
+            find_folder_node(&tree, "infra/nix").map(|n| n.repo_count),
+            Some(1)
+        );
+        assert_eq!(
+            find_folder_node(&tree, "INFRA/NIX").map(|n| n.path.as_str()),
+            Some("Infra/Nix")
+        );
+        assert!(find_folder_node(&tree, "infra/missing").is_none());
+    }
 
     #[test]
     fn classifies_and_parses_all_radicle_live_events() {

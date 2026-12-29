@@ -1207,6 +1207,7 @@ fn nav_icon_for(tab_id: &str) -> &'static str {
         "posture" => "shield",
         "topology" => "fork",
         "persons" | "profile" => "user",
+        "orgs" => "org",
         "groups" => "users",
         "oauth2" => "shield",
         "ssh" | "keys" | "tokens" => "key",

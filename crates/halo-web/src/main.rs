@@ -512,6 +512,12 @@ fn App() -> Element {
     let host_manifest = active_manifest
         .clone()
         .unwrap_or_else(|| PluginManifest::compiled(&app_id, &app_id, "", "box"));
+    let on_sync_section = use_callback(move |t: String| {
+        user_picked_tab.set(true);
+        if *active_tab.peek() != t {
+            active_tab.set(t);
+        }
+    });
     let on_section = use_callback(move |t: String| {
         user_picked_tab.set(true);
         if let Some(win) = web_sys::window() {
@@ -523,7 +529,9 @@ fn App() -> Element {
             let cur_path = win.location().pathname().unwrap_or_else(|_| "/".to_owned());
             let cur_hash = win.location().hash().unwrap_or_default();
             let cur_full = format!("{cur_path}{cur_hash}");
+            let already_on_canonical = cur_hash.is_empty() && cur_path == format!("/{t}");
             if cur_full != target_url
+                && !already_on_canonical
                 && let Ok(hist) = win.history()
             {
                 let _ =
@@ -537,6 +545,7 @@ fn App() -> Element {
         session: session(),
         active_tab: active_tab(),
         on_section,
+        on_sync_section,
         nav_seq: nav_seq(),
         manifest: host_manifest,
     };

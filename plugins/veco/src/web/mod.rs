@@ -45,24 +45,11 @@ impl HaloWebPlugin for VecoWebPlugin {
     }
 
     fn nav_section<'a>(&self, tab: &'a str) -> &'a str {
-        match tab.split(':').next().unwrap_or(tab) {
-            "new-repo" | "new-org" => "explore",
-            section => section,
-        }
+        crate::nav_section(tab)
     }
 
     fn nav_tabs_for_session(&self, session: Option<&SessionInfo>) -> Vec<(String, String)> {
-        let signed_in = session
-            .and_then(|s| s.identity.user.as_deref())
-            .is_some_and(|u| !u.is_empty());
-        if signed_in {
-            self.nav_tabs()
-        } else {
-            vec![
-                ("explore".to_owned(), "Explore".to_owned()),
-                ("radicle".to_owned(), "Radicle".to_owned()),
-            ]
-        }
+        crate::nav_tabs_for_session(session)
     }
 
     fn create_tabs(&self, _is_admin: bool) -> Vec<(String, String, String)> {
@@ -95,6 +82,7 @@ impl HaloWebPlugin for VecoWebPlugin {
     }
 
     fn render(&self, host: WebHost, on_flash: EventHandler<Flash>) -> Element {
+        let session_loaded = host.session.is_some();
         let current_user = host
             .session
             .as_ref()
@@ -106,13 +94,114 @@ impl HaloWebPlugin for VecoWebPlugin {
             VecoView {
                 transport: host.transport,
                 active_tab: host.active_tab,
+                on_sync_section: host.on_sync_section,
                 nav_seq: host.nav_seq,
+                session_loaded,
                 signed_in,
                 is_admin,
                 current_user,
                 on_flash,
             }
         }
+    }
+}
+
+/// Context for silent host section synchronization so child views keep header highlights synced without pushing duplicate history entries.
+#[derive(Clone, Copy)]
+pub(crate) struct NavSection {
+    on_sync_section: EventHandler<String>,
+    active_tab: ReadSignal<String>,
+    signed_in: ReadSignal<bool>,
+}
+
+impl NavSection {
+    pub fn select(&self, target: &str) {
+        let resolved = if target == "orgs" && !(self.signed_in)() {
+            "explore"
+        } else {
+            target
+        };
+        let cur = self.active_tab.peek();
+        if crate::nav_section(&cur) == resolved {
+            return;
+        }
+        self.on_sync_section.call(resolved.to_owned());
+    }
+}
+
+fn current_url_hash() -> String {
+    web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn normalize_folder(folder: Option<&str>) -> Option<String> {
+    let raw = folder?.trim().trim_matches('/');
+    if raw.is_empty() {
+        return None;
+    }
+    let mut segs = Vec::new();
+    for part in raw.split('/') {
+        let clean = part.trim();
+        if clean.is_empty() || clean == "." || clean == ".." {
+            return None;
+        }
+        segs.push(clean);
+    }
+    (!segs.is_empty()).then(|| segs.join("/"))
+}
+
+pub(crate) fn decode_folder_subpath(raw: &str) -> Option<String> {
+    let mut segs = Vec::new();
+    for part in raw.trim_matches('/').split('/') {
+        if part.is_empty() {
+            continue;
+        }
+        let decoded = decode_percent(part);
+        let clean = decoded.trim();
+        if clean.is_empty()
+            || clean == "."
+            || clean == ".."
+            || clean.contains('/')
+            || clean.contains('\\')
+        {
+            return None;
+        }
+        segs.push(clean.to_owned());
+    }
+    (!segs.is_empty()).then(|| segs.join("/"))
+}
+
+/// Resolves synchronous initial page state for non-repo routes to avoid a frame-1 flash.
+pub(crate) fn initial_page_for_path(path: &str) -> (VecoPage, bool) {
+    match parse_veco_url(path) {
+        VecoRoute::Root => (VecoPage::Root, false),
+        VecoRoute::Page(pg) => (pg, false),
+        _ => (VecoPage::Root, true),
+    }
+}
+
+/// Maps a dedicated `VecoPage` to its owning top-level navigation section.
+pub(crate) fn section_for_page(
+    pg: &VecoPage,
+    signed_in: bool,
+    current_user: Option<&str>,
+) -> Option<&'static str> {
+    match pg {
+        VecoPage::Root => None,
+        VecoPage::Orgs | VecoPage::Org { .. } | VecoPage::OrgSettings(_) => {
+            Some(if signed_in { "orgs" } else { "explore" })
+        }
+        VecoPage::RadicleHub | VecoPage::RadicleRepo(_) => Some("radicle"),
+        VecoPage::MirrorsHub => Some("mirrors"),
+        VecoPage::User { username, .. } => {
+            if signed_in && current_user.is_some_and(|u| u.eq_ignore_ascii_case(username)) {
+                Some("profile")
+            } else {
+                Some("explore")
+            }
+        }
+        VecoPage::Snippet(_) => Some("explore"),
     }
 }
 
@@ -160,14 +249,21 @@ pub(crate) fn render_jj_badges(
     }
 }
 
-/// Active non-repo sub-page (e.g., viewing a specific org or user profile).
+/// Active non-repo sub-page (e.g., viewing organizations, an org folder, or a user profile).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum VecoPage {
     #[default]
     Root,
-    Org(String),
+    Orgs,
+    Org {
+        org: String,
+        folder: Option<String>,
+    },
     OrgSettings(String),
-    User(String),
+    User {
+        username: String,
+        folder: Option<String>,
+    },
     Snippet(String),
     MirrorsHub,
     RadicleHub,
@@ -295,10 +391,25 @@ pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
     }
     match pg {
         VecoPage::Root => "/".to_owned(),
-        VecoPage::Org(o) => format!("/org/{o}"),
-        VecoPage::OrgSettings(o) => format!("/org/{o}/settings"),
+        VecoPage::Orgs => "/orgs".to_owned(),
+        VecoPage::Org { org, folder } => match normalize_folder(folder.as_deref()) {
+            Some(sub) => format!(
+                "/org/{}/-/folder/{}",
+                encode_segment(org),
+                encode_path_segments(&sub)
+            ),
+            None => format!("/org/{}", encode_segment(org)),
+        },
+        VecoPage::OrgSettings(o) => format!("/org/{}/settings", encode_segment(o)),
         VecoPage::Snippet(id) => format!("/-/snippets/{}", encode_segment(id)),
-        VecoPage::User(u) => format!("/u/{u}"),
+        VecoPage::User { username, folder } => match normalize_folder(folder.as_deref()) {
+            Some(sub) => format!(
+                "/u/{}/-/folder/{}",
+                encode_segment(username),
+                encode_path_segments(&sub)
+            ),
+            None => format!("/u/{}", encode_segment(username)),
+        },
         VecoPage::MirrorsHub => "/mirrors".to_owned(),
         VecoPage::RadicleHub => "/radicle".to_owned(),
         VecoPage::RadicleRepo(rid) => format!("/radicle/{}", encode_segment(rid)),
@@ -313,6 +424,9 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         .trim_matches('/');
     if trimmed.is_empty() {
         return VecoRoute::Root;
+    }
+    if trimmed == "orgs" {
+        return VecoRoute::Page(VecoPage::Orgs);
     }
     if let Some(id) = trimmed.strip_prefix("-/snippets/")
         && crate::protocol::valid_uuid(id)
@@ -331,25 +445,48 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
     {
         return VecoRoute::Page(VecoPage::RadicleRepo(decode_percent(rid)));
     }
-    if let Some(rest) = trimmed.strip_prefix("org/")
-        && !trimmed.contains("/-/")
-    {
-        if let Some(org) = rest.strip_suffix("/settings")
+    if let Some(rest) = trimmed.strip_prefix("org/") {
+        if let Some((org_seg, op)) = rest.split_once("/-/") {
+            if !org_seg.is_empty()
+                && !org_seg.contains('/')
+                && (op == "folder" || op.starts_with("folder/"))
+            {
+                let sub = op.strip_prefix("folder").unwrap_or("");
+                return VecoRoute::Page(VecoPage::Org {
+                    org: decode_percent(org_seg),
+                    folder: decode_folder_subpath(sub),
+                });
+            }
+        } else if let Some(org) = rest.strip_suffix("/settings")
             && !org.is_empty()
             && !org.contains('/')
         {
-            return VecoRoute::Page(VecoPage::OrgSettings(org.to_owned()));
-        }
-        if !rest.is_empty() && !rest.contains('/') {
-            return VecoRoute::Page(VecoPage::Org(rest.to_owned()));
+            return VecoRoute::Page(VecoPage::OrgSettings(decode_percent(org)));
+        } else if !rest.is_empty() && !rest.contains('/') {
+            return VecoRoute::Page(VecoPage::Org {
+                org: decode_percent(rest),
+                folder: None,
+            });
         }
     }
-    if let Some(user) = trimmed.strip_prefix("u/")
-        && !trimmed.contains("/-/")
-        && !user.is_empty()
-        && !user.contains('/')
-    {
-        return VecoRoute::Page(VecoPage::User(user.to_owned()));
+    if let Some(rest) = trimmed.strip_prefix("u/") {
+        if let Some((user_seg, op)) = rest.split_once("/-/") {
+            if !user_seg.is_empty()
+                && !user_seg.contains('/')
+                && (op == "folder" || op.starts_with("folder/"))
+            {
+                let sub = op.strip_prefix("folder").unwrap_or("");
+                return VecoRoute::Page(VecoPage::User {
+                    username: decode_percent(user_seg),
+                    folder: decode_folder_subpath(sub),
+                });
+            }
+        } else if !rest.is_empty() && !rest.contains('/') {
+            return VecoRoute::Page(VecoPage::User {
+                username: decode_percent(rest),
+                folder: None,
+            });
+        }
     }
     if let Some((repo, op)) = trimmed.split_once("/-/")
         && repo.contains('/')
@@ -441,34 +578,86 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
 pub fn VecoView(
     transport: BrowserTransport,
     active_tab: ReadSignal<String>,
+    on_sync_section: EventHandler<String>,
     nav_seq: ReadSignal<u64>,
-    signed_in: bool,
+    session_loaded: ReadSignal<bool>,
+    signed_in: ReadSignal<bool>,
     is_admin: bool,
-    current_user: Option<String>,
+    current_user: ReadSignal<Option<String>>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut store = use_signal(VecoStore::default);
+    let cur_user_val = current_user();
     workspace::use_workspace(
         transport.clone(),
         store,
-        current_user.clone().unwrap_or_default(),
+        cur_user_val.clone().unwrap_or_default(),
         on_flash,
     );
     let mut loaded = use_signal(|| false);
     let mut last_nav_seq = use_signal(|| *nav_seq.peek());
-    let mut page = use_signal(VecoPage::default);
+    let init_path = use_hook(halo_plugin::kit::current_url_path);
+    let (init_page, needs_async_init) = initial_page_for_path(&init_path);
+    let mut page = use_signal(|| init_page);
     use_context_provider(|| page);
+    let nav_section = NavSection {
+        on_sync_section,
+        active_tab,
+        signed_in,
+    };
+    use_context_provider(|| nav_section);
     let mut active_settings_sub = use_signal(|| "options".to_owned());
     let mut pending_open = use_signal(|| Option::<(String, RepoTab)>::None);
     use_context_provider(|| PendingRepoOpen(pending_open));
     let mut book_key_nav = use_signal(|| 0i8);
     use_context_provider(|| BookKeyNav(book_key_nav));
 
-    let init_path = use_hook(halo_plugin::kit::current_url_path);
-    let mut last_synced_url = use_signal(|| init_path.clone());
-    let mut restoring_history = use_signal(|| init_path != "/");
-    let mut popstate_req = use_signal(|| (init_path != "/").then_some(init_path));
+    let mut last_synced_url = use_signal(|| {
+        if needs_async_init {
+            init_path.clone()
+        } else {
+            canonical_veco_url(&VecoStore::default(), &page.peek())
+        }
+    });
+    let mut restoring_history = use_signal(|| needs_async_init);
+    let mut popstate_req = use_signal(|| needs_async_init.then_some(init_path));
     let mut pop_bound = use_signal(|| false);
+
+    // Redirect `/orgs`, `/#tab=orgs`, and `/#tab=new-org` back to Explore when signed out.
+    use_effect(move || {
+        if !session_loaded() || signed_in() {
+            return;
+        }
+        let tab_now = active_tab();
+        let on_orgs_page = page() == VecoPage::Orgs;
+        let on_orgs_tab = matches!(tab_now.as_str(), "orgs" | "new-org");
+        if on_orgs_page || on_orgs_tab {
+            if on_orgs_page {
+                page.set(VecoPage::Root);
+            }
+            last_synced_url.set("/".to_owned());
+            halo_plugin::kit::replace_url_path("/");
+            if on_orgs_tab {
+                on_sync_section.call("explore".to_owned());
+            }
+        }
+    });
+
+    // Keep host header/rail highlight synced for deep-link loads and popstate without pushing history.
+    use_effect(move || {
+        let pg = page();
+        let is_signed_in = signed_in();
+        let cur_user = current_user();
+        if store.read().active_repo.is_some() {
+            return;
+        }
+        if let Some(sec) = section_for_page(&pg, is_signed_in, cur_user.as_deref()) {
+            let cur = active_tab.peek();
+            if crate::nav_section(&cur) != sec {
+                on_sync_section.call(sec.to_owned());
+            }
+        }
+    });
 
     // Bind browser Back/Forward (`popstate`) listener once (writes Signal only, never calls spawn).
     use_effect(move || {
@@ -503,6 +692,9 @@ pub fn VecoView(
                         st.active_patch_num = None;
                         drop(st);
                         page.set(VecoPage::Root);
+                        if !current_url_hash().starts_with("#tab=") {
+                            on_sync_section.call("explore".to_owned());
+                        }
                     }
                     VecoRoute::Page(pg) => {
                         let mut st = store.write();
@@ -513,7 +705,20 @@ pub fn VecoView(
                         st.active_issue_num = None;
                         st.active_patch_num = None;
                         drop(st);
-                        page.set(pg);
+                        if pg == VecoPage::Orgs && *session_loaded.peek() && !*signed_in.peek() {
+                            page.set(VecoPage::Root);
+                            halo_plugin::kit::replace_url_path("/");
+                            on_sync_section.call("explore".to_owned());
+                        } else {
+                            if let Some(sec) = section_for_page(
+                                &pg,
+                                *signed_in.peek(),
+                                current_user.peek().as_deref(),
+                            ) {
+                                on_sync_section.call(sec.to_owned());
+                            }
+                            page.set(pg);
+                        }
                     }
                     VecoRoute::RepoTab { repo, tab } => {
                         page.set(VecoPage::Root);
@@ -681,7 +886,7 @@ pub fn VecoView(
         }
     });
 
-    // Push canonical URL to browser history whenever in-app navigation changes state.
+    // Sync canonical URL to browser history whenever in-app navigation changes state.
     use_effect(move || {
         let next_url = canonical_veco_url(&store.read(), &page.read());
         if *restoring_history.peek() {
@@ -827,7 +1032,7 @@ pub fn VecoView(
                     "r" => RepoTab::Releases,
                     "w" => RepoTab::Wiki,
                     "s" => {
-                        if !signed_in {
+                        if !*signed_in.peek() {
                             return false;
                         }
                         RepoTab::Settings
@@ -865,12 +1070,39 @@ pub fn VecoView(
             st.active_commit = None;
             st.active_issue_num = None;
             st.active_patch_num = None;
-            page.set(VecoPage::Root);
+            drop(st);
+            match tab_now.as_str() {
+                "orgs" | "new-org" if *signed_in.peek() => {
+                    page.set(VecoPage::Orgs);
+                    last_synced_url.set("/orgs".to_owned());
+                    halo_plugin::kit::replace_url_path("/orgs");
+                }
+                "orgs" | "new-org" => {
+                    page.set(VecoPage::Root);
+                    last_synced_url.set("/".to_owned());
+                    halo_plugin::kit::replace_url_path("/");
+                }
+                "radicle" => {
+                    page.set(VecoPage::RadicleHub);
+                    last_synced_url.set("/radicle".to_owned());
+                    halo_plugin::kit::replace_url_path("/radicle");
+                }
+                "mirrors" => {
+                    page.set(VecoPage::MirrorsHub);
+                    last_synced_url.set("/mirrors".to_owned());
+                    halo_plugin::kit::replace_url_path("/mirrors");
+                }
+                _ => {
+                    page.set(VecoPage::Root);
+                    last_synced_url.set("/".to_owned());
+                }
+            }
         }
     });
 
     // Push loaded accessible repositories + quick actions into the `Ctrl+K` palette.
     use_effect(move || {
+        let is_signed_in = signed_in();
         let st = store.read();
         let mut items: Vec<PaletteItem> = vec![
             PaletteItem {
@@ -901,12 +1133,12 @@ pub fn VecoView(
                 is_current: false,
             },
         ];
-        if signed_in {
+        if is_signed_in {
             for (id, label) in workspace::SECTIONS {
                 items.push(PaletteItem {
                     id: format!("veco:workspace:{id}"),
                     label: label.to_owned(),
-                    description: "Developer workspace".to_owned(),
+                    description: "Explore workspace".to_owned(),
                     icon: "repo".into(),
                     kind: PaletteKind::Route,
                     target: format!("tab:workspace:{id}"),
@@ -1001,12 +1233,14 @@ pub fn VecoView(
 
     let current = store.read().clone();
     let cur_tab_str = active_tab();
+    let is_signed_in = signed_in();
+    let is_session_loaded = session_loaded();
 
     // Active repository workspace view (.band.repo-band + repo tabs + inner view)
     if let Some(active) = current.active_repo.clone() {
         let can_admin = can_admin_repo(
             is_admin,
-            current_user.as_deref(),
+            cur_user_val.as_deref(),
             &active,
             current.overview.data(),
         );
@@ -1014,8 +1248,8 @@ pub fn VecoView(
             RepoShell {
                 repo: active.clone(),
                 active_tab: current.active_tab,
-                signed_in,
-                current_user: current_user.clone(),
+                signed_in: is_signed_in,
+                current_user: cur_user_val.clone(),
                 transport: transport.clone(),
                 store,
                 page,
@@ -1034,7 +1268,7 @@ pub fn VecoView(
                     code::RepoCodeSection {
                         key: "{active.full_name}",
                         repo: active,
-                        signed_in,
+                        signed_in: is_signed_in,
                         can_admin,
                         transport: transport.clone(),
                         store,
@@ -1045,7 +1279,7 @@ pub fn VecoView(
                     collab::RepoCollabSection {
                         key: "{active.full_name}",
                         repo: active,
-                        signed_in,
+                        signed_in: is_signed_in,
                         transport: transport.clone(),
                         store,
                         on_flash,
@@ -1078,7 +1312,7 @@ pub fn VecoView(
         return rsx! {
             settings::UserSettingsPage {
                 initial_sub: init_sub.to_owned(),
-                current_user: current_user.clone(),
+                current_user: cur_user_val.clone(),
                 is_admin,
                 transport: transport.clone(),
                 store,
@@ -1098,13 +1332,6 @@ pub fn VecoView(
         };
     }
 
-    if signed_in && page() == VecoPage::Root && cur_tab_str.split(':').next() == Some("workspace") {
-        let start = cur_tab_str
-            .split_once(':')
-            .map(|(_, s)| s)
-            .unwrap_or("overview");
-        return rsx! {for section in [start]{workspace::Workspace {key:"workspace-{section}", start:section.to_owned(), user:current_user.clone().unwrap_or_default(),store}}};
-    }
     if page() == VecoPage::Root && cur_tab_str == "search" {
         return rsx! {
             explore::GlobalSearchPage {
@@ -1115,8 +1342,62 @@ pub fn VecoView(
         };
     }
 
+    // Unified Organizations directory (covers `/orgs`, `03 Organizations`, and `Create -> New org`)
+    let on_orgs_route = page() == VecoPage::Orgs
+        || (page() == VecoPage::Root && matches!(cur_tab_str.as_str(), "orgs" | "new-org"));
+    if on_orgs_route {
+        if is_signed_in {
+            return rsx! {
+                explore::OrganizationsPage {
+                    auto_open_new: cur_tab_str == "new-org",
+                    nav_seq,
+                    signed_in: is_signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            };
+        }
+        if !is_session_loaded {
+            return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading…" } } };
+        }
+    }
+
+    // Unified Profile render path so entering a folder from `02 Profile` preserves component state
+    let profile_target: Option<(String, Option<String>, &str)> = match page() {
+        VecoPage::User { username, folder } => Some((username, folder, "repos")),
+        VecoPage::Root if is_signed_in && (cur_tab_str == "profile" || cur_tab_str == "stars") => {
+            let sub = if cur_tab_str == "stars" {
+                "stars"
+            } else {
+                "repos"
+            };
+            Some((cur_user_val.clone().unwrap_or_default(), None, sub))
+        }
+        _ => None,
+    };
+    if let Some((username, folder, init_sub)) = profile_target {
+        return rsx! {
+            for user_k in [username] {
+                explore::ProfilePage {
+                    key: "{user_k}",
+                    username: user_k,
+                    folder: folder.clone(),
+                    initial_sub: init_sub.to_owned(),
+                    signed_in: is_signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
+                    on_flash,
+                }
+            }
+        };
+    }
+
     // Dedicated SPA pages take precedence over root top-bar tabs
     match page() {
+        VecoPage::Orgs | VecoPage::User { .. } | VecoPage::Root => {}
         VecoPage::RadicleRepo(rid) => {
             return rsx! {
                 for rid_k in [rid] {
@@ -1135,7 +1416,7 @@ pub fn VecoView(
         VecoPage::RadicleHub => {
             return rsx! {
                 explore::RadicleHubPage {
-                    signed_in,
+                    signed_in: is_signed_in,
                     is_admin,
                     transport: transport.clone(),
                     store,
@@ -1147,7 +1428,7 @@ pub fn VecoView(
         VecoPage::MirrorsHub => {
             return rsx! {
                 explore::MirrorsHubPage {
-                    signed_in,
+                    signed_in: is_signed_in,
                     transport: transport.clone(),
                     store,
                     page,
@@ -1157,51 +1438,44 @@ pub fn VecoView(
         }
         VecoPage::OrgSettings(org_name) => {
             return rsx! {
-                settings::OrgSettingsPage {
-                    org_name,
-                    signed_in,
-                    transport: transport.clone(),
-                    store,
-                    page,
-                    on_flash,
+                for org_k in [org_name] {
+                    settings::OrgSettingsPage {
+                        key: "{org_k}",
+                        org_name: org_k,
+                        signed_in: is_signed_in,
+                        transport: transport.clone(),
+                        store,
+                        page,
+                        on_flash,
+                    }
                 }
             };
         }
-        VecoPage::Org(org_name) => {
+        VecoPage::Org { org, folder } => {
             return rsx! {
-                explore::OrgDetailPage {
-                    org_name,
-                    signed_in,
-                    transport: transport.clone(),
-                    store,
-                    page,
-                    on_flash,
+                for org_k in [org] {
+                    explore::OrgDetailPage {
+                        key: "{org_k}",
+                        org_name: org_k,
+                        folder: folder.clone(),
+                        signed_in: is_signed_in,
+                        transport: transport.clone(),
+                        store,
+                        page,
+                        on_flash,
+                    }
                 }
             };
         }
         VecoPage::Snippet(id) => {
             return rsx! {for key in [id]{workspace::snippets::SharedSnippet{key:"{key}",id:key}}};
         }
-        VecoPage::User(username) => {
-            return rsx! {
-                explore::ProfilePage {
-                    username,
-                    initial_sub: "repos".to_owned(),
-                    signed_in,
-                    transport: transport.clone(),
-                    store,
-                    page,
-                    on_flash,
-                }
-            };
-        }
-        VecoPage::Root => {}
     }
 
     if cur_tab_str == "mirrors" {
         return rsx! {
             explore::MirrorsHubPage {
-                signed_in,
+                signed_in: is_signed_in,
                 transport: transport.clone(),
                 store,
                 page,
@@ -1213,7 +1487,7 @@ pub fn VecoView(
     if cur_tab_str == "radicle" {
         return rsx! {
             explore::RadicleHubPage {
-                signed_in,
+                signed_in: is_signed_in,
                 is_admin,
                 transport: transport.clone(),
                 store,
@@ -1233,37 +1507,26 @@ pub fn VecoView(
         };
     }
 
-    if (cur_tab_str == "profile" || cur_tab_str == "stars") && signed_in {
-        let uname = current_user.clone().unwrap_or_default();
-        return rsx! {
-            explore::ProfilePage {
-                username: uname,
-                initial_sub: if cur_tab_str == "stars" { "stars".to_owned() } else { "repos".to_owned() },
-                signed_in,
-                transport: transport.clone(),
-                store,
-                page,
-                on_flash,
+    let initial_explore_sub =
+        if is_signed_in && let Some(ws_sub) = cur_tab_str.strip_prefix("workspace:") {
+            match ws_sub {
+                "inbox" | "reviews" | "discover" | "library" | "snippets" | "projects" => ws_sub,
+                _ => "repos",
             }
+        } else {
+            "repos"
         };
-    }
-
-    let initial_explore_sub = if cur_tab_str == "new-org" {
-        "orgs"
-    } else {
-        "repos"
-    };
-    let auto_open_new = cur_tab_str == "new-repo" || cur_tab_str == "new-org";
+    let auto_open_new = is_signed_in && cur_tab_str == "new-repo";
 
     rsx! {
         explore::ExplorePage {
             initial_sub: initial_explore_sub.to_owned(),
             auto_open_new,
-            signed_in,
-            current_user,
+            nav_seq,
+            signed_in: is_signed_in,
+            current_user: cur_user_val,
             transport,
             store,
-            page,
             on_flash,
         }
     }
@@ -1341,6 +1604,13 @@ fn RepoShell(
     let r_sync = repo.full_name.clone();
     let cur_watching = repo.watching;
     let cur_starred = repo.starred;
+    let nav = try_use_context::<NavSection>();
+    let root_owner_seg = owner_segs.first().cloned().unwrap_or_default();
+    let root_is_org = store.read().overview.data().is_some_and(|o| {
+        o.orgs
+            .iter()
+            .any(|org| org.name.eq_ignore_ascii_case(&root_owner_seg))
+    });
 
     rsx! {
         div { class: "band repo-band",
@@ -1350,25 +1620,56 @@ fn RepoShell(
                         Icon { name: if repo.private { "lock".to_owned() } else { "repo".to_owned() }, size: 18 }
                         for (idx, seg) in owner_segs.iter().enumerate() {
                             {
-                                let seg_click = seg.clone();
+                                let root_click = root_owner_seg.clone();
+                                let folder_opt = (idx > 0).then(|| owner_segs[1..=idx].join("/"));
+                                let crumb_href = if root_is_org {
+                                    match &folder_opt {
+                                        Some(sub) => format!(
+                                            "/org/{}/-/folder/{}",
+                                            encode_segment(&root_click),
+                                            encode_path_segments(sub)
+                                        ),
+                                        None => format!("/org/{}", encode_segment(&root_click)),
+                                    }
+                                } else {
+                                    match &folder_opt {
+                                        Some(sub) => format!(
+                                            "/u/{}/-/folder/{}",
+                                            encode_segment(&root_click),
+                                            encode_path_segments(sub)
+                                        ),
+                                        None => format!("/u/{}", encode_segment(&root_click)),
+                                    }
+                                };
+                                let cur_user_click = current_user.clone();
                                 rsx! {
                                     a {
                                         class: "repo-owner",
-                                        href: "#",
+                                        href: "{crumb_href}",
                                         onclick: move |e| {
                                             e.prevent_default();
                                             store.write().active_repo = None;
-                                            if idx == 0 {
-                                                let is_org = store
-                                                    .read()
-                                                    .overview
-                                                    .data()
-                                                    .is_some_and(|o| o.orgs.iter().any(|org| org.name.eq_ignore_ascii_case(&seg_click)));
-                                                if is_org {
-                                                    page.set(VecoPage::Org(seg_click.clone()));
-                                                } else {
-                                                    page.set(VecoPage::User(seg_click.clone()));
+                                            let is_org = store.read().overview.data().is_some_and(|o| {
+                                                o.orgs.iter().any(|org| org.name.eq_ignore_ascii_case(&root_click))
+                                            });
+                                            if is_org {
+                                                if let Some(n) = nav {
+                                                    n.select("orgs");
                                                 }
+                                                page.set(VecoPage::Org {
+                                                    org: root_click.clone(),
+                                                    folder: folder_opt.clone(),
+                                                });
+                                            } else {
+                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
+                                                    && let Some(n) = nav
+                                                {
+                                                    n.select("profile");
+                                                }
+                                                page.set(VecoPage::User {
+                                                    username: root_click.clone(),
+                                                    folder: folder_opt.clone(),
+                                                });
                                             }
                                         },
                                         "{seg}"
@@ -1415,6 +1716,9 @@ fn RepoShell(
                                             onclick: move |e| {
                                                 e.prevent_default();
                                                 store.write().active_repo = None;
+                                                if let Some(n) = nav {
+                                                    n.select("radicle");
+                                                }
                                                 page.set(VecoPage::RadicleRepo(rid_nav.clone()));
                                             },
                                             Icon { name: "radicle".to_owned(), size: 14 }
@@ -2388,9 +2692,34 @@ mod route_tests {
             parse_veco_url(&format!("/-/snippets/{id}")),
             VecoRoute::Page(VecoPage::Snippet(id.into()))
         );
+        assert_eq!(parse_veco_url("/orgs"), VecoRoute::Page(VecoPage::Orgs));
+        assert_eq!(
+            parse_veco_url("/org/acme"),
+            VecoRoute::Page(VecoPage::Org {
+                org: "acme".to_owned(),
+                folder: None,
+            })
+        );
+        assert_eq!(
+            parse_veco_url("/org/acme/-/folder/a/b"),
+            VecoRoute::Page(VecoPage::Org {
+                org: "acme".to_owned(),
+                folder: Some("a/b".to_owned()),
+            })
+        );
         assert_eq!(
             parse_veco_url("/u/bresilla"),
-            VecoRoute::Page(VecoPage::User("bresilla".to_owned()))
+            VecoRoute::Page(VecoPage::User {
+                username: "bresilla".to_owned(),
+                folder: None,
+            })
+        );
+        assert_eq!(
+            parse_veco_url("/u/bresilla/-/folder/infra/nix"),
+            VecoRoute::Page(VecoPage::User {
+                username: "bresilla".to_owned(),
+                folder: Some("infra/nix".to_owned()),
+            })
         );
         assert_eq!(
             parse_veco_url("/org/termworks/settings"),
@@ -2405,6 +2734,248 @@ mod route_tests {
             VecoRoute::Page(VecoPage::RadicleRepo(
                 "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn org_and_user_folder_urls_roundtrip_with_percent_encoding_and_no_repo_collision() {
+        let store = VecoStore::default();
+        let cases = [
+            (VecoPage::Orgs, "/orgs"),
+            (
+                VecoPage::Org {
+                    org: "acme".to_owned(),
+                    folder: None,
+                },
+                "/org/acme",
+            ),
+            (
+                VecoPage::Org {
+                    org: "acme".to_owned(),
+                    folder: Some("team/sub".to_owned()),
+                },
+                "/org/acme/-/folder/team/sub",
+            ),
+            (
+                VecoPage::Org {
+                    org: "acme lab".to_owned(),
+                    folder: Some("core/my tools".to_owned()),
+                },
+                "/org/acme%20lab/-/folder/core/my%20tools",
+            ),
+            (
+                VecoPage::User {
+                    username: "alice".to_owned(),
+                    folder: Some("tools/cli app".to_owned()),
+                },
+                "/u/alice/-/folder/tools/cli%20app",
+            ),
+        ];
+        for (pg, expected_url) in cases {
+            let encoded = canonical_veco_url(&store, &pg);
+            assert_eq!(encoded, expected_url);
+            assert_eq!(parse_veco_url(&encoded), VecoRoute::Page(pg));
+        }
+
+        // Repository paths under `org/...` and `u/...` must never collide with folder routes.
+        assert_eq!(
+            parse_veco_url("/org/team/app/-/docs/readme"),
+            VecoRoute::RepoDocs {
+                repo: "org/team/app".to_owned(),
+                slug: Some("readme".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/org/team/app/-/issues/42"),
+            VecoRoute::RepoIssue {
+                repo: "org/team/app".to_owned(),
+                num: Some(42),
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/org/app/-/issues/7"),
+            VecoRoute::RepoIssue {
+                repo: "org/app".to_owned(),
+                num: Some(7),
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/u/team/app/-/docs/intro"),
+            VecoRoute::RepoDocs {
+                repo: "u/team/app".to_owned(),
+                slug: Some("intro".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn web_plugin_nav_tabs_and_sections_match_phase6_spec() {
+        let plugin = VecoWebPlugin;
+        let signed_out = plugin.nav_tabs_for_session(None);
+        assert_eq!(
+            signed_out,
+            vec![
+                ("explore".to_owned(), "Explore".to_owned()),
+                ("radicle".to_owned(), "Radicle".to_owned()),
+            ]
+        );
+        assert!(!signed_out.iter().any(|(id, _)| id == "orgs"));
+
+        let session = SessionInfo {
+            app: "veco".to_owned(),
+            identity: halo_protocol::Identity {
+                user: Some("bresilla".to_owned()),
+                roles: Default::default(),
+            },
+            is_admin: false,
+            csrf_token: String::new(),
+            sign_out_url: String::new(),
+            login_url: String::new(),
+            version: String::new(),
+        };
+        let signed_in = plugin.nav_tabs_for_session(Some(&session));
+        assert_eq!(
+            signed_in,
+            vec![
+                ("explore".to_owned(), "Explore".to_owned()),
+                ("profile".to_owned(), "Profile".to_owned()),
+                ("orgs".to_owned(), "Organizations".to_owned()),
+                ("issues".to_owned(), "Issues".to_owned()),
+                ("patches".to_owned(), "Patches".to_owned()),
+                ("radicle".to_owned(), "Radicle".to_owned()),
+            ]
+        );
+
+        assert_eq!(plugin.nav_section("new-repo"), "explore");
+        assert_eq!(plugin.nav_section("workspace"), "explore");
+        assert_eq!(plugin.nav_section("workspace:inbox"), "explore");
+        assert_eq!(plugin.nav_section("new-org"), "orgs");
+        assert_eq!(plugin.nav_section("orgs"), "orgs");
+    }
+
+    #[test]
+    fn folder_subpath_rejects_traversal_and_whitespace_segments() {
+        for bad in [
+            ".",
+            "..",
+            "a/../b",
+            "a/./b",
+            "%2e%2e/secret",
+            "%20",
+            "a/%20/b",
+            "a/%2F/b",
+        ] {
+            assert_eq!(decode_folder_subpath(bad), None, "should reject {bad:?}");
+            assert_eq!(
+                parse_veco_url(&format!("/org/acme/-/folder/{bad}")),
+                VecoRoute::Page(VecoPage::Org {
+                    org: "acme".to_owned(),
+                    folder: None,
+                }),
+                "org folder url should sanitize {bad:?}"
+            );
+        }
+        assert_eq!(normalize_folder(Some("..")), None);
+        assert_eq!(normalize_folder(Some("a/./b")), None);
+        assert_eq!(normalize_folder(Some("   ")), None);
+        assert_eq!(
+            normalize_folder(Some("/infra/nix/")),
+            Some("infra/nix".to_owned())
+        );
+    }
+
+    #[test]
+    fn deep_link_initial_page_and_section_highlight_avoid_flash_and_stay_synced() {
+        assert_eq!(initial_page_for_path("/orgs"), (VecoPage::Orgs, false));
+        assert_eq!(
+            initial_page_for_path("/org/acme/-/folder/infra"),
+            (
+                VecoPage::Org {
+                    org: "acme".to_owned(),
+                    folder: Some("infra".to_owned()),
+                },
+                false
+            )
+        );
+        assert_eq!(
+            initial_page_for_path("/u/alice/-/folder/tools"),
+            (
+                VecoPage::User {
+                    username: "alice".to_owned(),
+                    folder: Some("tools".to_owned()),
+                },
+                false
+            )
+        );
+        assert_eq!(
+            initial_page_for_path("/radicle"),
+            (VecoPage::RadicleHub, false)
+        );
+        assert_eq!(
+            initial_page_for_path("/org/acme/settings"),
+            (VecoPage::OrgSettings("acme".to_owned()), false)
+        );
+        assert_eq!(
+            initial_page_for_path("/bresilla/roc"),
+            (VecoPage::Root, true)
+        );
+
+        assert_eq!(
+            section_for_page(&VecoPage::Orgs, true, Some("alice")),
+            Some("orgs")
+        );
+        assert_eq!(
+            section_for_page(&VecoPage::Orgs, false, None),
+            Some("explore")
+        );
+        assert_eq!(
+            section_for_page(
+                &VecoPage::Org {
+                    org: "acme".to_owned(),
+                    folder: Some("a".to_owned()),
+                },
+                true,
+                Some("alice"),
+            ),
+            Some("orgs")
+        );
+        assert_eq!(
+            section_for_page(
+                &VecoPage::OrgSettings("acme".to_owned()),
+                true,
+                Some("alice")
+            ),
+            Some("orgs")
+        );
+        assert_eq!(
+            section_for_page(&VecoPage::RadicleHub, false, None),
+            Some("radicle")
+        );
+        assert_eq!(
+            section_for_page(&VecoPage::RadicleRepo("rad:z123".to_owned()), false, None),
+            Some("radicle")
+        );
+        assert_eq!(
+            section_for_page(
+                &VecoPage::User {
+                    username: "Alice".to_owned(),
+                    folder: Some("tools".to_owned()),
+                },
+                true,
+                Some("alice"),
+            ),
+            Some("profile")
+        );
+        assert_eq!(
+            section_for_page(
+                &VecoPage::User {
+                    username: "bob".to_owned(),
+                    folder: None,
+                },
+                true,
+                Some("alice"),
+            ),
+            Some("explore")
         );
     }
 

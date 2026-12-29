@@ -10,12 +10,12 @@ mod library;
 pub(super) mod projects;
 pub(super) mod reviews;
 pub(super) mod snippets;
-use discovery::Discovery;
-use library::Library;
-use projects::Projects;
+pub(super) use discovery::Discovery;
+pub(super) use library::Library;
+pub(super) use projects::Projects;
+pub(super) use snippets::Snippets;
 
-pub(super) const SECTIONS: [(&str, &str); 7] = [
-    ("overview", "Overview"),
+pub(super) const SECTIONS: [(&str, &str); 6] = [
     ("inbox", "Inbox"),
     ("reviews", "Review queue"),
     ("discover", "Discover"),
@@ -209,48 +209,13 @@ fn Empty(text: String) -> Element {
 }
 
 #[component]
-pub(super) fn Workspace(start: String, user: String, store: Signal<VecoStore>) -> Element {
-    let mut tab = use_signal(|| start);
+pub(super) fn WorkspacePulseRail(on_select: EventHandler<String>) -> Element {
     let mut work = use_context::<Work>();
-    let repos: Vec<_> = store
-        .read()
-        .overview
-        .data()
-        .map(|o| o.repos.iter().map(|r| r.full_name.clone()).collect())
-        .unwrap_or_default();
-    rsx! {
-        div{class:"ws stack",
-            div{class:"ws-head",
-                h2{"Workspace"}
-                button{class:"gbtn sm ghost", onclick:move |_|*work.refresh.write()+=1, "Refresh"}
-            }
-            nav{class:"ws-tabs",aria_label:"Workspace",
-                for (id,label) in SECTIONS{
-                    button{class:if tab()==id{"fpill on"}else{"fpill"},aria_pressed:tab()==id,onclick:move |_|tab.set(id.to_owned()),"{label}"}
-                }
-            }
-            datalist{id:"ws-repos",for name in &repos{option{value:"{name}"}}}
-            match tab().as_str(){
-                "inbox"=>rsx!{Inbox{}},
-                "reviews"=>rsx!{Reviews{}},
-                "discover"=>rsx!{Discovery{user}},
-                "library"=>rsx!{Library{user}},
-                "snippets"=>rsx!{snippets::Snippets{user}},
-                "projects"=>rsx!{Projects{repos}},
-                _=>rsx!{Overview{on_select:move |t:String|tab.set(t)}}
-            }
-        }
-    }
-}
-
-#[component]
-fn Overview(on_select: EventHandler<String>) -> Element {
-    let work = use_context::<Work>();
     let mut pin = use_signal(String::new);
     let mut folder = use_signal(|| false);
     let data = match use_data(|| "dashboard".into()) {
         Ok(d) => d,
-        Err(v) => return v,
+        Err(v) => return rsx! { aside { class: "dash-side ws stack", {v} } },
     };
     let reviews = &data["review_queue"];
     let queue = list(&reviews["awaiting_my_review"]);
@@ -259,50 +224,159 @@ fn Overview(on_select: EventHandler<String>) -> Element {
     let pins = list(&data["pinned"]);
     let unread = number(&data["inbox"], "unread_count");
     rsx! {
-        div{class:"ws-stats",
-            for (id,n,label) in [("inbox",unread,"Unread"),("reviews",queue.len() as u64,"To review"),("reviews",mine.len() as u64,"My patches")]{
-                button{class:"gbox ws-stat",onclick:move |_|on_select.call(id.into()),strong{"{n}"}span{"{label}"}}
+        aside { class: "dash-side ws stack", aria_label: "Workspace pulse",
+            div { class: "ws-pulse-head",
+                span { class: "ws-pulse-label", "Workspace" }
+                button {
+                    r#type: "button",
+                    class: "gbtn sm ghost",
+                    onclick: move |_| *work.refresh.write() += 1,
+                    "Refresh"
+                }
+            }
+            div { class: "ws-stats ws-pulse-stats",
+                for (id, n, label) in [
+                    ("inbox", unread, "Unread"),
+                    ("reviews", queue.len() as u64, "To review"),
+                    ("reviews", mine.len() as u64, "My patches"),
+                ] {
+                    button {
+                        r#type: "button",
+                        class: "gbox ws-stat",
+                        onclick: move |_| on_select.call(id.into()),
+                        strong { "{n}" }
+                        span { "{label}" }
+                    }
+                }
+            }
+            if !queue.is_empty() {
+                section { class: "gbox",
+                    div { class: "ws-head ws-title",
+                        h3 { "Waiting for you" }
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| on_select.call("reviews".into()),
+                            "All ({queue.len()})"
+                        }
+                    }
+                    PatchRows { rows: queue.iter().take(4).cloned().collect::<Vec<_>>() }
+                }
+            }
+            section { class: "gbox",
+                h3 { class: "ws-title", "Continue working" }
+                if recent.is_empty() {
+                    Empty { text: "Open a project or file to pick it up here." }
+                }
+                for row in recent.iter().take(7) {
+                    a { class: "ws-row", href: target(row),
+                        div {
+                            strong { "{field(row,\"repo_path\")}" }
+                            small { "{field(row,\"file_path\")} {field(row,\"branch\")}" }
+                        }
+                        small { "{ago(row,\"touched_at\")}" }
+                    }
+                }
+            }
+            section { class: "gbox",
+                h3 { class: "ws-title", "Pinned" }
+                for item in pins {
+                    {
+                        let path = if item["kind"] == "folder" {
+                            field(item, "path")
+                        } else {
+                            field(item, "repo_path")
+                        };
+                        let id = if item["kind"] == "folder" {
+                            path
+                        } else {
+                            field(item, "repo_uuid")
+                        }
+                        .to_owned();
+                        rsx! {
+                            div { class: "ws-row",
+                                if item["kind"] == "folder" {
+                                    details {
+                                        summary { "{path}" }
+                                        for r in work.store.read().overview.data().into_iter().flat_map(|o| &o.repos).filter(|r| r.full_name.starts_with(&format!("{path}/"))) {
+                                            a { class: "ws-row", href: "/{r.full_name}", "{r.full_name}" }
+                                        }
+                                    }
+                                } else {
+                                    a { href: repo_url(item), "{path}" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    onclick: move |_| work.send("DELETE", format!("workspace/pins/{}", encode_segment(&id)), json!({}), "Unpinned"),
+                                    "Unpin"
+                                }
+                            }
+                        }
+                    }
+                }
+                form {
+                    class: "ws-form",
+                    onsubmit: move |e| {
+                        e.prevent_default();
+                        let payload = if folder() {
+                            json!({"kind": "folder", "path": pin()})
+                        } else {
+                            json!({"repo": pin()})
+                        };
+                        spawn(async move {
+                            if work.save("POST", "workspace/pins".into(), payload, "Pinned").await {
+                                pin.set(String::new());
+                            }
+                        });
+                    },
+                    select {
+                        aria_label: "Pin type",
+                        onchange: move |e| folder.set(e.value() == "folder"),
+                        option { value: "repo", "Repo" }
+                        option { value: "folder", "Folder" }
+                    }
+                    input {
+                        list: "ws-repos",
+                        aria_label: "Pin path",
+                        placeholder: "owner/path",
+                        value: pin(),
+                        oninput: move |e| pin.set(e.value()),
+                    }
+                    button {
+                        class: "gbtn sm",
+                        r#type: "submit",
+                        disabled: pin().trim().is_empty(),
+                        "Pin"
+                    }
+                }
             }
         }
-        div{class:"ws-grid",
-            div{class:"stack",
-                if !queue.is_empty(){
-                    section{class:"gbox",h3{class:"ws-title","Waiting for you"} PatchRows{rows:queue.iter().take(4).cloned().collect::<Vec<_>>()}}
-                }
-                section{class:"gbox",h3{class:"ws-title","Following"}Events{rows:list(&data["feed"]).to_vec(),inbox:false}}
-            }
-            div{class:"stack",
-                section{class:"gbox", h3{class:"ws-title","Continue working"}
-                    if recent.is_empty(){Empty{text:"Open a project or file to pick it up here."}}
-                    for row in recent.iter().take(7){
-                        a{class:"ws-row",href:target(row),
-                            div{strong{"{field(row,\"repo_path\")}"} small{"{field(row,\"file_path\")} {field(row,\"branch\")}"}}
-                            small{"{ago(row,\"touched_at\")}"}
+    }
+}
+
+#[component]
+pub(super) fn FollowingFeed(#[props(default)] on_discover: Option<EventHandler<()>>) -> Element {
+    let data = match use_data(|| "dashboard".into()) {
+        Ok(d) => d,
+        Err(v) => return rsx! { div { class: "ws", {v} } },
+    };
+    let rows = list(&data["feed"]).to_vec();
+    rsx! {
+        div { class: "ws",
+            section { class: "gbox",
+                div { class: "ws-head ws-title",
+                    h3 { "Following" }
+                    if let Some(cb) = on_discover {
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| cb.call(()),
+                            "Discover"
                         }
                     }
                 }
-                section{class:"gbox",h3{class:"ws-title","Pinned"}
-                    for item in pins{
-                        {
-                            let path=if item["kind"]=="folder"{field(item,"path")}else{field(item,"repo_path")};
-                            let id=if item["kind"]=="folder"{path}else{field(item,"repo_uuid")}.to_owned();
-                            rsx!{div{class:"ws-row",
-                                if item["kind"]=="folder"{
-                                    details{summary{"{path}"} for r in work.store.read().overview.data().into_iter().flat_map(|o|&o.repos).filter(|r|r.full_name.starts_with(&format!("{path}/"))){
-                                        a{class:"ws-row",href:"/{r.full_name}","{r.full_name}"}
-                                    }}
-                                }else{a{href:repo_url(item),"{path}"}}
-                                button{class:"gbtn sm ghost",onclick:move |_|work.send("DELETE",format!("workspace/pins/{}",encode_segment(&id)),json!({}),"Unpinned"),"Unpin"}
-                            }}
-                        }
-                    }
-                    form{class:"ws-form",onsubmit:move |e|{e.prevent_default();let payload=if folder(){json!({"kind":"folder","path":pin()})}else{json!({"repo":pin()})};
-                        spawn(async move{if work.save("POST","workspace/pins".into(),payload,"Pinned").await{pin.set(String::new());}});},
-                        select{aria_label:"Pin type",onchange:move |e|folder.set(e.value()=="folder"),option{value:"repo","Repo"} option{value:"folder","Folder"}}
-                        input{list:"ws-repos",aria_label:"Pin path",placeholder:"owner/path",value:pin(),oninput:move |e|pin.set(e.value())}
-                        button{class:"gbtn sm",r#type:"submit",disabled:pin().trim().is_empty(),"Pin"}
-                    }
-                }
+                Events { rows, inbox: false }
             }
         }
     }
@@ -322,7 +396,7 @@ fn PatchRows(rows: Vec<Value>) -> Element {
 }
 
 #[component]
-fn Reviews() -> Element {
+pub(super) fn Reviews() -> Element {
     let data = match use_data(|| "review-queue".into()) {
         Ok(d) => d,
         Err(v) => return v,
@@ -354,7 +428,7 @@ fn Events(rows: Vec<Value>, inbox: bool) -> Element {
 }
 
 #[component]
-fn Inbox() -> Element {
+pub(super) fn Inbox() -> Element {
     let work = use_context::<Work>();
     let mut unread = use_signal(|| false);
     let mut kind = use_signal(String::new);

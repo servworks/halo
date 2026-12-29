@@ -1,7 +1,7 @@
 use super::*;
 
 #[component]
-pub(super) fn Library(user: String) -> Element {
+pub(in crate::web) fn Library(user: String) -> Element {
     let mut tab = use_signal(|| "notes");
     let key = tab();
     rsx! {

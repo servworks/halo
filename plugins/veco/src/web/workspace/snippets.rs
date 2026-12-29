@@ -28,7 +28,7 @@ fn files(row: &Value) -> Vec<File> {
 }
 
 #[component]
-pub(super) fn Snippets(user: String) -> Element {
+pub(in crate::web) fn Snippets(user: String) -> Element {
     let mut editing = use_signal(|| Value::Null);
     let mut public = use_signal(|| false);
     let results = use_data(move || {

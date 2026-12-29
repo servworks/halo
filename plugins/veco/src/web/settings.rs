@@ -2229,6 +2229,7 @@ pub fn OrgSettingsPage(
         .filter(|t| token_applies_to_scope(t, &org_pattern))
         .count();
     let oname_back = org.name.clone();
+    let nav = try_use_context::<crate::web::NavSection>();
 
     rsx! {
         div { class: "toolbar",
@@ -2236,7 +2237,15 @@ pub fn OrgSettingsPage(
             button {
                 r#type: "button",
                 class: "gbtn sm ghost",
-                onclick: move |_| page.set(VecoPage::Org(oname_back.clone())),
+                onclick: move |_| {
+                    if let Some(n) = nav {
+                        n.select("orgs");
+                    }
+                    page.set(VecoPage::Org {
+                        org: oname_back.clone(),
+                        folder: None,
+                    });
+                },
                 "← Back to {org.name}"
             }
         }
@@ -2672,7 +2681,14 @@ pub fn OrgSettingsPage(
                                                     let mut st = store.read().clone();
                                                     match st.delete_org(&client, &oname).await {
                                                         Ok(r) => {
-                                                            page.set(VecoPage::Root);
+                                                            if let Some(n) = nav {
+                                                                n.select(if signed_in { "orgs" } else { "explore" });
+                                                            }
+                                                            page.set(if signed_in {
+                                                                VecoPage::Orgs
+                                                            } else {
+                                                                VecoPage::Root
+                                                            });
                                                             on_flash.call(Flash::success(r.message));
                                                         }
                                                         Err(e) => on_flash.call(Flash::error(e.message)),

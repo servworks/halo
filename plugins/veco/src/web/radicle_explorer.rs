@@ -871,7 +871,12 @@ pub fn RadicleRepoBrowserPage(
                             did_or_nid: d.clone(),
                             is_delegate: true,
                             users: users.clone(),
-                            on_open_user: Some(EventHandler::new(move |u| page.set(VecoPage::User(u)))),
+                            on_open_user: Some(EventHandler::new(move |u| {
+                                page.set(VecoPage::User {
+                                    username: u,
+                                    folder: None,
+                                })
+                            })),
                             on_flash: Some(on_flash),
                         }
                     }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[component]
-pub(super) fn Discovery(user: String) -> Element {
+pub(in crate::web) fn Discovery(user: String) -> Element {
     let work = use_context::<Work>();
     let mut topic = use_signal(String::new);
     let mut name = use_signal(String::new);
