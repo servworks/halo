@@ -1019,6 +1019,34 @@ pub struct GitCommitItem {
     pub is_empty: bool,
     #[serde(default)]
     pub has_conflict: bool,
+    #[serde(default)]
+    pub divergent: bool,
+    #[serde(default)]
+    pub jj_conflicts: Vec<JjFileConflict>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjConflictTerm {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub is_binary: bool,
+    #[serde(default)]
+    pub absent: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjFileConflict {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub bases: Vec<JjConflictTerm>,
+    #[serde(default)]
+    pub adds: Vec<JjConflictTerm>,
+    #[serde(default)]
+    pub conflict_markers: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1051,6 +1079,8 @@ pub struct GraphCommitItem {
     pub is_empty: bool,
     #[serde(default)]
     pub has_conflict: bool,
+    #[serde(default)]
+    pub divergent: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1345,6 +1375,200 @@ pub struct GitPatch {
     pub stack_id: Option<String>,
     #[serde(default)]
     pub stack_parent_change_id: Option<String>,
+    #[serde(default)]
+    pub divergent: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterdiffResult {
+    #[serde(default)]
+    pub from_base_oid: String,
+    #[serde(default)]
+    pub from_head_oid: String,
+    #[serde(default)]
+    pub to_base_oid: String,
+    #[serde(default)]
+    pub to_head_oid: String,
+    #[serde(default)]
+    pub rebased_from_conflict: bool,
+    #[serde(default)]
+    pub files: Vec<PatchFileDiff>,
+    #[serde(default)]
+    pub total_additions: usize,
+    #[serde(default)]
+    pub total_deletions: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvologEntry {
+    #[serde(default)]
+    pub commit_oid: String,
+    #[serde(default)]
+    pub short_oid: String,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub operation_id: String,
+    #[serde(default)]
+    pub operation_description: String,
+    #[serde(default)]
+    pub is_empty: bool,
+    #[serde(default)]
+    pub has_conflict: bool,
+    #[serde(default)]
+    pub visible: bool,
+    #[serde(default)]
+    pub predecessors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvologReport {
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub divergent: bool,
+    #[serde(default)]
+    pub visible_commits: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<EvologEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjOpEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub short_id: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub bookmarks: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjUndoReq {
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjBookmarkDelta {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub from_oid: Option<String>,
+    #[serde(default)]
+    pub to_oid: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JjUndoReport {
+    #[serde(default)]
+    pub undone_op_id: String,
+    #[serde(default)]
+    pub restored_op_id: String,
+    #[serde(default)]
+    pub new_op_id: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub bookmark_changes: Vec<JjBookmarkDelta>,
+    #[serde(default)]
+    pub tag_changes: Vec<JjBookmarkDelta>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackSyncReq {
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub draft: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackRestackReq {
+    #[serde(default)]
+    pub stack_id: Option<String>,
+    #[serde(default)]
+    pub patch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestackedPatch {
+    #[serde(default)]
+    pub patch_id: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default, alias = "old_oid")]
+    pub old_head_oid: String,
+    #[serde(default, alias = "new_oid")]
+    pub new_head_oid: String,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub has_conflict: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackRestackReport {
+    #[serde(default)]
+    pub stack_id: String,
+    #[serde(default)]
+    pub restacked: Vec<RestackedPatch>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackMergeReq {
+    #[serde(default)]
+    pub stack_id: Option<String>,
+    #[serde(default)]
+    pub patch_id: Option<String>,
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub delete_branches: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergedStackItem {
+    #[serde(default)]
+    pub patch_id: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default, alias = "merge_oid")]
+    pub commit_oid: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackMergeReport {
+    #[serde(default)]
+    pub stack_id: String,
+    #[serde(default)]
+    pub merged: Vec<MergedStackItem>,
+    #[serde(default)]
+    pub stopped_at: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2444,5 +2668,127 @@ mod tests {
             primary_language_share(&mostly_markup).unwrap().name,
             "Markdown"
         );
+    }
+
+    #[test]
+    fn phase2_jj_dtos_deserialize_with_defaults() {
+        let interdiff: InterdiffResult = serde_json::from_value(serde_json::json!({
+            "from_base_oid": "aaa",
+            "from_head_oid": "bbb",
+            "to_base_oid": "ccc",
+            "to_head_oid": "ddd",
+            "rebased_from_conflict": true,
+            "files": [{
+                "path": "src/lib.rs",
+                "status": "modified",
+                "additions": 3,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-a\n+b"
+            }],
+            "total_additions": 3,
+            "total_deletions": 1
+        }))
+        .unwrap();
+        assert!(interdiff.rebased_from_conflict);
+        assert_eq!(interdiff.files.len(), 1);
+        assert_eq!(interdiff.total_additions, 3);
+
+        let evolog: EvologReport = serde_json::from_value(serde_json::json!({
+            "change_id": "kxyz1234",
+            "divergent": true,
+            "visible_commits": ["1111111", "2222222"],
+            "entries": [{
+                "commit_oid": "1111111",
+                "short_oid": "1111111",
+                "change_id": "kxyz1234",
+                "subject": "feat: work",
+                "author": "alice",
+                "timestamp": "2026-04-01T00:00:00Z",
+                "operation_id": "op1",
+                "operation_description": "push",
+                "is_empty": false,
+                "has_conflict": true,
+                "visible": true,
+                "predecessors": ["0000000"]
+            }]
+        }))
+        .unwrap();
+        assert!(evolog.divergent);
+        assert_eq!(evolog.visible_commits.len(), 2);
+        assert!(evolog.entries[0].has_conflict);
+
+        let undo: JjUndoReport = serde_json::from_value(serde_json::json!({
+            "undone_op_id": "op2",
+            "restored_op_id": "op1",
+            "new_op_id": "op3",
+            "dry_run": false,
+            "bookmark_changes": [{
+                "name": "main",
+                "from_oid": "222",
+                "to_oid": "111"
+            }],
+            "tag_changes": [{
+                "name": "v1.0",
+                "from_oid": "222",
+                "to_oid": null
+            }]
+        }))
+        .unwrap();
+        assert!(!undo.dry_run);
+        assert_eq!(undo.new_op_id.as_deref(), Some("op3"));
+        assert_eq!(undo.bookmark_changes[0].name, "main");
+        assert_eq!(undo.tag_changes[0].name, "v1.0");
+
+        let restack: StackRestackReport = serde_json::from_value(serde_json::json!({
+            "stack_id": "auth",
+            "restacked": [{
+                "patch_id": "p2",
+                "number": 2,
+                "head_branch": "auth/2",
+                "old_head_oid": "111",
+                "new_head_oid": "222",
+                "change_id": "kxyz1234",
+                "has_conflict": true
+            }],
+            "conflicts": ["p2"]
+        }))
+        .unwrap();
+        assert_eq!(restack.stack_id, "auth");
+        assert_eq!(restack.restacked.len(), 1);
+        assert_eq!(restack.restacked[0].old_head_oid, "111");
+        assert_eq!(restack.restacked[0].new_head_oid, "222");
+        assert_eq!(restack.restacked[0].change_id, "kxyz1234");
+        assert!(restack.restacked[0].has_conflict);
+
+        let merge: StackMergeReport = serde_json::from_value(serde_json::json!({
+            "stack_id": "auth",
+            "merged": [{ "patch_id": "p1", "number": 1, "commit_oid": "def" }],
+            "stopped_at": "p2",
+            "reason": "checks pending"
+        }))
+        .unwrap();
+        assert_eq!(merge.merged[0].commit_oid, "def");
+        assert_eq!(merge.stopped_at.as_deref(), Some("p2"));
+
+        let commit: GitCommitItem = serde_json::from_value(serde_json::json!({
+            "sha": "abc",
+            "message": "m",
+            "author": "a",
+            "date": "2026-04-01T00:00:00Z",
+            "divergent": true,
+            "jj_conflicts": [{
+                "path": "src/main.rs",
+                "bases": [{ "label": "base", "content": "old", "is_binary": false, "absent": false }],
+                "adds": [
+                    { "label": "side 1", "content": "left", "is_binary": false, "absent": false },
+                    { "label": "side 2", "content": "right", "is_binary": false, "absent": false }
+                ],
+                "conflict_markers": "<<<<<<<\nleft\n=======\nright\n>>>>>>>"
+            }]
+        }))
+        .unwrap();
+        assert!(commit.divergent);
+        assert_eq!(commit.jj_conflicts.len(), 1);
+        assert_eq!(commit.jj_conflicts[0].adds.len(), 2);
     }
 }

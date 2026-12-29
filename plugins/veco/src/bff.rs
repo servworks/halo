@@ -17,28 +17,30 @@ use crate::protocol::{
     CreateLabelReq, CreateMilestoneReq, CreateOrgReq, CreatePatReq, CreatePatchReq,
     CreateReleaseLinkReq, CreateReleaseReq, CreateRepoReq, CreateTagReq, CreateTeamReq,
     CreateUserReq, CreatedPat, DailyCount, DeleteFileReq, DoctorReport, EditCommentReq,
-    EditIssueReq, EditPatchReq, EditReleaseReq, FlakeInfo, FlakeInputInfo, ForkRepoReq,
-    GitCommitItem, GitFolder, GitIssue, GitOrgSummary, GitPatch, GitRelease, GitRepoSummary,
-    GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem, GraphCommitItem, GraphRef,
-    IssueComment, ItemIdReq, KnownHostEntry, LabelItemReq, MarkdownPreviewReq, MarkdownPreviewResp,
-    MergePatchReq, MirrorLink, MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq,
-    OrgTeam, PatchFileDiff, PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq,
-    RadicleConnectPeerReq, RadicleDelegateReq, RadicleExternalBlobView, RadicleExternalCommit,
-    RadicleExternalRepoDetail, RadicleExternalTreeEntry, RadicleFetchExternalReq,
-    RadicleFollowPeerReq, RadicleGlobalStatus, RadicleHeartwoodCommentView,
-    RadicleHeartwoodIssueView, RadicleHeartwoodPatchView, RadicleHeartwoodReviewView,
-    RadicleHeartwoodRevisionView, RadicleImportExternalReq, RadicleNodeDetails, RadiclePeerNidReq,
-    RadicleProposalActionReq, RadicleRemoteView, RadicleRepoSeedStatusView, RadicleRepoState,
-    RadicleRoutingEntryView, RadicleSeedExternalReq, RadicleSeededRepoView, RadicleThresholdReq,
-    ReleaseAsset, ReleaseLink, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
-    RepoBookChapter, RepoCollaborator, RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse,
-    RepoSettingsView, RepoTreeView, RepoWebhook, RestoreTrashReq, ReviewPatchReq, SaveFileReq,
-    SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq,
-    SetRadicleReq, SetStateReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
-    TrackerSearchOptions, TransferIssueReq, TrashEntry, TreeEntry, TreemapResponse, TriggerCiReq,
-    TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq,
-    UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage,
-    compute_language_shares,
+    EditIssueReq, EditPatchReq, EditReleaseReq, EvologEntry, EvologReport, FlakeInfo,
+    FlakeInputInfo, ForkRepoReq, GitCommitItem, GitFolder, GitIssue, GitOrgSummary, GitPatch,
+    GitRelease, GitRepoSummary, GitUserSummary, GlobalIssueItem, GlobalPatchItem, GpgKeyItem,
+    GraphCommitItem, GraphRef, InterdiffResult, IssueComment, ItemIdReq, JjBookmarkDelta,
+    JjConflictTerm, JjFileConflict, JjOpEntry, JjUndoReport, JjUndoReq, KnownHostEntry,
+    LabelItemReq, MarkdownPreviewReq, MarkdownPreviewResp, MergePatchReq, MirrorLink,
+    MirrorNamespaceReq, MirrorProbeResult, MoveRepoReq, OrgMemberReq, OrgTeam, PatchFileDiff,
+    PatchMergeability, PatchReview, PatchRevision, ProbeMirrorReq, RadicleConnectPeerReq,
+    RadicleDelegateReq, RadicleExternalBlobView, RadicleExternalCommit, RadicleExternalRepoDetail,
+    RadicleExternalTreeEntry, RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
+    RadicleHeartwoodCommentView, RadicleHeartwoodIssueView, RadicleHeartwoodPatchView,
+    RadicleHeartwoodReviewView, RadicleHeartwoodRevisionView, RadicleImportExternalReq,
+    RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq, RadicleRemoteView,
+    RadicleRepoSeedStatusView, RadicleRepoState, RadicleRoutingEntryView, RadicleSeedExternalReq,
+    RadicleSeededRepoView, RadicleThresholdReq, ReleaseAsset, ReleaseLink, RenameFolderReq,
+    ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator, RepoEcosystemView,
+    RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTreeView, RepoWebhook,
+    RestoreTrashReq, ReviewPatchReq, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
+    SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq,
+    StackMergeReport, StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem,
+    TagInfo, TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TrashEntry,
+    TreeEntry, TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq,
+    UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq,
+    UpdateUserProfileReq, VecoOverview, WebhookDelivery, WikiPage, compute_language_shares,
 };
 use axum::{
     Json, Router,
@@ -274,6 +276,14 @@ impl HaloBffPlugin for VecoPlugin {
             .route("/bff/v1/veco/markdown/preview", post(veco_markdown_preview))
             .route("/bff/v1/veco/repo/{repo}/compare", get(veco_compare))
             .route("/bff/v1/veco/repo/{repo}/diff", get(veco_diff))
+            .route("/bff/v1/veco/repo/{repo}/interdiff", get(veco_interdiff))
+            .route("/bff/v1/veco/repo/{repo}/jj/evolog", get(veco_jj_evolog))
+            .route(
+                "/bff/v1/veco/repo/{repo}/jj/conflicts",
+                get(veco_jj_conflicts),
+            )
+            .route("/bff/v1/veco/repo/{repo}/jj/ops", get(veco_jj_ops))
+            .route("/bff/v1/veco/repo/{repo}/jj/undo", post(veco_jj_undo))
             .route("/bff/v1/veco/repo/{repo}/ci/trigger", post(veco_trigger_ci))
             .route("/bff/v1/veco/repo/{repo}/ci/runs", get(veco_ci_runs))
             .route(
@@ -362,6 +372,22 @@ impl HaloBffPlugin for VecoPlugin {
             .route(
                 "/bff/v1/veco/repo/{repo}/patches/diff",
                 get(veco_patch_diff),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/{id}/interdiff",
+                get(veco_patch_interdiff),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/stack/sync",
+                post(veco_patch_stack_sync),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/stack/restack",
+                post(veco_patch_stack_restack),
+            )
+            .route(
+                "/bff/v1/veco/repo/{repo}/patches/stack/merge",
+                post(veco_patch_stack_merge),
             )
             .route(
                 "/bff/v1/veco/repo/{repo}/patches/update",
@@ -1364,6 +1390,119 @@ async fn veco_diff(
     ))
 }
 
+#[derive(Deserialize)]
+struct GenericInterdiffQuery {
+    from_base: String,
+    from_head: String,
+    to_base: String,
+    to_head: String,
+}
+
+async fn veco_interdiff(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<GenericInterdiffQuery>,
+) -> BffResult<Json<InterdiffResult>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .interdiff(
+                &id,
+                &repo,
+                &q.from_base,
+                &q.from_head,
+                &q.to_base,
+                &q.to_head,
+            )
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct EvologQuery {
+    #[serde(default)]
+    change_id: Option<String>,
+    #[serde(default)]
+    rev: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn veco_jj_evolog(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<EvologQuery>,
+) -> BffResult<Json<EvologReport>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .jj_evolog(
+                &id,
+                &repo,
+                q.change_id.as_deref(),
+                q.rev.as_deref(),
+                q.limit,
+            )
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct JjConflictsQuery {
+    #[serde(default)]
+    rev: Option<String>,
+}
+
+async fn veco_jj_conflicts(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<JjConflictsQuery>,
+) -> BffResult<Json<Vec<JjFileConflict>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state
+            .backend
+            .jj_conflicts(&id, &repo, q.rev.as_deref())
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct JjOpsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn veco_jj_ops(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Query(q): Query<JjOpsQuery>,
+) -> BffResult<Json<Vec<JjOpEntry>>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.jj_ops(&id, &repo, q.limit).await?))
+}
+
+async fn veco_jj_undo(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<JjUndoReq>,
+) -> BffResult<Json<JjUndoReport>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(state.backend.jj_undo(&id, &repo, &req).await?))
+}
+
 async fn veco_trigger_ci(
     State(state): State<Arc<VecoRouteState>>,
     headers: HeaderMap,
@@ -1831,6 +1970,76 @@ async fn veco_patch_diff(
     let id = state.host.identity(&headers);
     let repo = decode_percent(&repo);
     Ok(Json(state.backend.patch_diff(&id, &repo, &q.id).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchInterdiffQuery {
+    #[serde(default)]
+    from_rev: Option<String>,
+    #[serde(default)]
+    to_rev: Option<String>,
+}
+
+async fn veco_patch_interdiff(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path((repo, patch_id)): Path<(String, String)>,
+    Query(q): Query<PatchInterdiffQuery>,
+) -> BffResult<Json<InterdiffResult>> {
+    let id = state.host.identity(&headers);
+    let repo = decode_percent(&repo);
+    let patch_id = decode_percent(&patch_id);
+    Ok(Json(
+        state
+            .backend
+            .patch_interdiff(
+                &id,
+                &repo,
+                &patch_id,
+                q.from_rev.as_deref(),
+                q.to_rev.as_deref(),
+            )
+            .await?,
+    ))
+}
+
+async fn veco_patch_stack_sync(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<StackSyncReq>,
+) -> BffResult<Json<serde_json::Value>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.patch_stack_sync(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_patch_stack_restack(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<StackRestackReq>,
+) -> BffResult<Json<StackRestackReport>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.patch_stack_restack(&id, &repo, &req).await?,
+    ))
+}
+
+async fn veco_patch_stack_merge(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    Path(repo): Path<String>,
+    Json(req): Json<StackMergeReq>,
+) -> BffResult<Json<StackMergeReport>> {
+    let id = state.host.require_mutation(&headers)?;
+    let repo = decode_percent(&repo);
+    Ok(Json(
+        state.backend.patch_stack_merge(&id, &repo, &req).await?,
+    ))
 }
 
 async fn veco_update_patch(
@@ -3108,6 +3317,31 @@ impl VecoBackend {
         content_type: Option<&str>,
         timeout: Option<Duration>,
     ) -> BffResult<Bytes> {
+        let invalidate =
+            !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD");
+        self.call_bytes_with_opts(
+            method,
+            path_and_query,
+            caller,
+            body,
+            content_type,
+            timeout,
+            invalidate,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_bytes_with_opts(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        caller: &Identity,
+        body: Option<Bytes>,
+        content_type: Option<&str>,
+        timeout: Option<Duration>,
+        invalidate_cache: bool,
+    ) -> BffResult<Bytes> {
         let hdrs = self.build_headers(caller, content_type).await;
         if let Some(base) = &self.http_url {
             let url = format!("{}{}", base.trim_end_matches('/'), path_and_query);
@@ -3136,7 +3370,7 @@ impl VecoBackend {
                 let text = String::from_utf8_lossy(&bytes);
                 return Err(BffError::from_upstream_response(st, &text));
             }
-            if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+            if invalidate_cache {
                 self.cache.invalidate_all();
             }
             return Ok(bytes);
@@ -3193,7 +3427,7 @@ impl VecoBackend {
                 &text,
             ));
         }
-        if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+        if invalidate_cache {
             self.cache.invalidate_all();
         }
         Ok(bytes)
@@ -3521,6 +3755,28 @@ impl VecoBackend {
             None => (None, None),
         };
         let raw = self.call_bytes(method, path, caller, bytes, ct).await?;
+        Self::parse_json_body(&raw, path)
+    }
+
+    async fn call_json_no_invalidate(
+        &self,
+        method: &str,
+        path: &str,
+        caller: &Identity,
+        body: Option<&serde_json::Value>,
+    ) -> BffResult<serde_json::Value> {
+        let (bytes, ct) = match body {
+            Some(v) => (
+                Some(Bytes::from(
+                    serde_json::to_vec(v).map_err(|e| BffError::internal(e.to_string()))?,
+                )),
+                Some("application/json"),
+            ),
+            None => (None, None),
+        };
+        let raw = self
+            .call_bytes_with_opts(method, path, caller, bytes, ct, None, false)
+            .await?;
         Self::parse_json_body(&raw, path)
     }
 
@@ -5390,8 +5646,13 @@ impl VecoBackend {
             return Ok(cached);
         }
         let enc = encode_path_segments(repo);
+        let effective_ref = if rs_clean.is_some() {
+            Some("all")
+        } else {
+            git_ref.map(str::trim).filter(|s| !s.is_empty())
+        };
         let mut path = format!("/api/v1/veco/repo/{enc}/-/graph?limit={lim}");
-        if let Some(r) = git_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(r) = effective_ref {
             path.push_str("&rev=");
             path.push_str(&encode_segment(r));
         }
@@ -5404,6 +5665,7 @@ impl VecoBackend {
                 .into_iter()
                 .map(parse_graph_commit)
                 .collect(),
+            Err(err) if rs_clean.is_some() => return Err(err),
             Err(_) => self
                 .commits_filtered(caller, repo, git_ref, None, None, Some(lim))
                 .await?
@@ -5421,6 +5683,7 @@ impl VecoBackend {
                     change_id_prefix_len: c.change_id_prefix_len,
                     is_empty: c.is_empty,
                     has_conflict: c.has_conflict,
+                    divergent: c.divergent,
                 })
                 .collect(),
         };
@@ -5893,9 +6156,7 @@ impl VecoBackend {
         base: &str,
         head: &str,
     ) -> BffResult<CompareResult> {
-        if !validate_namespace_path(repo) {
-            return Err(BffError::bad_request("invalid repository path"));
-        }
+        require_repo_path(repo)?;
         let path = format!(
             "/api/v1/veco/repo/{}/-/diff?base={}&head={}",
             encode_path_segments(repo),
@@ -5904,6 +6165,112 @@ impl VecoBackend {
         );
         let val = self.call_json("GET", &path, caller, None).await?;
         Ok(parse_compare_result(base, head, val))
+    }
+
+    pub async fn interdiff(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        from_base: &str,
+        from_head: &str,
+        to_base: &str,
+        to_head: &str,
+    ) -> BffResult<InterdiffResult> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/interdiff?from_base={}&from_head={}&to_base={}&to_head={}",
+            encode_path_segments(repo),
+            encode_segment(from_base),
+            encode_segment(from_head),
+            encode_segment(to_base),
+            encode_segment(to_head),
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_interdiff_result(val))
+    }
+
+    pub async fn jj_evolog(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        change_id: Option<&str>,
+        rev: Option<&str>,
+        limit: Option<usize>,
+    ) -> BffResult<EvologReport> {
+        require_repo_path(repo)?;
+        let lim = limit.unwrap_or(50).clamp(1, 200);
+        let mut path = format!(
+            "/api/v1/veco/repo/{}/-/jj/evolog?limit={lim}",
+            encode_path_segments(repo)
+        );
+        if let Some(cid) = change_id.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&change_id=");
+            path.push_str(&encode_segment(cid));
+        } else if let Some(r) = rev.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&rev=");
+            path.push_str(&encode_segment(r));
+        } else {
+            return Err(BffError::bad_request("change_id or rev is required"));
+        }
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_evolog_report(val))
+    }
+
+    pub async fn jj_conflicts(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        rev: Option<&str>,
+    ) -> BffResult<Vec<JjFileConflict>> {
+        require_repo_path(repo)?;
+        let r = rev
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HEAD");
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/jj/conflicts?rev={}",
+            encode_path_segments(repo),
+            encode_segment(r)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_jj_conflicts(Some(&val)))
+    }
+
+    pub async fn jj_ops(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        limit: Option<usize>,
+    ) -> BffResult<Vec<JjOpEntry>> {
+        require_repo_path(repo)?;
+        let lim = limit.unwrap_or(50).clamp(1, 200);
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/jj/ops?limit={lim}",
+            encode_path_segments(repo)
+        );
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_jj_ops(val))
+    }
+
+    pub async fn jj_undo(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &JjUndoReq,
+    ) -> BffResult<JjUndoReport> {
+        require_repo_path(repo)?;
+        let path = format!("/api/v1/veco/repo/{}/-/jj/undo", encode_path_segments(repo));
+        let body = serde_json::json!({
+            "op_id": req.op_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            "dry_run": req.dry_run,
+        });
+        let val = if req.dry_run {
+            self.call_json_no_invalidate("POST", &path, caller, Some(&body))
+                .await?
+        } else {
+            self.call_json("POST", &path, caller, Some(&body)).await?
+        };
+        Ok(parse_jj_undo_report(val))
     }
 
     pub async fn branches_info(&self, caller: &Identity, repo: &str) -> BffResult<Vec<BranchInfo>> {
@@ -6462,6 +6829,7 @@ impl VecoBackend {
         repo: &str,
         id: &str,
     ) -> BffResult<CompareResult> {
+        require_repo_path(repo)?;
         let path = format!(
             "/api/v1/veco/repo/{}/-/patches/diff?id={}",
             encode_path_segments(repo),
@@ -6469,6 +6837,142 @@ impl VecoBackend {
         );
         let val = self.call_json("GET", &path, caller, None).await?;
         Ok(parse_compare_result("", "", val))
+    }
+
+    pub async fn patch_interdiff(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        id: &str,
+        from_rev: Option<&str>,
+        to_rev: Option<&str>,
+    ) -> BffResult<InterdiffResult> {
+        require_repo_path(repo)?;
+        let mut path = format!(
+            "/api/v1/veco/repo/{}/-/patches/interdiff?id={}",
+            encode_path_segments(repo),
+            encode_segment(id)
+        );
+        if let Some(f) = from_rev.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&from_rev=");
+            path.push_str(&encode_segment(f));
+        }
+        if let Some(t) = to_rev.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str("&to_rev=");
+            path.push_str(&encode_segment(t));
+        }
+        let val = self.call_json("GET", &path, caller, None).await?;
+        Ok(parse_interdiff_result(val))
+    }
+
+    pub async fn patch_stack_sync(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &StackSyncReq,
+    ) -> BffResult<serde_json::Value> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/stack/sync",
+            encode_path_segments(repo)
+        );
+        let mut payload = serde_json::Map::new();
+        if let Some(base) = req
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload.insert("base_branch".to_owned(), serde_json::json!(base));
+        }
+        if let Some(draft) = req.draft {
+            payload.insert("draft".to_owned(), serde_json::json!(draft));
+        }
+        let body = serde_json::Value::Object(payload);
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(val)
+    }
+
+    pub async fn patch_stack_restack(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &StackRestackReq,
+    ) -> BffResult<StackRestackReport> {
+        require_repo_path(repo)?;
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/stack/restack",
+            encode_path_segments(repo)
+        );
+        let mut payload = serde_json::Map::new();
+        if let Some(sid) = req
+            .stack_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload.insert("stack_id".to_owned(), serde_json::json!(sid));
+        }
+        if let Some(pid) = req
+            .patch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload.insert("patch_id".to_owned(), serde_json::json!(pid));
+        }
+        let body = serde_json::Value::Object(payload);
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        self.cache.invalidate_all();
+        Ok(parse_stack_restack_report(val))
+    }
+
+    pub async fn patch_stack_merge(
+        &self,
+        caller: &Identity,
+        repo: &str,
+        req: &StackMergeReq,
+    ) -> BffResult<StackMergeReport> {
+        require_repo_path(repo)?;
+        let stack_id = req
+            .stack_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let patch_id = req
+            .patch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if stack_id.is_none() && patch_id.is_none() {
+            return Err(BffError::bad_request("stack_id or patch_id is required"));
+        }
+        let path = format!(
+            "/api/v1/veco/repo/{}/-/patches/stack/merge",
+            encode_path_segments(repo)
+        );
+        let mut payload = serde_json::Map::new();
+        if let Some(sid) = stack_id {
+            payload.insert("stack_id".to_owned(), serde_json::json!(sid));
+        }
+        if let Some(pid) = patch_id {
+            payload.insert("patch_id".to_owned(), serde_json::json!(pid));
+        }
+        if let Some(st) = req
+            .strategy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload.insert("strategy".to_owned(), serde_json::json!(st));
+        }
+        if let Some(del) = req.delete_branches {
+            payload.insert("delete_branches".to_owned(), serde_json::json!(del));
+        }
+        let body = serde_json::Value::Object(payload);
+        let val = self.call_json("POST", &path, caller, Some(&body)).await?;
+        Ok(parse_stack_merge_report(val))
     }
 
     pub async fn update_patch(
@@ -9566,6 +10070,7 @@ fn parse_commit_detail(val: serde_json::Value) -> GitCommitItem {
     }
     item.files = files;
     item.diff = combined_diff;
+    item.jj_conflicts = parse_jj_conflicts(val.get("jj_conflicts"));
     item
 }
 
@@ -10322,6 +10827,11 @@ fn parse_commit(v: serde_json::Value) -> GitCommitItem {
             .get("has_conflict")
             .and_then(|b| b.as_bool())
             .unwrap_or(false),
+        divergent: v
+            .get("divergent")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        jj_conflicts: parse_jj_conflicts(v.get("jj_conflicts")),
     }
 }
 
@@ -10389,7 +10899,215 @@ fn parse_graph_commit(v: serde_json::Value) -> GraphCommitItem {
             .get("has_conflict")
             .and_then(|b| b.as_bool())
             .unwrap_or(false),
+        divergent: v
+            .get("divergent")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
     }
+}
+
+fn parse_interdiff_result(val: serde_json::Value) -> InterdiffResult {
+    let files: Vec<PatchFileDiff> = val
+        .get("files")
+        .and_then(|a| a.as_array())
+        .map(|arr| arr.iter().map(parse_file_diff).collect())
+        .unwrap_or_default();
+    let total_additions = val
+        .get("total_additions")
+        .and_then(|n| n.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or_else(|| files.iter().map(|f| f.additions as usize).sum());
+    let total_deletions = val
+        .get("total_deletions")
+        .and_then(|n| n.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or_else(|| files.iter().map(|f| f.deletions as usize).sum());
+    InterdiffResult {
+        from_base_oid: s(&val, "from_base_oid"),
+        from_head_oid: s(&val, "from_head_oid"),
+        to_base_oid: s(&val, "to_base_oid"),
+        to_head_oid: s(&val, "to_head_oid"),
+        rebased_from_conflict: val
+            .get("rebased_from_conflict")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        files,
+        total_additions,
+        total_deletions,
+    }
+}
+
+fn parse_evolog_report(val: serde_json::Value) -> EvologReport {
+    let entries = val
+        .get("entries")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|e| {
+                    let commit_oid = s_any(e, &["commit_oid", "oid", "sha"]);
+                    let short_oid = {
+                        let so = s(e, "short_oid");
+                        if so.is_empty() {
+                            commit_oid.chars().take(10).collect()
+                        } else {
+                            so
+                        }
+                    };
+                    EvologEntry {
+                        commit_oid,
+                        short_oid,
+                        change_id: s(e, "change_id"),
+                        subject: s_any(e, &["subject", "message"]),
+                        author: s_any(e, &["author", "author_name"]),
+                        timestamp: ts_field(e, &["timestamp", "date", "authored_at"]),
+                        operation_id: s(e, "operation_id"),
+                        operation_description: s(e, "operation_description"),
+                        is_empty: e.get("is_empty").and_then(|b| b.as_bool()).unwrap_or(false),
+                        has_conflict: e
+                            .get("has_conflict")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                        visible: e.get("visible").and_then(|b| b.as_bool()).unwrap_or(false),
+                        predecessors: s_arr(e.get("predecessors")),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    EvologReport {
+        change_id: s(&val, "change_id"),
+        divergent: val
+            .get("divergent")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        visible_commits: s_arr(val.get("visible_commits")),
+        entries,
+    }
+}
+
+fn parse_jj_ops(val: serde_json::Value) -> Vec<JjOpEntry> {
+    arr_from(Some(val), "ops")
+        .into_iter()
+        .map(|op| {
+            let id = s(&op, "id");
+            let short_id = {
+                let sid = s(&op, "short_id");
+                if sid.is_empty() {
+                    id.chars().take(12).collect()
+                } else {
+                    sid
+                }
+            };
+            let bookmarks = op
+                .get("bookmarks")
+                .and_then(|m| m.as_object())
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|vs| (k.clone(), vs.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            JjOpEntry {
+                id,
+                short_id,
+                parents: s_arr(op.get("parents")),
+                description: s(&op, "description"),
+                user: s(&op, "user"),
+                hostname: s(&op, "hostname"),
+                timestamp: ts_field(&op, &["timestamp", "date"]),
+                bookmarks,
+            }
+        })
+        .collect()
+}
+
+fn parse_jj_conflicts(val: Option<&serde_json::Value>) -> Vec<JjFileConflict> {
+    let Some(v) = val else {
+        return Vec::new();
+    };
+    let arr = v
+        .as_array()
+        .or_else(|| v.get("conflicts").and_then(|c| c.as_array()));
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let parse_terms = |t: Option<&serde_json::Value>| -> Vec<JjConflictTerm> {
+        t.and_then(|a| a.as_array())
+            .map(|list| {
+                list.iter()
+                    .map(|item| JjConflictTerm {
+                        label: s(item, "label"),
+                        content: item
+                            .get("content")
+                            .and_then(|c| c.as_str())
+                            .map(str::to_owned),
+                        is_binary: item
+                            .get("is_binary")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                        absent: item
+                            .get("absent")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    items
+        .iter()
+        .map(|c| JjFileConflict {
+            path: s(c, "path"),
+            bases: parse_terms(c.get("bases")),
+            adds: parse_terms(c.get("adds")),
+            conflict_markers: s(c, "conflict_markers"),
+        })
+        .collect()
+}
+
+fn parse_jj_undo_report(val: serde_json::Value) -> JjUndoReport {
+    let parse_deltas = |key: &str| -> Vec<JjBookmarkDelta> {
+        val.get(key)
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|d| JjBookmarkDelta {
+                        name: s(d, "name"),
+                        from_oid: opt_str_field(d, "from_oid"),
+                        to_oid: opt_str_field(d, "to_oid"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    JjUndoReport {
+        undone_op_id: s(&val, "undone_op_id"),
+        restored_op_id: s(&val, "restored_op_id"),
+        new_op_id: opt_str_field(&val, "new_op_id"),
+        dry_run: val
+            .get("dry_run")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
+        bookmark_changes: parse_deltas("bookmark_changes"),
+        tag_changes: parse_deltas("tag_changes"),
+    }
+}
+
+fn parse_stack_restack_report(val: serde_json::Value) -> StackRestackReport {
+    serde_json::from_value(val.clone()).unwrap_or_else(|_| StackRestackReport {
+        stack_id: s(&val, "stack_id"),
+        restacked: Vec::new(),
+        conflicts: s_arr(val.get("conflicts")),
+    })
+}
+
+fn parse_stack_merge_report(val: serde_json::Value) -> StackMergeReport {
+    serde_json::from_value(val.clone()).unwrap_or_else(|_| StackMergeReport {
+        stack_id: s(&val, "stack_id"),
+        merged: Vec::new(),
+        stopped_at: opt_str_field(&val, "stopped_at"),
+        reason: opt_str_field(&val, "reason"),
+    })
 }
 
 fn parse_simple_toml_string_array(toml_src: &str, key: &str) -> Vec<String> {
@@ -10829,11 +11547,8 @@ fn parse_patch_item(p: &serde_json::Value, repo_checks: &[CiCheck]) -> GitPatch 
                         }
                     },
                     index: idx + 1,
-                    base: s(rev, "base"),
-                    oid: {
-                        let o = s(rev, "oid");
-                        if o.is_empty() { s(rev, "head") } else { o }
-                    },
+                    base: s_any(rev, &["base_oid", "base"]),
+                    oid: s_any(rev, &["head_oid", "oid", "head"]),
                     description: s(rev, "description"),
                     timestamp: ts_field(rev, &["timestamp", "created_at"]),
                 })
@@ -10879,6 +11594,10 @@ fn parse_patch_item(p: &serde_json::Value, repo_checks: &[CiCheck]) -> GitPatch 
         change_id: opt_str_field(p, "change_id"),
         stack_id: opt_str_field(p, "stack_id"),
         stack_parent_change_id: opt_str_field(p, "stack_parent_change_id"),
+        divergent: p
+            .get("divergent")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -13298,5 +14017,631 @@ mod tests {
         assert_eq!(lbl_q.get("name").map(String::as_str), Some("100% done"));
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn phase2_jj_bff_routes_wire_interdiff_evolog_ops_undo_and_stacks() {
+        use axum::routing::{get, post};
+        use halo_plugin::bff::HostAuth;
+        use tokio::sync::Mutex;
+
+        struct MockAuth;
+        impl HostAuth for MockAuth {
+            fn resolve_identity(&self, headers: &HeaderMap) -> Identity {
+                let user = headers
+                    .get("x-test-user")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                Identity {
+                    user,
+                    roles: BTreeSet::new(),
+                }
+            }
+            fn check_same_origin(&self, _headers: &HeaderMap) -> BffResult<()> {
+                Ok(())
+            }
+            fn verify_csrf(&self, _headers: &HeaderMap) -> bool {
+                true
+            }
+        }
+
+        type Log = Arc<Mutex<Vec<(String, String, serde_json::Value)>>>;
+        let captured: Log = Arc::new(Mutex::new(Vec::new()));
+
+        let c_interdiff = Arc::clone(&captured);
+        let c_evolog = Arc::clone(&captured);
+        let c_ops = Arc::clone(&captured);
+        let c_undo = Arc::clone(&captured);
+        let c_conflicts = Arc::clone(&captured);
+        let c_sync = Arc::clone(&captured);
+        let c_restack = Arc::clone(&captured);
+        let c_merge = Arc::clone(&captured);
+        let c_graph = Arc::clone(&captured);
+
+        let upstream = Router::new()
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/interdiff",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let log = Arc::clone(&c_interdiff);
+                    async move {
+                        log.lock().await.push((
+                            "GET".into(),
+                            "patches/interdiff".into(),
+                            serde_json::json!(q),
+                        ));
+                        Json(serde_json::json!({
+                            "from_base_oid": "1111111",
+                            "from_head_oid": "2222222",
+                            "to_base_oid": "3333333",
+                            "to_head_oid": "4444444",
+                            "rebased_from_conflict": true,
+                            "files": [{
+                                "path": "src/lib.rs",
+                                "status": "modified",
+                                "additions": 4,
+                                "deletions": 2,
+                                "patch": "@@ -1,2 +1,4 @@\n-old\n+new"
+                            }],
+                            "total_additions": 4,
+                            "total_deletions": 2
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/jj/evolog",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let log = Arc::clone(&c_evolog);
+                    async move {
+                        log.lock().await.push((
+                            "GET".into(),
+                            "jj/evolog".into(),
+                            serde_json::json!(q),
+                        ));
+                        Json(serde_json::json!({
+                            "change_id": "kxyz1234",
+                            "divergent": true,
+                            "visible_commits": ["aaaa1111", "bbbb2222"],
+                            "entries": [{
+                                "commit_oid": "aaaa1111",
+                                "short_oid": "aaaa1111",
+                                "change_id": "kxyz1234",
+                                "subject": "feat: jj",
+                                "author": "alice",
+                                "timestamp": "2026-04-01T00:00:00Z",
+                                "operation_id": "op001",
+                                "operation_description": "import git refs",
+                                "is_empty": false,
+                                "has_conflict": false,
+                                "visible": true,
+                                "predecessors": []
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/jj/ops",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let log = Arc::clone(&c_ops);
+                    async move {
+                        log.lock().await.push((
+                            "GET".into(),
+                            "jj/ops".into(),
+                            serde_json::json!(q),
+                        ));
+                        Json(serde_json::json!([{
+                            "id": "op000123456789",
+                            "short_id": "op0001234567",
+                            "parents": ["op000000000000"],
+                            "description": "web edit README.md",
+                            "user": "alice",
+                            "hostname": "veco",
+                            "timestamp": "2026-04-01T00:00:00Z",
+                            "bookmarks": { "main": "aaaa1111" }
+                        }]))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/jj/undo",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let log = Arc::clone(&c_undo);
+                    async move {
+                        let dry_run = body
+                            .get("dry_run")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false);
+                        log.lock()
+                            .await
+                            .push(("POST".into(), "jj/undo".into(), body));
+                        Json(serde_json::json!({
+                            "undone_op_id": "op000123456789",
+                            "restored_op_id": "op000000000000",
+                            "new_op_id": if dry_run { serde_json::Value::Null } else { serde_json::json!("op000999999999") },
+                            "dry_run": dry_run,
+                            "bookmark_changes": [{
+                                "name": "main",
+                                "from_oid": "aaaa1111",
+                                "to_oid": "00001111"
+                            }],
+                            "tag_changes": [{
+                                "name": "v1.0",
+                                "from_oid": "aaaa1111",
+                                "to_oid": null
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/jj/conflicts",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let log = Arc::clone(&c_conflicts);
+                    async move {
+                        log.lock().await.push((
+                            "GET".into(),
+                            "jj/conflicts".into(),
+                            serde_json::json!(q),
+                        ));
+                        Json(serde_json::json!([{
+                            "path": "src/main.rs",
+                            "bases": [{ "label": "base", "content": "old\n", "is_binary": false, "absent": false }],
+                            "adds": [
+                                { "label": "left", "content": "a\n", "is_binary": false, "absent": false },
+                                { "label": "right", "content": "b\n", "is_binary": false, "absent": false }
+                            ],
+                            "conflict_markers": "<<<<<<<\na\n=======\nb\n>>>>>>>"
+                        }]))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/stack/sync",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let log = Arc::clone(&c_sync);
+                    async move {
+                        log.lock()
+                            .await
+                            .push(("POST".into(), "patches/stack/sync".into(), body));
+                        Json(serde_json::json!({ "synced": 2 }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/stack/restack",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let log = Arc::clone(&c_restack);
+                    async move {
+                        log.lock().await.push((
+                            "POST".into(),
+                            "patches/stack/restack".into(),
+                            body,
+                        ));
+                        Json(serde_json::json!({
+                            "stack_id": "auth",
+                            "restacked": [{
+                                "patch_id": "p2",
+                                "number": 2,
+                                "head_branch": "auth/2",
+                                "old_head_oid": "111",
+                                "new_head_oid": "222",
+                                "change_id": "kxyz1234",
+                                "has_conflict": true
+                            }],
+                            "conflicts": ["p2"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/patches/stack/merge",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let log = Arc::clone(&c_merge);
+                    async move {
+                        log.lock()
+                            .await
+                            .push(("POST".into(), "patches/stack/merge".into(), body));
+                        Json(serde_json::json!({
+                            "stack_id": "auth",
+                            "merged": [{
+                                "patch_id": "p1",
+                                "number": 1,
+                                "commit_oid": "999"
+                            }],
+                            "stopped_at": null,
+                            "reason": null
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/veco/repo/alice/demo/-/graph",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let log = Arc::clone(&c_graph);
+                    async move {
+                        log.lock()
+                            .await
+                            .push(("GET".into(), "graph".into(), serde_json::json!(q)));
+                        if q.get("revset").map(String::as_str) == Some("bad(") {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": "invalid revset syntax" })),
+                            )
+                                .into_response();
+                        }
+                        Json(serde_json::json!({
+                            "commits": [{
+                                "oid": "aaaa1111",
+                                "subject": "feat: divergent",
+                                "author": "alice",
+                                "timestamp": "2026-04-01T00:00:00Z",
+                                "change_id": "kxyz1234",
+                                "divergent": true
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_srv = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let host = Arc::new(BffHost {
+            app_id: "halo-test".to_owned(),
+            mode_is_fixture: true,
+            http: reqwest::Client::new(),
+            cache: BffCache::new(Duration::from_secs(5), 64),
+            auth: Arc::new(MockAuth),
+        });
+        let plugin = VecoPlugin::new(VecoPluginConfig {
+            socket_path: None,
+            http_url: Some(format!("http://{up_addr}")),
+            ..Default::default()
+        });
+        let router = plugin.router(host).unwrap();
+        let bff_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bff_addr = bff_listener.local_addr().unwrap();
+        let bff_srv = tokio::spawn(async move {
+            let _ = axum::serve(bff_listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{bff_addr}");
+
+        // Interdiff
+        let idiff: InterdiffResult = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/patches/42/interdiff?from_rev=1&to_rev=2"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(idiff.rebased_from_conflict);
+        assert_eq!(idiff.total_additions, 4);
+        assert_eq!(idiff.files[0].path, "src/lib.rs");
+
+        // Evolog
+        let evolog: EvologReport = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/jj/evolog?change_id=kxyz1234&limit=50"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(evolog.divergent);
+        assert_eq!(evolog.entries.len(), 1);
+
+        // Ops
+        let ops: Vec<JjOpEntry> = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/jj/ops?limit=50"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            ops[0].bookmarks.get("main").map(String::as_str),
+            Some("aaaa1111")
+        );
+
+        // Conflicts
+        let conflicts: Vec<JjFileConflict> = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/jj/conflicts?rev=aaaa1111"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].path, "src/main.rs");
+        assert_eq!(conflicts[0].adds.len(), 2);
+
+        // Undo requires auth; dry_run=true preserves BFF cache while dry_run=false invalidates it
+        assert_eq!(
+            client
+                .post(format!("{base}/bff/v1/veco/repo/alice%2Fdemo/jj/undo"))
+                .json(&serde_json::json!({ "op_id": "op000123456789", "dry_run": true }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        plugin
+            .backend()
+            .cache
+            .put_json("veco:sentinel".to_owned(), &serde_json::json!(1))
+            .await;
+        let undo: JjUndoReport = client
+            .post(format!("{base}/bff/v1/veco/repo/alice%2Fdemo/jj/undo"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "op_id": "op000123456789", "dry_run": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(undo.dry_run);
+        assert!(undo.new_op_id.is_none());
+        assert_eq!(undo.bookmark_changes.len(), 1);
+        assert_eq!(undo.tag_changes.len(), 1);
+        assert!(
+            plugin
+                .backend()
+                .cache
+                .get_json::<serde_json::Value>("veco:sentinel")
+                .await
+                .is_some(),
+            "dry_run undo must not flush BFF cache"
+        );
+        let undo_real: JjUndoReport = client
+            .post(format!("{base}/bff/v1/veco/repo/alice%2Fdemo/jj/undo"))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "op_id": "op000123456789", "dry_run": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!undo_real.dry_run);
+        assert_eq!(undo_real.new_op_id.as_deref(), Some("op000999999999"));
+        assert!(
+            plugin
+                .backend()
+                .cache
+                .get_json::<serde_json::Value>("veco:sentinel")
+                .await
+                .is_none(),
+            "real undo must invalidate BFF cache"
+        );
+
+        // Stack sync, restack, merge (all require auth)
+        assert_eq!(
+            client
+                .post(format!(
+                    "{base}/bff/v1/veco/repo/alice%2Fdemo/patches/stack/sync"
+                ))
+                .json(&serde_json::json!({ "base_branch": "main", "draft": false }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        let sync_res: serde_json::Value = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/patches/stack/sync"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "base_branch": "main", "draft": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sync_res["synced"], 2);
+
+        let restack: StackRestackReport = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/patches/stack/restack"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "stack_id": "auth" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restack.stack_id, "auth");
+        assert_eq!(restack.restacked.len(), 1);
+        assert_eq!(restack.restacked[0].old_head_oid, "111");
+        assert_eq!(restack.restacked[0].new_head_oid, "222");
+        assert_eq!(restack.restacked[0].change_id, "kxyz1234");
+        assert!(restack.restacked[0].has_conflict);
+
+        let merged: StackMergeReport = client
+            .post(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/patches/stack/merge"
+            ))
+            .header("x-test-user", "alice")
+            .json(&serde_json::json!({ "patch_id": "p1", "strategy": "rebase", "delete_branches": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(merged.merged.len(), 1);
+        assert_eq!(merged.merged[0].commit_oid, "999");
+
+        // Graph forces rev=all when revset is set (even with ref=main) and propagates revset errors
+        let graph: Vec<GraphCommitItem> = client
+            .get(format!(
+                "{base}/bff/v1/veco/repo/alice%2Fdemo/graph?ref=main&revset=heads(all())"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(graph.len(), 1);
+        assert!(graph[0].divergent);
+        assert_eq!(
+            client
+                .get(format!(
+                    "{base}/bff/v1/veco/repo/alice%2Fdemo/graph?ref=main&revset=bad("
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+
+        // parse_patch_item reads Veco base_oid / head_oid and parse_commit_detail reads jj_conflicts
+        let patch = parse_patch_item(
+            &serde_json::json!({
+                "id": "pat-1",
+                "number": 7,
+                "title": "Stack item",
+                "revisions": [{
+                    "id": "r1",
+                    "base_oid": "1111111",
+                    "head_oid": "2222222",
+                    "description": "first rev"
+                }]
+            }),
+            &[],
+        );
+        assert_eq!(patch.revisions[0].base, "1111111");
+        assert_eq!(patch.revisions[0].oid, "2222222");
+        let detail = parse_commit_detail(serde_json::json!({
+            "commit": { "oid": "aaaa1111", "subject": "conflicted", "author": "alice", "timestamp": 1735689600 },
+            "jj_conflicts": [{
+                "path": "a.txt",
+                "bases": [{ "label": "base", "content": "x", "is_binary": false, "absent": false }],
+                "adds": [{ "label": "s1", "content": "y", "is_binary": false, "absent": false }],
+                "conflict_markers": "<<<<<<<\ny\n>>>>>>>"
+            }]
+        }));
+        assert_eq!(detail.jj_conflicts.len(), 1);
+        assert_eq!(detail.jj_conflicts[0].path, "a.txt");
+
+        // Invalid repo paths rejected on new endpoints
+        for bad in ["..%2Fsecret", "alice%2F..%2Fsecret"] {
+            assert_eq!(
+                client
+                    .get(format!("{base}/bff/v1/veco/repo/{bad}/jj/ops"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .get(format!(
+                        "{base}/bff/v1/veco/repo/{bad}/jj/evolog?change_id=abc"
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .get(format!("{base}/bff/v1/veco/repo/{bad}/patches/1/interdiff"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .post(format!("{base}/bff/v1/veco/repo/{bad}/jj/undo"))
+                    .header("x-test-user", "alice")
+                    .json(&serde_json::json!({ "dry_run": true }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .post(format!("{base}/bff/v1/veco/repo/{bad}/patches/stack/sync"))
+                    .header("x-test-user", "alice")
+                    .json(&serde_json::json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .post(format!(
+                        "{base}/bff/v1/veco/repo/{bad}/patches/stack/restack"
+                    ))
+                    .header("x-test-user", "alice")
+                    .json(&serde_json::json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .post(format!("{base}/bff/v1/veco/repo/{bad}/patches/stack/merge"))
+                    .header("x-test-user", "alice")
+                    .json(&serde_json::json!({ "stack_id": "auth" }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+        }
+
+        let log = captured.lock().await;
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "GET"
+                && k == "patches/interdiff"
+                && v["id"] == "42"
+                && v["from_rev"] == "1"
+                && v["to_rev"] == "2"
+        }));
+        assert!(log.iter().any(|(m, k, v)| {
+            m == "GET" && k == "graph" && v["rev"] == "all" && v["revset"] == "heads(all())"
+        }));
+
+        bff_srv.abort();
+        up_srv.abort();
     }
 }

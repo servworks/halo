@@ -6,8 +6,8 @@ use crate::protocol::{
     CreateReleaseReq, EditCommentReq, EditIssueReq, EditPatchReq, EditReleaseReq, GitIssue,
     GitPatch, GitRepoSummary, IssueComment, LabelItemReq, MarkdownPreviewReq, MergePatchReq,
     PatchReview, RepoTab, ReviewPatchReq, SaveFileReq, SaveWikiReq, SetLockReq, SetMilestoneReq,
-    SetPinReq, SetStateReq, TransferIssueReq, TriggerCiReq, UpdateIssueMetaReq,
-    UpdatePatchBranchReq, UpdatePatchReq,
+    SetPinReq, SetStateReq, StackMergeReq, StackRestackReq, TransferIssueReq, TriggerCiReq,
+    UpdateIssueMetaReq, UpdatePatchBranchReq, UpdatePatchReq,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{
@@ -1287,7 +1287,7 @@ fn PatchesSection(
                                             if let Some(ms) = &patch.milestone {
                                                 Badge { label: format!("milestone: {ms}"), tone: StatusTone::None }
                                             }
-                                            {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty())}
+                                            {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty(), patch.divergent)}
                                             if patch.stack_id.is_some() {
                                                 Badge { label: "stacked".to_owned(), tone: StatusTone::Ok }
                                             }
@@ -1333,6 +1333,115 @@ impl PatchTimelineEntry {
     }
 }
 
+/// Collects all patches connected to `anchor` via `stack_id` or `stack_parent_change_id` links,
+/// returned in topological merge order.
+pub(crate) fn collect_patch_stack(all: &[GitPatch], anchor: &GitPatch) -> Vec<GitPatch> {
+    let mut selected = vec![false; all.len()];
+    let mut queue = Vec::new();
+    for (i, p) in all.iter().enumerate() {
+        let same_anchor = p.number == anchor.number && p.id == anchor.id;
+        let same_stack = anchor
+            .stack_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|sid| p.stack_id.as_deref() == Some(sid));
+        if same_anchor || same_stack {
+            selected[i] = true;
+            queue.push(i);
+        }
+    }
+    while let Some(idx) = queue.pop() {
+        let cur = &all[idx];
+        let cur_cid = cur.change_id.as_deref().filter(|s| !s.is_empty());
+        let cur_parent = cur
+            .stack_parent_change_id
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let cur_sid = cur.stack_id.as_deref().filter(|s| !s.is_empty());
+        for (j, other) in all.iter().enumerate() {
+            if selected[j] {
+                continue;
+            }
+            let other_cid = other.change_id.as_deref().filter(|s| !s.is_empty());
+            let other_parent = other
+                .stack_parent_change_id
+                .as_deref()
+                .filter(|s| !s.is_empty());
+            let other_sid = other.stack_id.as_deref().filter(|s| !s.is_empty());
+            let linked = (cur_sid.is_some() && cur_sid == other_sid)
+                || (cur_cid.is_some() && cur_cid == other_parent)
+                || (cur_parent.is_some() && cur_parent == other_cid);
+            if linked {
+                selected[j] = true;
+                queue.push(j);
+            }
+        }
+    }
+    let items: Vec<GitPatch> = all
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| selected[i])
+        .map(|(_, p)| p.clone())
+        .collect();
+    sort_stack_topologically(&items)
+}
+
+/// Orders stacked patches topologically from base to tip, breaking ties by patch number.
+pub(crate) fn sort_stack_topologically(patches: &[GitPatch]) -> Vec<GitPatch> {
+    let mut by_num: Vec<GitPatch> = patches.to_vec();
+    by_num.sort_by_key(|p| p.number);
+    let change_to_idx: BTreeMap<&str, usize> = by_num
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            p.change_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|cid| (cid, i))
+        })
+        .collect();
+    let mut indegree = vec![0usize; by_num.len()];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); by_num.len()];
+    for (i, p) in by_num.iter().enumerate() {
+        if let Some(parent_cid) = p
+            .stack_parent_change_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            && let Some(&parent_idx) = change_to_idx.get(parent_cid)
+            && parent_idx != i
+        {
+            children[parent_idx].push(i);
+            indegree[i] += 1;
+        }
+    }
+    let mut ready: BTreeSet<usize> = indegree
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &deg)| (deg == 0).then_some(i))
+        .collect();
+    let mut order = Vec::with_capacity(by_num.len());
+    let mut visited = vec![false; by_num.len()];
+    while let Some(idx) = ready.pop_first() {
+        if visited[idx] {
+            continue;
+        }
+        visited[idx] = true;
+        order.push(idx);
+        for &child in &children[idx] {
+            indegree[child] = indegree[child].saturating_sub(1);
+            if indegree[child] == 0 {
+                ready.insert(child);
+            }
+        }
+    }
+    for (i, seen) in visited.iter().enumerate() {
+        if !seen {
+            order.push(i);
+        }
+    }
+    order.into_iter().map(|i| by_num[i].clone()).collect()
+}
+
 #[component]
 fn PatchDetailView(
     repo: GitRepoSummary,
@@ -1363,6 +1472,9 @@ fn PatchDetailView(
     let mut interdiff_base = use_signal(String::new);
     let mut interdiff_head = use_signal(String::new);
     let mut show_interdiff = use_signal(|| false);
+    let mut show_evolog = use_signal(|| false);
+    let mut stack_busy = use_signal(|| false);
+    let mut stack_merge_strategy = use_signal(|| "rebase".to_owned());
     let mut show_update_rev = use_signal(|| false);
     let mut upd_head = use_signal(|| patch.head_branch.clone());
     let mut upd_desc = use_signal(String::new);
@@ -1534,6 +1646,15 @@ fn PatchDetailView(
                     span { class: "mute", "#{patch.number}" }
                 }
                 div { class: "inline-actions", style: "gap:6px",
+                    if patch.change_id.is_some() || latest_rev_oid.is_some() {
+                        button {
+                            r#type: "button",
+                            class: if show_evolog() { "gbtn sm primary" } else { "gbtn sm" },
+                            onclick: move |_| show_evolog.set(!show_evolog()),
+                            Icon { name: "history".to_owned(), size: 13 }
+                            span { "Evolog" }
+                        }
+                    }
                     if signed_in {
                         button {
                             r#type: "button",
@@ -1585,7 +1706,7 @@ fn PatchDetailView(
                 if !patch.revisions.is_empty() {
                     Badge { label: format!("Rev {}", patch.revisions.len()), tone: StatusTone::None }
                 }
-                {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty())}
+                {render_jj_badges(patch.change_id.as_deref(), None, false, !patch.conflicts.is_empty(), patch.divergent)}
                 span {
                     code { "{patch.head_branch}" }
                     " → "
@@ -1690,54 +1811,202 @@ fn PatchDetailView(
             }
         }
 
-        if let Some(sid) = patch.stack_id.clone() {
-            {
-                let mut stack_items: Vec<GitPatch> = store
-                    .read()
-                    .patches
-                    .data()
-                    .map(|all| {
-                        all.iter()
-                            .filter(|p| p.stack_id.as_deref() == Some(sid.as_str()))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                stack_items.sort_by_key(|p| p.number);
-                let total = stack_items.len();
-                rsx! {
-                    if total > 1 {
-                        div { class: "jj-stack-card",
-                            div { class: "jj-stack-head",
+        if show_evolog() {
+            super::visuals::EvologPanel {
+                key: "{repo.full_name}:{patch.number}:{latest_rev_oid.as_deref().unwrap_or_default()}",
+                repo: repo.full_name.clone(),
+                change_id: patch.change_id.clone(),
+                rev: latest_rev_oid.clone(),
+                transport: transport.clone(),
+                store,
+                on_close: move |_| show_evolog.set(false),
+            }
+        }
+
+        {
+            let stack_items: Vec<GitPatch> = store
+                .read()
+                .patches
+                .data()
+                .map(|all| collect_patch_stack(all, &patch))
+                .unwrap_or_default();
+            let total = stack_items.len();
+            let effective_sid = patch.stack_id.clone().or_else(|| {
+                stack_items
+                    .iter()
+                    .find_map(|p| p.stack_id.clone().filter(|s| !s.is_empty()))
+            });
+            let has_open_in_stack = stack_items
+                .iter()
+                .any(|p| matches!(p.state.as_str(), "open" | "draft"));
+            let sid_restack = effective_sid.clone();
+            let sid_merge = effective_sid;
+            let pid_restack = patch_id.clone();
+            let pid_merge = patch_id.clone();
+            let rn_restack = repo.full_name.clone();
+            let rn_merge = repo.full_name.clone();
+            let pid_reload1 = patch_id.clone();
+            let pid_reload2 = patch_id.clone();
+            let pnum_reload1 = patch.number;
+            let pnum_reload2 = patch.number;
+            let c_restack = transport.clone();
+            let c_merge = transport.clone();
+            rsx! {
+                if total > 1 {
+                    div { class: "jj-stack-card",
+                        div { class: "jj-stack-head", style: "justify-content:space-between;flex-wrap:wrap",
+                            span { class: "inline-actions", style: "gap:8px",
                                 Icon { name: "branch".to_owned(), size: 14 }
                                 strong { "Jujutsu Patch Stack" }
-                                span { class: "mute", "{total} linked changes" }
+                                span { class: "mute", "{total} linked changes · merge order" }
                             }
-                            ol { class: "jj-stack-list",
-                                for (idx, sp) in stack_items.iter().enumerate() {
-                                    {
-                                        let is_cur = sp.number == patch.number;
-                                        let sp_num = sp.number;
-                                        let sp_tone = match sp.state.as_str() {
-                                            "merged" | "accepted" => StatusTone::Ok,
-                                            "closed" => StatusTone::Fail,
-                                            "draft" => StatusTone::Warn,
-                                            _ => StatusTone::None,
-                                        };
-                                        rsx! {
-                                            li { class: if is_cur { "jj-stack-item on" } else { "jj-stack-item" },
-                                                span { class: "jj-stack-idx", "{idx + 1}/{total}" }
-                                                a {
-                                                    href: "#",
-                                                    onclick: move |e| {
-                                                        e.prevent_default();
-                                                        store.write().active_patch_num = Some(sp_num);
-                                                    },
-                                                    "#{sp.number} {sp.title}"
+                            if signed_in && has_open_in_stack {
+                                div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm",
+                                        disabled: stack_busy(),
+                                        onclick: move |_| {
+                                            stack_busy.set(true);
+                                            let client = c_restack.clone();
+                                            let rname = rn_restack.clone();
+                                            let pid = pid_reload1.clone();
+                                            let req = StackRestackReq {
+                                                stack_id: sid_restack.clone(),
+                                                patch_id: sid_restack.is_none().then(|| pid_restack.clone()),
+                                            };
+                                            spawn(async move {
+                                                match VecoStore::restack_patch_stack(&client, &rname, &req).await {
+                                                    Ok(rep) => {
+                                                        let msg = if rep.conflicts.is_empty() {
+                                                            format!("Restacked {} patch(es)", rep.restacked.len())
+                                                        } else {
+                                                            format!(
+                                                                "Restacked {} patch(es) with {} conflict(s): {}",
+                                                                rep.restacked.len(),
+                                                                rep.conflicts.len(),
+                                                                rep.conflicts.join(", ")
+                                                            )
+                                                        };
+                                                        on_flash.call(if rep.conflicts.is_empty() {
+                                                            Flash::success(msg)
+                                                        } else {
+                                                            Flash::info(msg)
+                                                        });
+                                                        let mut tmp = store.peek().clone();
+                                                        tmp.load_active_tab(&client).await;
+                                                        let merge_res = VecoStore::fetch_patch_mergeable(&client, &rname, &pid).await;
+                                                        let diff_res = VecoStore::fetch_patch_diff(&client, &rname, &pid).await;
+                                                        let mut live = store.write();
+                                                        if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                            live.patches = tmp.patches;
+                                                            if live.active_patch_num == Some(pnum_reload1) {
+                                                                if let Ok(m) = merge_res {
+                                                                    live.patch_mergeability = Some(m);
+                                                                }
+                                                                if let Ok(d) = diff_res {
+                                                                    live.patch_diff = LoadState::Ready(d);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
                                                 }
-                                                {render_jj_badges(sp.change_id.as_deref(), None, false, !sp.conflicts.is_empty())}
-                                                Badge { label: sp.state.clone(), tone: sp_tone }
+                                                stack_busy.set(false);
+                                            });
+                                        },
+                                        Icon { name: "refresh".to_owned(), size: 12 }
+                                        span { "Restack Stack" }
+                                    }
+                                    select {
+                                        aria_label: "Stack merge strategy",
+                                        value: "{stack_merge_strategy}",
+                                        onchange: move |e| stack_merge_strategy.set(e.value()),
+                                        option { value: "rebase", "Rebase" }
+                                        option { value: "merge", "Merge" }
+                                        option { value: "squash", "Squash" }
+                                    }
+                                    ConfirmButton {
+                                        label: "Merge Stack".to_owned(),
+                                        class: "small".to_owned(),
+                                        on_confirm: move |_| {
+                                            stack_busy.set(true);
+                                            let client = c_merge.clone();
+                                            let rname = rn_merge.clone();
+                                            let pid = pid_reload2.clone();
+                                            let req = StackMergeReq {
+                                                stack_id: sid_merge.clone(),
+                                                patch_id: sid_merge.is_none().then(|| pid_merge.clone()),
+                                                strategy: Some(stack_merge_strategy()),
+                                                delete_branches: Some(false),
+                                            };
+                                            spawn(async move {
+                                                match VecoStore::merge_patch_stack(&client, &rname, &req).await {
+                                                    Ok(rep) => {
+                                                        let msg = match (&rep.stopped_at, &rep.reason) {
+                                                            (Some(at), Some(reason)) => format!(
+                                                                "Merged {} patch(es); stopped at {at}: {reason}",
+                                                                rep.merged.len()
+                                                            ),
+                                                            (Some(at), None) => format!(
+                                                                "Merged {} patch(es); stopped at {at}",
+                                                                rep.merged.len()
+                                                            ),
+                                                            _ => format!("Merged {} patch(es) in stack", rep.merged.len()),
+                                                        };
+                                                        on_flash.call(if rep.stopped_at.is_none() {
+                                                            Flash::success(msg)
+                                                        } else {
+                                                            Flash::info(msg)
+                                                        });
+                                                        let mut tmp = store.peek().clone();
+                                                        tmp.load_active_tab(&client).await;
+                                                        tmp.reload_active_summary(&client).await;
+                                                        let merge_res = VecoStore::fetch_patch_mergeable(&client, &rname, &pid).await;
+                                                        let mut live = store.write();
+                                                        if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                            live.patches = tmp.patches;
+                                                            live.active_repo = tmp.active_repo;
+                                                            if live.active_patch_num == Some(pnum_reload2)
+                                                                && let Ok(m) = merge_res
+                                                            {
+                                                                live.patch_mergeability = Some(m);
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                                stack_busy.set(false);
+                                            });
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        ol { class: "jj-stack-list",
+                            for (idx, sp) in stack_items.iter().enumerate() {
+                                {
+                                    let is_cur = sp.number == patch.number;
+                                    let sp_num = sp.number;
+                                    let sp_tone = match sp.state.as_str() {
+                                        "merged" | "accepted" => StatusTone::Ok,
+                                        "closed" => StatusTone::Fail,
+                                        "draft" => StatusTone::Warn,
+                                        _ => StatusTone::None,
+                                    };
+                                    rsx! {
+                                        li { class: if is_cur { "jj-stack-item on" } else { "jj-stack-item" },
+                                            span { class: "jj-stack-idx", "{idx + 1}/{total}" }
+                                            a {
+                                                href: "#",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    store.write().active_patch_num = Some(sp_num);
+                                                },
+                                                "#{sp.number} {sp.title}"
                                             }
+                                            {render_jj_badges(sp.change_id.as_deref(), None, false, !sp.conflicts.is_empty(), sp.divergent)}
+                                            Badge { label: sp.state.clone(), tone: sp_tone }
                                         }
                                     }
                                 }
@@ -1845,22 +2114,42 @@ fn PatchDetailView(
                                 select {
                                     value: "{interdiff_base}",
                                     onchange: move |e| interdiff_base.set(e.value()),
-                                    option { value: "", "Base revision…" }
+                                    option { value: "", "Previous rev (auto)" }
                                     for rev in &patch.revisions {
-                                        option { value: "{rev.oid}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                        {
+                                            let val = if rev.index > 0 {
+                                                rev.index.to_string()
+                                            } else {
+                                                rev.oid.clone()
+                                            };
+                                            rsx! {
+                                                option { value: "{val}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                            }
+                                        }
                                     }
                                 }
                                 span { class: "mute", "→" }
                                 select {
                                     value: "{interdiff_head}",
                                     onchange: move |e| interdiff_head.set(e.value()),
-                                    option { value: "", "Head revision…" }
+                                    option { value: "", "Latest rev (auto)" }
                                     for rev in &patch.revisions {
-                                        option { value: "{rev.oid}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                        {
+                                            let val = if rev.index > 0 {
+                                                rev.index.to_string()
+                                            } else {
+                                                rev.oid.clone()
+                                            };
+                                            rsx! {
+                                                option { value: "{val}", "Rev {rev.index} ({rev.oid.chars().take(7).collect::<String>()})" }
+                                            }
+                                        }
                                     }
                                 }
                                 {
                                     let rn = repo.full_name.clone();
+                                    let pid = patch_id.clone();
+                                    let pnum = patch.number;
                                     let c = transport.clone();
                                     rsx! {
                                         button {
@@ -1869,19 +2158,38 @@ fn PatchDetailView(
                                             onclick: move |_| {
                                                 let b = interdiff_base();
                                                 let h = interdiff_head();
-                                                if b.is_empty() || h.is_empty() || b == h {
+                                                if !b.is_empty() && !h.is_empty() && b == h {
                                                     on_flash.call(Flash::error("Select two different revisions for interdiff."));
                                                     return;
                                                 }
                                                 let client = c.clone();
                                                 let rname = rn.clone();
+                                                let pid_a = pid.clone();
                                                 show_interdiff.set(true);
+                                                store.write().interdiff = LoadState::Loading;
                                                 spawn(async move {
-                                                    let mut st = store.read().clone();
-                                                    if let Err(e) = st.load_diff(&client, &rname, &b, &h).await {
-                                                        on_flash.call(Flash::error(e.message));
+                                                    let from_opt = (!b.is_empty()).then_some(b.as_str());
+                                                    let to_opt = (!h.is_empty()).then_some(h.as_str());
+                                                    let res = VecoStore::fetch_patch_interdiff(
+                                                        &client,
+                                                        &rname,
+                                                        &pid_a,
+                                                        from_opt,
+                                                        to_opt,
+                                                    )
+                                                    .await;
+                                                    let mut live = store.write();
+                                                    if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname)
+                                                        && live.active_patch_num == Some(pnum)
+                                                    {
+                                                        match res {
+                                                            Ok(idiff) => live.interdiff = LoadState::Ready(idiff),
+                                                            Err(e) => {
+                                                                on_flash.call(Flash::error(e.message.clone()));
+                                                                live.interdiff = LoadState::Error(e);
+                                                            }
+                                                        }
                                                     }
-                                                    store.set(st);
                                                 });
                                             },
                                             "Interdiff"
@@ -1993,15 +2301,37 @@ fn PatchDetailView(
                 if let Some(idiff) = &interdiff_data {
                     div { class: "gbox", style: "margin-bottom:var(--s4)",
                         div { class: "gbox-head",
-                            span { "Interdiff ({idiff.files.len()} file(s))" }
-                            span { class: "nowrap",
-                                span { class: "diff-stat-add", "+{idiff.total_additions}" }
-                                " / "
-                                span { class: "diff-stat-del", "-{idiff.total_deletions}" }
+                            span { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                span { "Rebase-aware Interdiff ({idiff.files.len()} file(s))" }
+                                if !idiff.from_head_oid.is_empty() && !idiff.to_head_oid.is_empty() {
+                                    code {
+                                        "{idiff.from_head_oid.chars().take(7).collect::<String>()} → {idiff.to_head_oid.chars().take(7).collect::<String>()}"
+                                    }
+                                }
+                                if idiff.rebased_from_conflict {
+                                    Badge { label: "Rebased with conflicts".to_owned(), tone: StatusTone::Warn }
+                                }
+                            }
+                            div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                span { class: "nowrap",
+                                    span { class: "diff-stat-add", "+{idiff.total_additions}" }
+                                    " / "
+                                    span { class: "diff-stat-del", "-{idiff.total_deletions}" }
+                                }
+                                div { class: "seg diff-style-seg",
+                                    button { r#type: "button", class: if !split() { "on" } else { "" }, onclick: move |_| split.set(false),
+                                        Icon { name: "list".to_owned(), size: 13 }
+                                        span { "Unified" }
+                                    }
+                                    button { r#type: "button", class: if split() { "on" } else { "" }, onclick: move |_| split.set(true),
+                                        Icon { name: "split".to_owned(), size: 13 }
+                                        span { "Split" }
+                                    }
+                                }
                             }
                         }
                         if idiff.files.is_empty() {
-                            div { class: "gbox-body empty", "No differences between the selected revisions." }
+                            div { class: "gbox-body empty", "No reviewer-relevant differences between the selected revisions." }
                         }
                     }
                     for f in &idiff.files {
@@ -2020,8 +2350,10 @@ fn PatchDetailView(
                             {render_diff_table(&f.patch, Some(&f.path), split())}
                         }
                     }
+                } else if let LoadState::Error(err) = &snap.interdiff {
+                    div { class: "gbox", div { class: "gbox-body empty", "{err.message}" } }
                 } else {
-                    div { class: "gbox", div { class: "gbox-body empty", "Loading interdiff…" } }
+                    div { class: "gbox", div { class: "gbox-body empty", "Loading rebase-aware interdiff…" } }
                 }
             } else {
             div { class: "gbox", style: "margin-bottom:var(--s4)",
@@ -4760,5 +5092,47 @@ fn WikiSection(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_patch(number: u64, cid: &str, parent: Option<&str>) -> GitPatch {
+        GitPatch {
+            number,
+            change_id: Some(cid.to_owned()),
+            stack_parent_change_id: parent.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sort_stack_topologically_follows_merge_order_and_handles_cycles() {
+        let patches = vec![
+            mk_patch(2, "child", Some("root")),
+            mk_patch(5, "grandchild", Some("child")),
+            mk_patch(10, "root", None),
+        ];
+        let ordered = sort_stack_topologically(&patches);
+        let nums: Vec<u64> = ordered.iter().map(|p| p.number).collect();
+        assert_eq!(nums, vec![10, 2, 5]);
+
+        let cyclic = vec![
+            mk_patch(3, "a", Some("b")),
+            mk_patch(1, "b", Some("a")),
+            mk_patch(4, "root", None),
+        ];
+        let cyc_ordered = sort_stack_topologically(&cyclic);
+        let cyc_nums: Vec<u64> = cyc_ordered.iter().map(|p| p.number).collect();
+        assert_eq!(cyc_nums, vec![4, 1, 3]);
+
+        // Parent-linked stack without stack_id collects connected chain and excludes unrelated patches
+        let mut all = patches.clone();
+        all.push(mk_patch(99, "unrelated", None));
+        let collected = collect_patch_stack(&all, &patches[0]);
+        let col_nums: Vec<u64> = collected.iter().map(|p| p.number).collect();
+        assert_eq!(col_nums, vec![10, 2, 5]);
     }
 }

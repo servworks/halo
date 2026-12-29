@@ -3879,6 +3879,13 @@ main button.ns-icon-btn:hover {
   color: var(--bad, #ef4444);
   border: 1px solid color-mix(in srgb, var(--bad, #ef4444) 40%, var(--line));
 }
+.jj-pill-divergent,
+.jj-pill.divergent {
+  padding: 1px 6px;
+  background: color-mix(in srgb, var(--warn, #f59e0b) 16%, var(--panel));
+  color: var(--warn, #f59e0b);
+  border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 45%, var(--line));
+}
 .jj-stack-card {
   margin-bottom: var(--s4);
   border: 1px solid color-mix(in srgb, #a855f7 35%, var(--line));

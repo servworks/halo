@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 pub fn RepoCodeSection(
     repo: GitRepoSummary,
     signed_in: bool,
+    can_admin: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
@@ -67,7 +68,7 @@ pub fn RepoCodeSection(
             RepoSearchView { repo, cur_ref, transport, store, on_flash }
         },
         RepoTab::Activity => rsx! {
-            RepoActivityView { repo, store }
+            RepoActivityView { repo, can_admin, transport, store, on_flash }
         },
         RepoTab::Graph => rsx! {
             visuals::CommitGraphView { repo, transport, store }
@@ -344,6 +345,13 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
     let mut tab = use_signal(|| "https".to_owned());
     let https_url = format!("https://veco.bresilla.com/{}.git", repo.full_name);
     let ssh_url = format!("git@veco.bresilla.com:{}.git", repo.full_name);
+    let default_branch = if repo.default_branch.is_empty() {
+        "main"
+    } else {
+        repo.default_branch.as_str()
+    };
+    let jj_clone_cmd = format!("jj git clone {https_url}");
+    let jj_track_cmd = format!("jj bookmark track {default_branch}@origin");
     let rad_cmd = (!repo.private && repo.radicle_published)
         .then(|| {
             repo.radicle_rid
@@ -357,6 +365,10 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
             ssh_url.clone(),
             "Clone using your SSH key on veco.bresilla.com".to_owned(),
         ),
+        "jujutsu" => (
+            jj_clone_cmd.clone(),
+            "Clone with Jujutsu and track the default bookmark".to_owned(),
+        ),
         "radicle" => (
             rad_cmd.clone().unwrap_or_default(),
             "Peer-to-peer clone over Radicle".to_owned(),
@@ -367,6 +379,7 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
         ),
     };
     let copy_val = active_val.clone();
+    let jj_track_copy = jj_track_cmd.clone();
     let tar_href = archive_href(&repo.full_name, &cur_ref, "tar.gz");
     let zip_href = archive_href(&repo.full_name, &cur_ref, "zip");
 
@@ -391,6 +404,12 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                         onclick: move |_| tab.set("ssh".to_owned()),
                         "SSH"
                     }
+                    button {
+                        r#type: "button",
+                        class: if tab() == "jujutsu" { "clone-tab active" } else { "clone-tab" },
+                        onclick: move |_| tab.set("jujutsu".to_owned()),
+                        "Jujutsu"
+                    }
                     if rad_cmd.is_some() {
                         button {
                             r#type: "button",
@@ -408,10 +427,10 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                             class: "clone-copy-btn",
                             title: "Copy",
                             onclick: move |_| {
-                                let msg = if tab() == "radicle" {
-                                    "Copied Radicle clone command"
-                                } else {
-                                    "Copied clone URL"
+                                let msg = match tab().as_str() {
+                                    "jujutsu" => "Copied Jujutsu clone command",
+                                    "radicle" => "Copied Radicle clone command",
+                                    _ => "Copied clone URL",
                                 };
                                 copy_with_feedback(&copy_val, on_flash, msg);
                             },
@@ -419,6 +438,25 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
                         }
                     }
                     div { class: "clone-hint", "{active_hint}" }
+                    if tab() == "jujutsu" {
+                        div { class: "clone-rad-extra",
+                            div { class: "clone-rad-row",
+                                span { class: "clone-rad-title", "Track default bookmark" }
+                                div { class: "clone-input-row",
+                                    input { r#type: "text", class: "clone-input", readonly: true, value: "{jj_track_cmd}" }
+                                    button {
+                                        r#type: "button",
+                                        class: "clone-copy-btn",
+                                        title: "Copy bookmark track command",
+                                        onclick: move |_| {
+                                            copy_with_feedback(&jj_track_copy, on_flash, "Copied bookmark track command");
+                                        },
+                                        Icon { name: "copy".to_owned(), size: 14 }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if tab() == "radicle" && let Some(rid) = &repo.radicle_rid {
                         {
                             let seed_cmd = format!("rad seed {rid}");
@@ -1696,6 +1734,7 @@ fn TreeView(
                                                 lc.change_id_prefix_len,
                                                 lc.is_empty,
                                                 lc.has_conflict,
+                                                lc.divergent,
                                             )}
                                             a {
                                                 class: "commit-msg",
@@ -2703,6 +2742,9 @@ fn CommitsListView(
                 || c.message.to_ascii_lowercase().contains(&q_low)
                 || c.author.to_ascii_lowercase().contains(&q_low)
                 || c.sha.to_ascii_lowercase().contains(&q_low)
+                || c.change_id
+                    .as_deref()
+                    .is_some_and(|cid| cid.to_ascii_lowercase().contains(&q_low))
         })
         .collect();
 
@@ -2838,7 +2880,7 @@ fn CommitsListView(
                         div { class: "joined",
                             input {
                                 r#type: "search",
-                                placeholder: "Search commits...",
+                                placeholder: "Search commits, SHA, or change-id...",
                                 value: "{query}",
                                 oninput: move |e| query.set(e.value()),
                             }
@@ -2907,6 +2949,7 @@ fn CommitsListView(
                                                             c.change_id_prefix_len,
                                                             c.is_empty,
                                                             c.has_conflict,
+                                                            c.divergent,
                                                         )}
                                                         a {
                                                             class: "commit-msg-link",
@@ -3040,6 +3083,7 @@ fn CommitDetailView(
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut show_evolog = use_signal(|| false);
     let sections = if commit.files.is_empty() {
         split_patch_sections(commit.diff.as_deref().unwrap_or_default())
             .into_iter()
@@ -3119,6 +3163,13 @@ fn CommitDetailView(
             div { class: "gbox-head",
                 span { style: "font-size:15px;font-weight:600", "{commit.message}" }
                 div { class: "inline-actions", style: "gap:6px",
+                    button {
+                        r#type: "button",
+                        class: if show_evolog() { "gbtn sm primary" } else { "gbtn sm" },
+                        onclick: move |_| show_evolog.set(!show_evolog()),
+                        Icon { name: "history".to_owned(), size: 13 }
+                        span { "Evolog" }
+                    }
                     if signed_in {
                         {
                             let c = transport.clone();
@@ -3179,13 +3230,20 @@ fn CommitDetailView(
                 }
             }
             div { class: "gbox-row",
-                span { class: "inline-actions", style: "gap:7px",
+                span { class: "inline-actions", style: "gap:7px;flex-wrap:wrap",
                     {mini_avatar(&commit.author)}
                     span { class: "row-link", "{commit.author}" }
                     span { class: "mute", "committed {rel_time(&commit.date)}" }
                     span { title: "{sig_badge.2}",
                         Badge { label: sig_badge.0, tone: sig_badge.1 }
                     }
+                    {render_jj_badges(
+                        commit.change_id.as_deref(),
+                        commit.change_id_prefix_len,
+                        commit.is_empty,
+                        commit.has_conflict,
+                        commit.divergent,
+                    )}
                 }
                 span { class: "inline-actions", style: "gap:6px",
                     span { class: "mute", "commit" }
@@ -3216,6 +3274,23 @@ fn CommitDetailView(
             }
         }
 
+        if show_evolog() {
+            visuals::EvologPanel {
+                key: "{repo.full_name}:{commit.sha}",
+                repo: repo.full_name.clone(),
+                change_id: commit.change_id.clone(),
+                rev: Some(commit.sha.clone()),
+                transport: transport.clone(),
+                store,
+                on_close: move |_| show_evolog.set(false),
+            }
+        }
+        if !commit.jj_conflicts.is_empty() {
+            visuals::JjConflictsCards {
+                key: "{repo.full_name}:{commit.sha}:conflicts",
+                conflicts: commit.jj_conflicts.clone(),
+            }
+        }
         super::workspace::insights::Trace{repo:repo.full_name.clone(),sha:commit.sha.clone()}
         if sections.is_empty() {
             div {class:"gbox", div {class:"gbox-body empty","No diff content available."}}
@@ -4213,7 +4288,13 @@ fn RepoSearchView(
 }
 
 #[component]
-fn RepoActivityView(repo: GitRepoSummary, store: Signal<VecoStore>) -> Element {
+fn RepoActivityView(
+    repo: GitRepoSummary,
+    can_admin: bool,
+    transport: BrowserTransport,
+    store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
     let mut sub = use_signal(|| "pulse".to_owned());
     let mut period = use_signal(|| "30d".to_owned());
     let current = store.read().clone();
@@ -4275,6 +4356,7 @@ fn RepoActivityView(repo: GitRepoSummary, store: Signal<VecoStore>) -> Element {
                     ("contributors", "Contributors"),
                     ("frequency", "Code Frequency"),
                     ("commits", "Recent Commits"),
+                    ("jj_ops", "JJ Op Log"),
                 ].into_iter().chain(super::workspace::insights::TOOLS) {
                     button {
                         r#type: "button",
@@ -4285,7 +4367,16 @@ fn RepoActivityView(repo: GitRepoSummary, store: Signal<VecoStore>) -> Element {
                 }
             }
             div { class: "settings-content",
-                if super::workspace::insights::TOOLS.iter().any(|(id,_)|*id==sub()){
+                if sub() == "jj_ops" {
+                    visuals::JjOpLogPanel {
+                        key: "{repo.full_name}",
+                        repo: repo.full_name.clone(),
+                        can_undo: can_admin,
+                        transport: transport.clone(),
+                        store,
+                        on_flash,
+                    }
+                } else if super::workspace::insights::TOOLS.iter().any(|(id,_)|*id==sub()){
                     for section in [sub()]{super::workspace::insights::Insights{key:"{repo.full_name}:{section}",repo:repo.full_name.clone(),section}}
                 } else if sub() == "contributors" {
                     div { class: "gbox",

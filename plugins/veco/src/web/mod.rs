@@ -124,12 +124,13 @@ pub(crate) struct PendingRepoOpen(pub Signal<Option<(String, RepoTab)>>);
 #[derive(Clone, Copy)]
 pub(crate) struct BookKeyNav(pub Signal<i8>);
 
-/// Renders `jj`-style shortest-unique-prefix Change-ID, `(empty)`, and `conflict` pills.
+/// Renders `jj`-style shortest-unique-prefix Change-ID, `(empty)`, `conflict`, and `divergent` pills.
 pub(crate) fn render_jj_badges(
     change_id: Option<&str>,
     prefix_len: Option<usize>,
     is_empty: bool,
     has_conflict: bool,
+    divergent: bool,
 ) -> Element {
     rsx! {
         if let Some(cid) = change_id.filter(|s| !s.is_empty()) {
@@ -152,6 +153,9 @@ pub(crate) fn render_jj_badges(
         }
         if has_conflict {
             span { class: "jj-pill conflict", title: "Change contains unresolved conflict markers", "conflict" }
+        }
+        if divergent {
+            span { class: "jj-pill divergent", title: "Divergent change (multiple visible commits share this change-id)", "divergent" }
         }
     }
 }
@@ -1000,6 +1004,12 @@ pub fn VecoView(
 
     // Active repository workspace view (.band.repo-band + repo tabs + inner view)
     if let Some(active) = current.active_repo.clone() {
+        let can_admin = can_admin_repo(
+            is_admin,
+            current_user.as_deref(),
+            &active,
+            current.overview.data(),
+        );
         return rsx! {
             RepoShell {
                 repo: active.clone(),
@@ -1024,6 +1034,7 @@ pub fn VecoView(
                     code::RepoCodeSection {
                         repo: active,
                         signed_in,
+                        can_admin,
                         transport: transport.clone(),
                         store,
                         on_flash,
@@ -1041,6 +1052,7 @@ pub fn VecoView(
                 RepoTab::Mirrors | RepoTab::Radicle | RepoTab::Settings => rsx! {
                     settings::RepoSettingsSection {
                         repo: active,
+                        can_admin,
                         active_sub: active_settings_sub,
                         transport: transport.clone(),
                         store,
@@ -1786,6 +1798,40 @@ pub fn rel_time(iso: &str) -> String {
 
 pub fn root_owner_of(owner: &str) -> &str {
     owner.trim_matches('/').split('/').next().unwrap_or("")
+}
+
+pub(crate) fn can_admin_repo(
+    is_admin: bool,
+    current_user: Option<&str>,
+    repo: &GitRepoSummary,
+    overview: Option<&crate::protocol::VecoOverview>,
+) -> bool {
+    let Some(user) = current_user.filter(|u| !u.is_empty()) else {
+        return false;
+    };
+    if is_admin {
+        return true;
+    }
+    let root = root_owner_of(&repo.owner);
+    if root.eq_ignore_ascii_case(user) {
+        return true;
+    }
+    if repo
+        .collaborators
+        .iter()
+        .any(|c| c.username == user && c.permission.eq_ignore_ascii_case("admin"))
+    {
+        return true;
+    }
+    if let Some(ov) = overview
+        && let Some(org) = ov.orgs.iter().find(|o| o.name == root)
+        && org.teams.iter().any(|t| {
+            t.permission.eq_ignore_ascii_case("admin") && t.members.iter().any(|m| m == user)
+        })
+    {
+        return true;
+    }
+    false
 }
 
 pub fn folder_subpath_of(owner: &str) -> &str {

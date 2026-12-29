@@ -411,6 +411,7 @@ pub fn ScopedTokensPanel(
 #[component]
 pub fn RepoSettingsSection(
     repo: GitRepoSummary,
+    can_admin: bool,
     mut active_sub: Signal<String>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
@@ -604,10 +605,25 @@ pub fn RepoSettingsSection(
                         span { class: "sm-count", "{repo_tokens_n}" }
                     }
                 }
+                button {
+                    r#type: "button",
+                    class: if sub == "jj_ops" { "sm-item active" } else { "sm-item" },
+                    onclick: move |_| active_sub.set("jj_ops".to_owned()),
+                    span { "JJ Op Log" }
+                }
             }
 
             div { class: "settings-content",
-                if sub == "tokens" {
+                if sub == "jj_ops" {
+                    h2 { class: "settings-title", "Jujutsu Operation Log & Undo" }
+                    crate::web::visuals::JjOpLogPanel {
+                        repo: repo.full_name.clone(),
+                        can_undo: can_admin,
+                        transport: transport.clone(),
+                        store,
+                        on_flash,
+                    }
+                } else if sub == "tokens" {
                     h2 { class: "settings-title", "Repository Access Tokens" }
                     ScopedTokensPanel {
                         scope_kind: "Repository".to_owned(),

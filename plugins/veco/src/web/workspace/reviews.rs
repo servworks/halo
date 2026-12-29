@@ -217,26 +217,148 @@ fn Reviewers(requested: Vec<Value>, open: bool) -> Element {
 #[component]
 fn Stack(patch: Value, open: bool) -> Element {
     let mut editing = use_signal(|| false);
-    let desk = use_context::<Desk>();
+    let mut strategy = use_signal(|| "rebase".to_string());
+    let mut desk = use_context::<Desk>();
     let data = match use_panel("stack") {
         Ok(v) => v,
         Err(v) => return v,
     };
-    let nodes = list(&data["nodes"]);
+    let merge_order = list(&data["merge_order"]);
+    let mut nodes = list(&data["nodes"]).to_vec();
+    nodes.sort_by_key(|row| {
+        let pos = merge_order
+            .iter()
+            .position(|id| *id == row["patch_id"])
+            .unwrap_or(usize::MAX);
+        (pos, number(row, "number"))
+    });
+    let stack_id = {
+        let sid = field(&patch, "stack_id");
+        if sid.is_empty() {
+            field(&data, "stack_id").to_owned()
+        } else {
+            sid.to_owned()
+        }
+    };
+    let has_cycle = data["has_cycle"] == true;
     rsx! {section{class:"gbox",div{class:"ws-head ws-title",
             h3{"Stack · merge order"}
             if open{button{class:"gbtn sm",disabled:(desk.busy)(),onclick:move |_|editing.toggle(),if editing(){"Cancel"}else{"Edit stack"}}}
         }
         if editing() && open{StackEditor{patch:patch.clone(),on_close:move |_|editing.set(false)}}
-        if !field(&patch,"stack_id").is_empty(){div{class:"ws-item",strong{"{field(&patch,\"stack_id\")}"}}}
-        if data["has_cycle"]==true{Empty{text:"Circular dependency. Edit the stack before merging."}}
-        for row in nodes{
+        if !stack_id.is_empty(){div{class:"ws-item",strong{"{stack_id}"}}}
+        if has_cycle{Empty{text:"Circular dependency. Edit the stack before merging."}}
+        for row in &nodes{
             a{class:"ws-row",href:format!("/{}/-/patches/{}",(desk.repo)(),number(row,"number")),
                 div{strong{"!{number(row,\"number\")} · {field(row,\"title\")}"}
                     if let Some(parent)=nodes.iter().find(|p|p["patch_id"]==row["parent_patch_id"]){small{"Depends on !{number(parent,\"number\")}"}}
                     for reason in list(&row["blocked_reasons"]){small{"{reason.as_str().unwrap_or_default()}"}}
                 }
-                if let Some(idx)=list(&data["merge_order"]).iter().position(|id|*id==row["patch_id"]){small{"{idx+1}"}}
+                if let Some(idx)=merge_order.iter().position(|id|*id==row["patch_id"]){small{"{idx+1}"}}
+            }
+        }
+        if open && !has_cycle && (!stack_id.is_empty() || nodes.len() > 1) {
+            div{class:"ws-item",
+                div{class:"ws-tabs",
+                    {
+                        let sid_r = stack_id.clone();
+                        rsx! {
+                            button{
+                                class:"gbtn sm",
+                                disabled:(desk.busy)(),
+                                onclick:move |_|{
+                                    let sid = sid_r.clone();
+                                    spawn(async move {
+                                        if *desk.busy.peek() { return; }
+                                        desk.busy.set(true);
+                                        let client = desk.work.client.peek().clone();
+                                        let repo = (desk.repo)();
+                                        let req = crate::protocol::StackRestackReq {
+                                            stack_id: (!sid.is_empty()).then_some(sid.clone()),
+                                            patch_id: sid.is_empty().then(|| (desk.id)()),
+                                        };
+                                        match VecoStore::restack_patch_stack(&client, &repo, &req).await {
+                                            Ok(rep) => {
+                                                let msg = if rep.conflicts.is_empty() {
+                                                    format!("Restacked {} patch(es)", rep.restacked.len())
+                                                } else {
+                                                    format!(
+                                                        "Restacked {} patch(es); conflicts: {}",
+                                                        rep.restacked.len(),
+                                                        rep.conflicts.join(", ")
+                                                    )
+                                                };
+                                                desk.work.flash.call(if rep.conflicts.is_empty() {
+                                                    Flash::success(msg)
+                                                } else {
+                                                    Flash::info(msg)
+                                                });
+                                                desk.reload().await;
+                                                *desk.work.refresh.write() += 1;
+                                            }
+                                            Err(e) => desk.work.flash.call(Flash::error(e.message)),
+                                        }
+                                        desk.busy.set(false);
+                                    });
+                                },
+                                "Restack Stack"
+                            }
+                        }
+                    }
+                    select{aria_label:"Stack merge strategy",value:strategy(),onchange:move |e|strategy.set(e.value()),
+                        option{value:"rebase","Rebase"}option{value:"merge","Merge"}option{value:"squash","Squash"}
+                    }
+                    {
+                        let sid_m = stack_id.clone();
+                        rsx! {
+                            button{
+                                class:"gbtn sm primary",
+                                disabled:(desk.busy)(),
+                                onclick:move |_|{
+                                    let sid = sid_m.clone();
+                                    let strat = strategy();
+                                    spawn(async move {
+                                        if *desk.busy.peek() { return; }
+                                        desk.busy.set(true);
+                                        let client = desk.work.client.peek().clone();
+                                        let repo = (desk.repo)();
+                                        let req = crate::protocol::StackMergeReq {
+                                            stack_id: (!sid.is_empty()).then_some(sid.clone()),
+                                            patch_id: sid.is_empty().then(|| (desk.id)()),
+                                            strategy: Some(strat),
+                                            delete_branches: Some(false),
+                                        };
+                                        match VecoStore::merge_patch_stack(&client, &repo, &req).await {
+                                            Ok(rep) => {
+                                                let msg = match (&rep.stopped_at, &rep.reason) {
+                                                    (Some(at), Some(reason)) => format!(
+                                                        "Merged {} patch(es); stopped at {at}: {reason}",
+                                                        rep.merged.len()
+                                                    ),
+                                                    (Some(at), None) => format!(
+                                                        "Merged {} patch(es); stopped at {at}",
+                                                        rep.merged.len()
+                                                    ),
+                                                    _ => format!("Merged {} patch(es) in stack", rep.merged.len()),
+                                                };
+                                                desk.work.flash.call(if rep.stopped_at.is_none() {
+                                                    Flash::success(msg)
+                                                } else {
+                                                    Flash::info(msg)
+                                                });
+                                                desk.reload().await;
+                                                *desk.work.refresh.write() += 1;
+                                            }
+                                            Err(e) => desk.work.flash.call(Flash::error(e.message)),
+                                        }
+                                        desk.busy.set(false);
+                                    });
+                                },
+                                "Merge Stack"
+                            }
+                        }
+                    }
+                }
             }
         }
     }}
@@ -335,7 +457,7 @@ fn Conflicts() -> Element {
         Ok(v) => v,
         Err(v) => return v,
     };
-    if data["has_conflicts"] != true {
+    if data["has_conflicts"] != true && list(&data["jj_conflicts"]).is_empty() {
         return rsx! {};
     }
     rsx! {for report in [data]{ConflictEditor{key:"{field(&report,\"head_oid\")}:{field(&report,\"base_oid\")}",report}}}
@@ -345,8 +467,10 @@ fn Conflicts() -> Element {
 fn ConflictEditor(report: Value) -> Element {
     let desk = use_context::<Desk>();
     let files = list(&report["files"]);
+    let jj_conflicts: Vec<crate::protocol::JjFileConflict> =
+        serde_json::from_value(report["jj_conflicts"].clone()).unwrap_or_default();
     let mut edits = use_signal(|| {
-        files
+        let mut map: BTreeMap<String, String> = files
             .iter()
             .map(|r| {
                 (
@@ -354,32 +478,45 @@ fn ConflictEditor(report: Value) -> Element {
                     field(r, "merged_content").to_owned(),
                 )
             })
-            .collect::<BTreeMap<_, _>>()
+            .collect();
+        for c in &jj_conflicts {
+            map.entry(c.path.clone())
+                .or_insert_with(|| c.conflict_markers.clone());
+        }
+        map
     });
-    let binary = files.iter().any(|r| r["is_binary"] == true);
+    let edit_paths: Vec<String> = edits.read().keys().cloned().collect();
+    let binary = files.iter().any(|r| r["is_binary"] == true)
+        || jj_conflicts
+            .iter()
+            .any(|c| c.bases.iter().any(|t| t.is_binary) || c.adds.iter().any(|t| t.is_binary));
     let markers = edits.read().values().any(|text| {
         text.lines()
             .any(|s| s.starts_with("<<<<<<<") || s.starts_with(">>>>>>>") || s == "=======")
     });
-    rsx! {section{class:"gbox",
-        h3{class:"ws-title","Resolve conflicts · {files.len()}"}
-        if binary{Empty{text:"Resolve binary conflicts in a local checkout."}}
-        else{
-            for file in files{
-                {
-                    let path=field(file,"path").to_owned();
-                    let value=edits.read().get(&path).cloned().unwrap_or_default();
-                    rsx!{label{class:"ws-item",strong{"{path}"}
-                        textarea{class:"ws-code",rows:"12",value,oninput:move |e|{edits.write().insert(path.clone(),e.value());}}
-                    }}
+    rsx! {
+        if !jj_conflicts.is_empty() {
+            crate::web::visuals::JjConflictsCards { conflicts: jj_conflicts }
+        }
+        section{class:"gbox",
+            h3{class:"ws-title","Resolve conflicts · {edit_paths.len()}"}
+            if binary{Empty{text:"Resolve binary conflicts in a local checkout."}}
+            else{
+                for path in edit_paths{
+                    {
+                        let value=edits.read().get(&path).cloned().unwrap_or_default();
+                        rsx!{label{class:"ws-item",strong{"{path}"}
+                            textarea{class:"ws-code",rows:"12",value,oninput:move |e|{edits.write().insert(path.clone(),e.value());}}
+                        }}
+                    }
+                }
+                div{class:"ws-form",
+                    button{class:"gbtn sm",disabled:markers||(desk.busy)(),onclick:move |_|desk.post("resolve-conflicts",json!({"resolutions":edits(),"base_oid":report["base_oid"],"head_oid":report["head_oid"]}),"Resolution committed"),"Commit resolution"}
+                    if markers{small{"Remove all conflict markers first."}}
                 }
             }
-            div{class:"ws-form",
-                button{class:"gbtn sm",disabled:markers||(desk.busy)(),onclick:move |_|desk.post("resolve-conflicts",json!({"resolutions":edits(),"base_oid":report["base_oid"],"head_oid":report["head_oid"]}),"Resolution committed"),"Commit resolution"}
-                if markers{small{"Remove all conflict markers first."}}
-            }
         }
-    }}
+    }
 }
 fn use_panel(op: &'static str) -> Result<Value, Element> {
     let desk = use_context::<Desk>();

@@ -2,15 +2,16 @@
 //! 52-week Contribution Heatmap & Pulse, Nix Flake / Cast CI / Bank Pin cards, and Radicle P2P Topology.
 
 use crate::protocol::{
-    DailyCount, GitRepoSummary, GraphCommitItem, RadicleGlobalStatus, RepoEcosystemView, RepoPulse,
-    RepoTab, TreemapNode,
+    DailyCount, EvologReport, GitRepoSummary, GraphCommitItem, JjFileConflict, JjOpEntry,
+    JjUndoReport, JjUndoReq, RadicleGlobalStatus, RepoEcosystemView, RepoPulse, RepoTab,
+    TreemapNode,
 };
 use crate::state::{LoadState, VecoStore};
 use crate::web::{rel_time, render_jj_badges, short_rid};
 use dioxus::prelude::*;
 use halo_core::format::format_bytes;
 use halo_plugin::{
-    kit::{Badge, Icon, SparkPoint, Sparkline, copy_with_feedback},
+    kit::{Badge, ConfirmButton, Icon, SparkPoint, Sparkline, copy_with_feedback},
     web::BrowserTransport,
 };
 use halo_protocol::{Flash, StatusTone};
@@ -123,39 +124,46 @@ pub fn CommitGraphView(
     mut store: Signal<VecoStore>,
 ) -> Element {
     let current = store.read().clone();
-    let cur_ref = current
-        .active_ref
-        .clone()
-        .unwrap_or_else(|| repo.default_branch.clone());
     let mut revset_in = use_signal(|| current.graph_revset.clone());
     let mut selected_sha = use_signal(|| Option::<String>::None);
     let mut compare_base_sha = use_signal(|| Option::<String>::None);
 
     let run_revset = {
         let rn = repo.full_name.clone();
-        let rf = cur_ref.clone();
         let c = transport.clone();
         move |expr: String| {
             revset_in.set(expr.clone());
             let client = c.clone();
             let rname = rn.clone();
-            let rref = rf.clone();
+            {
+                let mut live = store.write();
+                live.graph_revset = expr.trim().to_owned();
+                live.graph = LoadState::Loading;
+            }
             spawn(async move {
-                let mut st = store.read().clone();
-                st.load_graph(&client, &rname, Some(&rref), Some(&expr))
-                    .await;
-                store.set(st);
+                let res = VecoStore::fetch_graph(&client, &rname, Some("all"), Some(&expr)).await;
+                let mut live = store.write();
+                if live
+                    .active_repo
+                    .as_ref()
+                    .is_some_and(|r| r.full_name == rname)
+                {
+                    live.graph = match res {
+                        Ok(g) => LoadState::Ready(g),
+                        Err(e) => LoadState::Error(e),
+                    };
+                }
             });
         }
     };
 
     let presets = [
         ("All", ""),
-        ("No merges", "~merges()"),
-        ("Bookmarks", "bookmarks()"),
-        ("Tags", "tags()"),
-        ("Empty", "empty()"),
+        ("Stack", "trunk()..heads(all())"),
+        ("Heads", "heads(all())"),
         ("Conflicts", "conflicts()"),
+        ("Mutable", "mutable()"),
+        ("Bookmarks", "bookmarks()"),
     ];
 
     let commits = current.graph.data().cloned().unwrap_or_default();
@@ -356,7 +364,7 @@ pub fn CommitGraphView(
                                             }
                                         }
                                         div { class: "dag-right",
-                                            {render_jj_badges(c.change_id.as_deref(), c.change_id_prefix_len, c.is_empty, c.has_conflict)}
+                                            {render_jj_badges(c.change_id.as_deref(), c.change_id_prefix_len, c.is_empty, c.has_conflict, c.divergent)}
                                             code { class: "sha-pill", "{c.short_sha}" }
                                             button {
                                                 r#type: "button",
@@ -1276,6 +1284,524 @@ pub fn RadicleTopologySvg(
                         "{node_short}"
                     }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jujutsu Evolution Log (evolog) Drawer & Server Op-Log / Atomic Undo Panel
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn JjConflictsCards(conflicts: Vec<JjFileConflict>) -> Element {
+    if conflicts.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "gbox", style: "margin-bottom:var(--s3)",
+            div { class: "gbox-head",
+                span { class: "inline-actions", style: "gap:8px",
+                    span { class: "jj-pill conflict", "JJ conflicts" }
+                    strong { "Structured N-way Conflicts ({conflicts.len()} file(s))" }
+                }
+            }
+            for conflict in conflicts {
+                JjConflictFileCard { key: "{conflict.path}", conflict }
+            }
+        }
+    }
+}
+
+#[component]
+fn JjConflictFileCard(conflict: JjFileConflict) -> Element {
+    let mut tab = use_signal(|| "markers".to_owned());
+    rsx! {
+        div { class: "gbox-body", style: "border-top:1px solid var(--line)",
+            div { class: "inline-actions", style: "justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px",
+                span { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                    code { "{conflict.path}" }
+                    Badge { label: format!("{} base(s)", conflict.bases.len()), tone: StatusTone::None }
+                    Badge { label: format!("{} side(s)", conflict.adds.len()), tone: StatusTone::Warn }
+                }
+                div { class: "seg",
+                    button {
+                        r#type: "button",
+                        class: if tab() == "markers" { "on" } else { "" },
+                        onclick: move |_| tab.set("markers".to_owned()),
+                        "Markers"
+                    }
+                    for (idx, b) in conflict.bases.iter().enumerate() {
+                        {
+                            let key = format!("base:{idx}");
+                            let lbl = if b.label.is_empty() { format!("Base {}", idx + 1) } else { b.label.clone() };
+                            let is_on = tab() == key;
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: if is_on { "on" } else { "" },
+                                    onclick: move |_| tab.set(key.clone()),
+                                    "{lbl}"
+                                }
+                            }
+                        }
+                    }
+                    for (idx, a) in conflict.adds.iter().enumerate() {
+                        {
+                            let key = format!("add:{idx}");
+                            let lbl = if a.label.is_empty() { format!("Side {}", idx + 1) } else { a.label.clone() };
+                            let is_on = tab() == key;
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: if is_on { "on" } else { "" },
+                                    onclick: move |_| tab.set(key.clone()),
+                                    "{lbl}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if tab() == "markers" {
+                pre { class: "ws-code", style: "margin:0;overflow:auto;max-height:360px", "{conflict.conflict_markers}" }
+            } else if let Some(idx) = tab().strip_prefix("base:").and_then(|s| s.parse::<usize>().ok())
+                && let Some(term) = conflict.bases.get(idx)
+            {
+                if term.absent {
+                    div { class: "mute", "(file absent in this base)" }
+                } else if term.is_binary {
+                    div { class: "mute", "(binary content)" }
+                } else {
+                    pre { class: "ws-code", style: "margin:0;overflow:auto;max-height:360px", "{term.content.as_deref().unwrap_or_default()}" }
+                }
+            } else if let Some(idx) = tab().strip_prefix("add:").and_then(|s| s.parse::<usize>().ok())
+                && let Some(term) = conflict.adds.get(idx)
+            {
+                if term.absent {
+                    div { class: "mute", "(file deleted on this side)" }
+                } else if term.is_binary {
+                    div { class: "mute", "(binary content)" }
+                } else {
+                    pre { class: "ws-code", style: "margin:0;overflow:auto;max-height:360px", "{term.content.as_deref().unwrap_or_default()}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn EvologPanel(
+    repo: String,
+    change_id: Option<String>,
+    rev: Option<String>,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut state = use_signal(|| LoadState::<EvologReport>::Loading);
+    let mut reload_seq = use_signal(|| 0u64);
+
+    {
+        let client = transport.clone();
+        use_effect(use_reactive(
+            (&repo, &change_id, &rev),
+            move |(rname, ch, r)| {
+                let _ = reload_seq();
+                let c = client.clone();
+                state.set(LoadState::Loading);
+                spawn(async move {
+                    match VecoStore::fetch_jj_evolog(
+                        &c,
+                        &rname,
+                        ch.as_deref(),
+                        r.as_deref(),
+                        Some(50),
+                    )
+                    .await
+                    {
+                        Ok(rep) => state.set(LoadState::Ready(rep)),
+                        Err(e) => state.set(LoadState::Error(e)),
+                    }
+                });
+            },
+        ));
+    }
+
+    rsx! {
+        div { class: "gbox", style: "margin-bottom:var(--s3)",
+            div { class: "gbox-head",
+                span { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "history".to_owned(), size: 14 }
+                    strong { "Jujutsu Evolution Log" }
+                    if let Some(cid) = change_id.as_deref().filter(|s| !s.is_empty()) {
+                        {render_jj_badges(Some(cid), None, false, false, false)}
+                    }
+                }
+                div { class: "inline-actions", style: "gap:6px",
+                    button {
+                        r#type: "button",
+                        class: "gbtn sm ghost",
+                        onclick: move |_| reload_seq.set(reload_seq() + 1),
+                        Icon { name: "refresh".to_owned(), size: 12 }
+                        span { "Refresh" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "blob-icon-btn",
+                        title: "Close evolution log",
+                        onclick: move |_| on_close.call(()),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+            }
+            match state() {
+                LoadState::Loading | LoadState::Idle => rsx! {
+                    div { class: "gbox-body empty", "Loading evolution log…" }
+                },
+                LoadState::Error(e) => rsx! {
+                    div { class: "gbox-body empty", "{e.message}" }
+                },
+                LoadState::Ready(report) => rsx! {
+                    if report.divergent {
+                        div { class: "gbox-body", style: "border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap",
+                            span { class: "jj-pill divergent", "divergent" }
+                            span { "Multiple visible commits share change " code { "{report.change_id}" } ":" }
+                            for oid in &report.visible_commits {
+                                code { class: "commit-sha", "{oid.chars().take(10).collect::<String>()}" }
+                            }
+                        }
+                    }
+                    if report.entries.is_empty() {
+                        div { class: "gbox-body empty", "No evolution history recorded for this change." }
+                    } else {
+                        for entry in &report.entries {
+                            {
+                                let oid_open = entry.commit_oid.clone();
+                                let short = if entry.short_oid.is_empty() {
+                                    entry.commit_oid.chars().take(10).collect::<String>()
+                                } else {
+                                    entry.short_oid.clone()
+                                };
+                                let op_short: String = entry.operation_id.chars().take(10).collect();
+                                let rn = repo.clone();
+                                let c = transport.clone();
+                                rsx! {
+                                    div { class: "gbox-row",
+                                        div { style: "display:grid;gap:4px;min-width:0",
+                                            div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                                a {
+                                                    class: "commit-sha",
+                                                    href: "#",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        let client = c.clone();
+                                                        let rname = rn.clone();
+                                                        let sha = oid_open.clone();
+                                                        spawn(async move {
+                                                            let st_snap = store.peek().clone();
+                                                            if let Ok(detail) = st_snap.fetch_commit_detail(&client, &rname, &sha).await {
+                                                                let mut live = store.write();
+                                                                if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                                    live.active_commit = Some(detail);
+                                                                    live.active_tab = RepoTab::Commits;
+                                                                    live.active_patch_num = None;
+                                                                }
+                                                            }
+                                                        });
+                                                    },
+                                                    "{short}"
+                                                }
+                                                span { "{entry.subject}" }
+                                                {render_jj_badges(None, None, entry.is_empty, entry.has_conflict, false)}
+                                                Badge {
+                                                    label: if entry.visible { "visible".to_owned() } else { "hidden".to_owned() },
+                                                    tone: if entry.visible { StatusTone::Ok } else { StatusTone::None },
+                                                }
+                                            }
+                                            div { class: "mute", style: "font-size:var(--site-font-tiny);display:flex;gap:8px;flex-wrap:wrap",
+                                                if !entry.author.is_empty() {
+                                                    span { "{entry.author}" }
+                                                }
+                                                if !entry.timestamp.is_empty() {
+                                                    span { "{rel_time(&entry.timestamp)}" }
+                                                }
+                                                if !entry.operation_description.is_empty() || !op_short.is_empty() {
+                                                    span {
+                                                        "op "
+                                                        if !op_short.is_empty() {
+                                                            code { "{op_short}" }
+                                                            " "
+                                                        }
+                                                        "{entry.operation_description}"
+                                                    }
+                                                }
+                                                if !entry.predecessors.is_empty() {
+                                                    span {
+                                                        "pred: "
+                                                        for p in &entry.predecessors {
+                                                            code { style: "margin-right:4px", "{p.chars().take(7).collect::<String>()}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+pub fn JjOpLogPanel(
+    repo: String,
+    can_undo: bool,
+    transport: BrowserTransport,
+    mut store: Signal<VecoStore>,
+    on_flash: EventHandler<Flash>,
+) -> Element {
+    let mut ops = use_signal(|| LoadState::<Vec<JjOpEntry>>::Loading);
+    let mut preview = use_signal(|| Option::<JjUndoReport>::None);
+    let mut busy = use_signal(|| false);
+    let mut reload_seq = use_signal(|| 0u64);
+
+    {
+        let client = transport.clone();
+        use_effect(use_reactive((&repo,), move |(rname,)| {
+            let _ = reload_seq();
+            let c = client.clone();
+            preview.set(None);
+            ops.set(LoadState::Loading);
+            spawn(async move {
+                match VecoStore::fetch_jj_ops(&c, &rname, Some(50)).await {
+                    Ok(list) => ops.set(LoadState::Ready(list)),
+                    Err(e) => ops.set(LoadState::Error(e)),
+                }
+            });
+        }));
+    }
+
+    rsx! {
+        if let Some(rep) = preview() {
+            div { class: "gbox", style: "margin-bottom:var(--s4)",
+                div { class: "gbox-head",
+                    span { class: "inline-actions", style: "gap:8px",
+                        Icon { name: "history".to_owned(), size: 14 }
+                        strong { "Undo Preview (dry-run)" }
+                        Badge { label: "dry-run".to_owned(), tone: StatusTone::Warn }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "blob-icon-btn",
+                        title: "Dismiss preview",
+                        onclick: move |_| preview.set(None),
+                        Icon { name: "x".to_owned(), size: 14 }
+                    }
+                }
+                div { class: "gbox-body",
+                    div { class: "mute", style: "margin-bottom:8px;font-size:var(--site-font-small)",
+                        "Undoing "
+                        code { "{rep.undone_op_id.chars().take(12).collect::<String>()}" }
+                        " → restoring "
+                        code { "{rep.restored_op_id.chars().take(12).collect::<String>()}" }
+                    }
+                    if rep.bookmark_changes.is_empty() && rep.tag_changes.is_empty() {
+                        div { class: "mute", "No bookmark or tag refs would change." }
+                    } else {
+                        for delta in &rep.bookmark_changes {
+                            div { class: "gbox-row", style: "padding:6px 0",
+                                span { class: "inline-actions", style: "gap:6px",
+                                    Badge { label: "bookmark".to_owned(), tone: StatusTone::None }
+                                    code { "{delta.name}" }
+                                }
+                                span { class: "inline-actions", style: "gap:6px",
+                                    code { "{delta.from_oid.as_deref().map(|s| &s[..s.len().min(8)]).unwrap_or(\"(none)\")}" }
+                                    span { class: "mute", "→" }
+                                    code { "{delta.to_oid.as_deref().map(|s| &s[..s.len().min(8)]).unwrap_or(\"(deleted)\")}" }
+                                }
+                            }
+                        }
+                        for delta in &rep.tag_changes {
+                            div { class: "gbox-row", style: "padding:6px 0",
+                                span { class: "inline-actions", style: "gap:6px",
+                                    Badge { label: "tag".to_owned(), tone: StatusTone::None }
+                                    code { "{delta.name}" }
+                                }
+                                span { class: "inline-actions", style: "gap:6px",
+                                    code { "{delta.from_oid.as_deref().map(|s| &s[..s.len().min(8)]).unwrap_or(\"(none)\")}" }
+                                    span { class: "mute", "→" }
+                                    code { "{delta.to_oid.as_deref().map(|s| &s[..s.len().min(8)]).unwrap_or(\"(deleted)\")}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        div { class: "gbox",
+            div { class: "gbox-head",
+                span { class: "inline-actions", style: "gap:8px",
+                    Icon { name: "history".to_owned(), size: 15 }
+                    strong { "Jujutsu Server Operation Log" }
+                }
+                button {
+                    r#type: "button",
+                    class: "gbtn sm ghost",
+                    disabled: busy(),
+                    onclick: move |_| reload_seq.set(reload_seq() + 1),
+                    Icon { name: "refresh".to_owned(), size: 13 }
+                    span { "Refresh" }
+                }
+            }
+            match ops() {
+                LoadState::Loading | LoadState::Idle => rsx! {
+                    div { class: "gbox-body empty", "Loading Jujutsu operation log…" }
+                },
+                LoadState::Error(e) => rsx! {
+                    div { class: "gbox-body empty", "{e.message}" }
+                },
+                LoadState::Ready(list) if list.is_empty() => rsx! {
+                    div { class: "gbox-body empty", "No Jujutsu operations recorded yet." }
+                },
+                LoadState::Ready(list) => rsx! {
+                    for op in list {
+                        {
+                            let op_id_prev = op.id.clone();
+                            let op_id_undo = op.id.clone();
+                            let short = if op.short_id.is_empty() {
+                                op.id.chars().take(12).collect::<String>()
+                            } else {
+                                op.short_id.clone()
+                            };
+                            let rn_p = repo.clone();
+                            let rn_u = repo.clone();
+                            let c_p = transport.clone();
+                            let c_u = transport.clone();
+                            rsx! {
+                                div { class: "gbox-row",
+                                    div { style: "display:grid;gap:4px;min-width:0",
+                                        div { class: "inline-actions", style: "gap:8px;flex-wrap:wrap",
+                                            code { class: "commit-sha", "{short}" }
+                                            b {
+                                                if op.description.is_empty() {
+                                                    "(no description)"
+                                                } else {
+                                                    "{op.description}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "mute", style: "font-size:var(--site-font-tiny);display:flex;gap:8px;flex-wrap:wrap",
+                                            if !op.user.is_empty() {
+                                                span {
+                                                    "{op.user}"
+                                                    if !op.hostname.is_empty() {
+                                                        "@{op.hostname}"
+                                                    }
+                                                }
+                                            }
+                                            if !op.timestamp.is_empty() {
+                                                span { "{rel_time(&op.timestamp)}" }
+                                            }
+                                            for (bm, oid) in &op.bookmarks {
+                                                span { class: "dag-ref branch",
+                                                    "{bm}→{oid.chars().take(7).collect::<String>()}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if can_undo {
+                                        div { class: "inline-actions", style: "gap:6px",
+                                            button {
+                                                r#type: "button",
+                                                class: "gbtn sm ghost",
+                                                disabled: busy(),
+                                                onclick: move |_| {
+                                                    busy.set(true);
+                                                    let client = c_p.clone();
+                                                    let rname = rn_p.clone();
+                                                    let req = JjUndoReq {
+                                                        op_id: Some(op_id_prev.clone()),
+                                                        dry_run: true,
+                                                    };
+                                                    spawn(async move {
+                                                        match VecoStore::undo_jj_op(&client, &rname, &req).await {
+                                                            Ok(rep) => preview.set(Some(rep)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        busy.set(false);
+                                                    });
+                                                },
+                                                "Preview"
+                                            }
+                                            ConfirmButton {
+                                                label: "Undo".to_owned(),
+                                                class: "small danger".to_owned(),
+                                                on_confirm: move |_| {
+                                                    busy.set(true);
+                                                    let client = c_u.clone();
+                                                    let rname = rn_u.clone();
+                                                    let req = JjUndoReq {
+                                                        op_id: Some(op_id_undo.clone()),
+                                                        dry_run: false,
+                                                    };
+                                                    spawn(async move {
+                                                        match VecoStore::undo_jj_op(&client, &rname, &req).await {
+                                                            Ok(rep) => {
+                                                                preview.set(None);
+                                                                reload_seq.set(reload_seq() + 1);
+                                                                let tag_part = if rep.tag_changes.is_empty() {
+                                                                    String::new()
+                                                                } else {
+                                                                    format!(", {} tag(s)", rep.tag_changes.len())
+                                                                };
+                                                                on_flash.call(Flash::success(format!(
+                                                                    "Undid operation {} ({} bookmark(s){tag_part} updated)",
+                                                                    rep.undone_op_id.chars().take(12).collect::<String>(),
+                                                                    rep.bookmark_changes.len(),
+                                                                )));
+                                                                let mut st = store.peek().clone();
+                                                                st.reload_active_summary(&client).await;
+                                                                let mut live = store.write();
+                                                                if live.active_repo.as_ref().is_some_and(|r| r.full_name == rname) {
+                                                                    live.active_repo = st.active_repo;
+                                                                    live.tree = LoadState::Idle;
+                                                                    live.root_entries.clear();
+                                                                    live.all_files.clear();
+                                                                    live.blob = None;
+                                                                    live.blame = None;
+                                                                    live.commits = LoadState::Idle;
+                                                                    live.active_commit = None;
+                                                                    live.graph = LoadState::Idle;
+                                                                    live.treemap = LoadState::Idle;
+                                                                    live.pulse = LoadState::Idle;
+                                                                    live.branches_info = LoadState::Idle;
+                                                                    live.tags_info = LoadState::Idle;
+                                                                    live.compare = LoadState::Idle;
+                                                                    live.patches = LoadState::Idle;
+                                                                    live.patch_mergeability = None;
+                                                                    live.patch_diff = LoadState::Idle;
+                                                                    live.interdiff = LoadState::Idle;
+                                                                }
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        busy.set(false);
+                                                    });
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
             }
         }
     }
