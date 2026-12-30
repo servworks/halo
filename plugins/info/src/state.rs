@@ -1,7 +1,8 @@
 //! Renderer-agnostic state store for the `info` status & dump-target dashboard.
 
 use crate::protocol::{
-    DumpAction, DumpChangeRequest, ServiceProbe, StatusProblem, StatusSnapshot, ViewLayout,
+    DumpAction, DumpChangeRequest, RcloneRemoteRequest, ServiceProbe, StatusProblem,
+    StatusSnapshot, ViewLayout,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -9,7 +10,7 @@ use halo_core::{
         validate_host, validate_keep, validate_repository, validate_target_name, validate_user,
     },
 };
-use halo_protocol::{ActionResult, Flash, StatusTone, UiError};
+use halo_protocol::{ActionResult, Flash, StatusTone, UiError, routes::encode_segment};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoadState<T> {
@@ -174,9 +175,43 @@ impl InfoStore {
             DumpAction::Disk => "disk",
             DumpAction::Remove => "remove",
             DumpAction::Forget => "forget",
+            DumpAction::Trigger => "trigger",
         };
         let path = format!("/bff/v1/info/dump/{act}");
         let res: ActionResult = transport.post_json(&path, &req).await?;
+        self.last_flash = Some(if res.ok {
+            Flash::success(&res.message)
+        } else {
+            Flash::error(&res.message)
+        });
+        self.refresh(transport).await;
+        Ok(res)
+    }
+
+    pub async fn save_rclone_remote<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        req: RcloneRemoteRequest,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = transport
+            .post_json("/bff/v1/info/rclone/save", &req)
+            .await?;
+        self.last_flash = Some(if res.ok {
+            Flash::success(&res.message)
+        } else {
+            Flash::error(&res.message)
+        });
+        self.refresh(transport).await;
+        Ok(res)
+    }
+
+    pub async fn delete_rclone_remote<T: HaloTransport + ?Sized>(
+        &mut self,
+        transport: &T,
+        name: &str,
+    ) -> Result<ActionResult, UiError> {
+        let path = format!("/bff/v1/info/rclone/{}", encode_segment(name.trim()));
+        let res: ActionResult = transport.delete_json(&path).await?;
         self.last_flash = Some(if res.ok {
             Flash::success(&res.message)
         } else {

@@ -1,7 +1,9 @@
 //! Offsite dump targets overview, target detail, and disk selection / lifecycle controls.
 
 use super::helpers::topic_tone;
-use crate::protocol::{DumpAction, DumpChangeRequest, STALE_SEC, StatusSnapshot};
+use crate::protocol::{
+    DumpAction, DumpChangeRequest, RcloneRemoteRequest, STALE_SEC, StatusSnapshot,
+};
 use crate::state::InfoStore;
 use dioxus::prelude::*;
 use halo_core::format::{format_bytes, format_relative_time};
@@ -11,6 +13,11 @@ use halo_plugin::{
 };
 use halo_protocol::{Flash, StatusTone};
 use std::collections::BTreeMap;
+
+fn opt_non_empty(s: String) -> Option<String> {
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
 #[component]
 pub fn DumpView(
@@ -28,18 +35,37 @@ pub fn DumpView(
     let mut new_host = use_signal(String::new);
     let mut new_user = use_signal(|| "dump".to_owned());
     let mut new_repo = use_signal(String::new);
+    let mut new_remote = use_signal(String::new);
+    let mut new_remote_path = use_signal(|| "backups/nest".to_owned());
+    let mut new_password = use_signal(String::new);
     let mut new_keep = use_signal(|| "14d 8w 12m".to_owned());
     let mut wipe_serial = use_signal(String::new);
     let mut disk_confirms = use_signal(BTreeMap::<String, String>::new);
+
+    let mut rc_provider = use_signal(|| "drive".to_owned());
+    let mut rc_name = use_signal(|| "gdrive".to_owned());
+    let mut rc_token = use_signal(String::new);
+    let mut rc_client_id = use_signal(String::new);
+    let mut rc_client_secret = use_signal(String::new);
+    let mut rc_scope = use_signal(|| "drive.file".to_owned());
+    let mut rc_root_folder = use_signal(String::new);
+    let mut rc_s3_provider = use_signal(|| "Other".to_owned());
+    let mut rc_endpoint = use_signal(String::new);
+    let mut rc_region = use_signal(String::new);
+    let mut rc_access_key = use_signal(String::new);
+    let mut rc_secret_key = use_signal(String::new);
+    let mut rc_raw = use_signal(String::new);
 
     if let Some(tname) = target_filter {
         let target_cfg = snap.targets.get(&tname);
         let mgr_state = snap.manager.targets.get(&tname);
         let report = snap.dumped.get(&tname).and_then(|r| r.as_ref());
         let is_removed = target_cfg.and_then(|t| t.state.as_deref()) == Some("removed");
+        let is_queued = snap.pending_triggers.contains_key(&tname);
         let tname_disk = tname.clone();
         let tname_rm = tname.clone();
         let tname_fg = tname.clone();
+        let tname_run = tname.clone();
 
         return rsx! {
             if let Some(detail) = mgr_state.and_then(|m| m.detail.as_deref()) {
@@ -241,6 +267,32 @@ pub fn DumpView(
             if is_admin {
                 div { class: "actions",
                     if !is_removed {
+                        {
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "small",
+                                    disabled: is_queued,
+                                    onclick: move |_| {
+                                        let client = c.clone();
+                                        let req = DumpChangeRequest {
+                                            name: tname_run.clone(),
+                                            ..Default::default()
+                                        };
+                                        spawn(async move {
+                                            let mut st = store.read().clone();
+                                            match st.submit_dump(&client, DumpAction::Trigger, req).await {
+                                                Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    if is_queued { "Backup queued…" } else { "Run backup now" }
+                                }
+                            }
+                        }
                         details { class: "reveal danger",
                             summary { "Remove & wipe disk" }
                             div { class: "panel",
@@ -357,6 +409,187 @@ pub fn DumpView(
             }
             if is_admin {
                 details { class: "reveal",
+                    summary { Icon { name: "cloud".to_owned(), size: 15 } "Connect cloud remote (Google Drive / S3 / Rclone)" }
+                    div { class: "panel",
+                        div { class: "options",
+                            for (pid, title, desc) in [
+                                ("drive", "Google Drive", "paste OAuth token from `rclone authorize`"),
+                                ("s3", "S3 / Silo / R2 / B2", "S3-compatible endpoint + access keys"),
+                                ("raw", "Custom rclone.conf", "paste any rclone backend key=value lines"),
+                            ] {
+                                label { class: "choice",
+                                    input {
+                                        r#type: "radio",
+                                        name: "rc_provider",
+                                        checked: rc_provider() == pid,
+                                        onchange: move |_| {
+                                            rc_provider.set(pid.to_owned());
+                                            if pid == "drive" && rc_name().is_empty() {
+                                                rc_name.set("gdrive".to_owned());
+                                            }
+                                        },
+                                    }
+                                    b { "{title}" }
+                                    span { "{desc}" }
+                                }
+                            }
+                        }
+                        if rc_provider() == "drive" {
+                            {
+                                let auth_cmd = {
+                                    let cid = rc_client_id().trim().to_owned();
+                                    let csec = rc_client_secret().trim().to_owned();
+                                    let sc = rc_scope().trim().to_owned();
+                                    let sc = if sc.is_empty() { "drive.file".to_owned() } else { sc };
+                                    if !cid.is_empty() && !csec.is_empty() {
+                                        format!("rclone authorize \"drive\" \"{cid}\" \"{csec}\" --drive-scope {sc}")
+                                    } else {
+                                        format!("rclone authorize \"drive\" --drive-scope {sc}")
+                                    }
+                                };
+                                rsx! {
+                                    div { class: "key-box", style: "margin-bottom:var(--s2)",
+                                        pre { "{auth_cmd}" }
+                                        CopyButton { text: auth_cmd, title: "Copy rclone authorize command".to_owned() }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "fields",
+                            label { "remote name" }
+                            input {
+                                placeholder: "gdrive",
+                                value: "{rc_name}",
+                                oninput: move |e| rc_name.set(e.value()),
+                            }
+                            if rc_provider() == "drive" {
+                                label { "scope" }
+                                select {
+                                    value: "{rc_scope}",
+                                    onchange: move |e| rc_scope.set(e.value()),
+                                    option { value: "drive.file", "drive.file (app-created files only — recommended)" }
+                                    option { value: "drive", "drive (full Google Drive access)" }
+                                }
+                                label { "client_id (optional)" }
+                                input {
+                                    placeholder: "Google Cloud OAuth client ID (avoids shared rate limit)",
+                                    value: "{rc_client_id}",
+                                    oninput: move |e| rc_client_id.set(e.value()),
+                                }
+                                label { "client_secret (optional)" }
+                                input {
+                                    r#type: "password",
+                                    placeholder: "Google Cloud OAuth client secret",
+                                    value: "{rc_client_secret}",
+                                    oninput: move |e| rc_client_secret.set(e.value()),
+                                }
+                                label { "OAuth token JSON" }
+                                textarea {
+                                    rows: 3,
+                                    placeholder: "{{\"access_token\":\"...\",\"refresh_token\":\"...\"}}",
+                                    value: "{rc_token}",
+                                    oninput: move |e| rc_token.set(e.value()),
+                                }
+                                label { "root_folder_id (optional)" }
+                                input {
+                                    placeholder: "optional Google Drive folder ID",
+                                    value: "{rc_root_folder}",
+                                    oninput: move |e| rc_root_folder.set(e.value()),
+                                }
+                            } else if rc_provider() == "s3" {
+                                label { "S3 provider" }
+                                select {
+                                    value: "{rc_s3_provider}",
+                                    onchange: move |e| rc_s3_provider.set(e.value()),
+                                    option { value: "Other", "Other / Silo" }
+                                    option { value: "Cloudflare", "Cloudflare R2" }
+                                    option { value: "AWS", "AWS S3" }
+                                    option { value: "Minio", "MinIO" }
+                                    option { value: "Backblaze", "Backblaze B2 (S3)" }
+                                }
+                                label { "endpoint" }
+                                input {
+                                    placeholder: "https://silo.bresilla.com",
+                                    value: "{rc_endpoint}",
+                                    oninput: move |e| rc_endpoint.set(e.value()),
+                                }
+                                label { "region (optional)" }
+                                input {
+                                    placeholder: "auto / us-east-1",
+                                    value: "{rc_region}",
+                                    oninput: move |e| rc_region.set(e.value()),
+                                }
+                                label { "access_key_id" }
+                                input {
+                                    value: "{rc_access_key}",
+                                    oninput: move |e| rc_access_key.set(e.value()),
+                                }
+                                label { "secret_access_key" }
+                                input {
+                                    r#type: "password",
+                                    value: "{rc_secret_key}",
+                                    oninput: move |e| rc_secret_key.set(e.value()),
+                                }
+                            } else {
+                                label { "rclone.conf lines" }
+                                textarea {
+                                    rows: 5,
+                                    placeholder: "type = webdav\nurl = https://...\nuser = ...\npass = ...",
+                                    value: "{rc_raw}",
+                                    oninput: move |e| rc_raw.set(e.value()),
+                                }
+                            }
+                            span {}
+                            {
+                                let c = transport.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            let client = c.clone();
+                                            let rname = rc_name().trim().to_owned();
+                                            let req = RcloneRemoteRequest {
+                                                name: rname.clone(),
+                                                provider: rc_provider(),
+                                                token: opt_non_empty(rc_token()),
+                                                client_id: opt_non_empty(rc_client_id()),
+                                                client_secret: opt_non_empty(rc_client_secret()),
+                                                scope: Some(rc_scope()),
+                                                root_folder_id: opt_non_empty(rc_root_folder()),
+                                                s3_provider: Some(rc_s3_provider()),
+                                                endpoint: opt_non_empty(rc_endpoint()),
+                                                region: opt_non_empty(rc_region()),
+                                                access_key_id: opt_non_empty(rc_access_key()),
+                                                secret_access_key: opt_non_empty(rc_secret_key()),
+                                                raw_section: opt_non_empty(rc_raw()),
+                                            };
+                                            spawn(async move {
+                                                let mut st = store.read().clone();
+                                                match st.save_rclone_remote(&client, req).await {
+                                                    Ok(res) => {
+                                                        rc_token.set(String::new());
+                                                        rc_secret_key.set(String::new());
+                                                        rc_raw.set(String::new());
+                                                        new_kind.set("restic".to_owned());
+                                                        new_remote.set(rname.clone());
+                                                        if new_name().is_empty() {
+                                                            new_name.set(rname.to_ascii_lowercase());
+                                                        }
+                                                        on_flash.call(Flash::success(res.message));
+                                                    }
+                                                    Err(err) => on_flash.call(Flash::error(err.message)),
+                                                }
+                                                store.set(st);
+                                            });
+                                        },
+                                        "Save remote"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                details { class: "reveal",
                     summary { Icon { name: "plus".to_owned(), size: 16 } "Add dump target" }
                     div { class: "panel",
                         div { class: "options",
@@ -378,13 +611,13 @@ pub fn DumpView(
                                     onchange: move |_| new_kind.set("restic".to_owned()),
                                 }
                                 b { "restic" }
-                                span { "encrypted snapshots pushed to S3 or rclone remote" }
+                                span { "encrypted snapshots pushed to Google Drive, S3, or rclone remote" }
                             }
                         }
                         div { class: "fields",
                             label { "name" }
                             input {
-                                placeholder: "offsite-1",
+                                placeholder: "gdrive",
                                 value: "{new_name}",
                                 oninput: move |e| new_name.set(e.value()),
                             }
@@ -401,11 +634,38 @@ pub fn DumpView(
                                     oninput: move |e| new_user.set(e.value()),
                                 }
                             } else {
-                                label { "repository" }
+                                if !snap.rclone_remotes.is_empty() {
+                                    label { "cloud remote" }
+                                    select {
+                                        value: "{new_remote}",
+                                        onchange: move |e| new_remote.set(e.value()),
+                                        option { value: "", "Manual repository URL" }
+                                        for r in &snap.rclone_remotes {
+                                            option { value: "{r.name}", "{r.name} ({r.kind})" }
+                                        }
+                                    }
+                                }
+                                if !new_remote().is_empty() {
+                                    label { "folder path" }
+                                    input {
+                                        placeholder: "backups/nest",
+                                        value: "{new_remote_path}",
+                                        oninput: move |e| new_remote_path.set(e.value()),
+                                    }
+                                } else {
+                                    label { "repository" }
+                                    input {
+                                        placeholder: "rclone:gdrive:backups/nest or s3:https://...",
+                                        value: "{new_repo}",
+                                        oninput: move |e| new_repo.set(e.value()),
+                                    }
+                                }
+                                label { "encryption password" }
                                 input {
-                                    placeholder: "s3:https://silo.bresilla.com/backups",
-                                    value: "{new_repo}",
-                                    oninput: move |e| new_repo.set(e.value()),
+                                    r#type: "password",
+                                    placeholder: "optional — leave blank to auto-generate on nest",
+                                    value: "{new_password}",
+                                    oninput: move |e| new_password.set(e.value()),
                                 }
                             }
                             label { "keep" }
@@ -421,13 +681,20 @@ pub fn DumpView(
                                         r#type: "button",
                                         onclick: move |_| {
                                             let client = c.clone();
+                                            let computed_repo = if new_kind() == "restic" && !new_remote().is_empty() {
+                                                let p = new_remote_path().trim().trim_start_matches('/').to_owned();
+                                                format!("rclone:{}:{p}", new_remote())
+                                            } else {
+                                                new_repo()
+                                            };
                                             let req = DumpChangeRequest {
                                                 name: new_name(),
                                                 kind: Some(new_kind()),
                                                 host: Some(new_host()),
                                                 user: Some(new_user()),
-                                                repository: Some(new_repo()),
+                                                repository: Some(computed_repo),
                                                 keep: Some(new_keep()),
+                                                password: opt_non_empty(new_password()),
                                                 ..Default::default()
                                             };
                                             spawn(async move {
@@ -435,6 +702,7 @@ pub fn DumpView(
                                                 match st.submit_dump(&client, DumpAction::Add, req).await {
                                                     Ok(res) => {
                                                         new_name.set(String::new());
+                                                        new_password.set(String::new());
                                                         on_flash.call(Flash::success(res.message));
                                                     }
                                                     Err(err) => on_flash.call(Flash::error(err.message)),
@@ -443,6 +711,53 @@ pub fn DumpView(
                                             });
                                         },
                                         "Add target"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !snap.rclone_remotes.is_empty() {
+            section { class: "set", style: "margin-bottom:var(--s3)",
+                h3 { "Cloud remotes" span { class: "note", "{snap.rclone_remotes.len()} configured" } }
+                div { class: "grid",
+                    for remote in &snap.rclone_remotes {
+                        {
+                            let rname = remote.name.clone();
+                            let c_del = transport.clone();
+                            let synced = snap.manager.rclone_remotes.iter().any(|m| m.name == remote.name);
+                            rsx! {
+                                div { class: "card",
+                                    div { class: "row", style: "justify-content:space-between",
+                                        div { class: "row", style: "gap:8px",
+                                            StatusDot { tone: if synced { StatusTone::Ok } else { StatusTone::Warn } }
+                                            b { "{remote.name}" }
+                                            Badge { label: remote.kind.clone(), tone: StatusTone::None }
+                                            Badge {
+                                                label: if synced { "synced to nest".to_owned() } else { "pending sync".to_owned() },
+                                                tone: if synced { StatusTone::Ok } else { StatusTone::Warn },
+                                            }
+                                        }
+                                        if is_admin {
+                                            ConfirmButton {
+                                                label: "Delete".to_owned(),
+                                                on_confirm: move |_| {
+                                                    let client = c_del.clone();
+                                                    let rn = rname.clone();
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.delete_rclone_remote(&client, &rn).await {
+                                                            Ok(res) => on_flash.call(Flash::success(res.message)),
+                                                            Err(err) => on_flash.call(Flash::error(err.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -464,10 +779,13 @@ pub fn DumpView(
                     {
                         let tname = name.clone();
                         let tname_del = name.clone();
+                        let tname_run = name.clone();
                         let c_del = transport.clone();
+                        let c_run = transport.clone();
                         let rep = snap.dumped.get(name).and_then(|r| r.as_ref());
                         let mgr = snap.manager.targets.get(name);
                         let is_removed = target.state.as_deref() == Some("removed");
+                        let is_queued = snap.pending_triggers.contains_key(name);
                         let state_lbl = if is_removed {
                             "removed".to_owned()
                         } else {
@@ -525,6 +843,29 @@ pub fn DumpView(
                                 }
                                 if is_admin {
                                     div { class: "actions", style: "margin-top:var(--s2)",
+                                        if !is_removed {
+                                            button {
+                                                r#type: "button",
+                                                class: "small",
+                                                disabled: is_queued,
+                                                onclick: move |_| {
+                                                    let client = c_run.clone();
+                                                    let req = DumpChangeRequest {
+                                                        name: tname_run.clone(),
+                                                        ..Default::default()
+                                                    };
+                                                    spawn(async move {
+                                                        let mut st = store.read().clone();
+                                                        match st.submit_dump(&client, DumpAction::Trigger, req).await {
+                                                            Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                        store.set(st);
+                                                    });
+                                                },
+                                                if is_queued { "Queued…" } else { "Run now" }
+                                            }
+                                        }
                                         ConfirmButton {
                                             label: "Delete".to_owned(),
                                             on_confirm: move |_| {

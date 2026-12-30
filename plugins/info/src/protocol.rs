@@ -547,6 +547,41 @@ pub struct ManagerTargetState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RcloneRemoteSummary {
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RcloneRemoteRequest {
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub root_folder_id: Option<String>,
+    #[serde(default)]
+    pub s3_provider: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+    #[serde(default)]
+    pub secret_access_key: Option<String>,
+    #[serde(default)]
+    pub raw_section: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DumpManager {
     #[serde(default)]
     pub at: Option<i64>,
@@ -554,6 +589,8 @@ pub struct DumpManager {
     pub key: Option<String>,
     #[serde(default, deserialize_with = "null_to_default")]
     pub targets: BTreeMap<String, ManagerTargetState>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub rclone_remotes: Vec<RcloneRemoteSummary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,6 +690,10 @@ pub struct StatusSnapshot {
     #[serde(default)]
     pub manager: DumpManager,
     #[serde(default, deserialize_with = "null_to_default")]
+    pub rclone_remotes: Vec<RcloneRemoteSummary>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub pending_triggers: BTreeMap<String, i64>,
+    #[serde(default, deserialize_with = "null_to_default")]
     pub problems: Vec<StatusProblem>,
 }
 
@@ -663,6 +704,7 @@ pub enum DumpAction {
     Disk,
     Remove,
     Forget,
+    Trigger,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,6 +726,8 @@ pub struct DumpChangeRequest {
     pub confirm: Option<String>,
     #[serde(default)]
     pub wipe: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 /// Parses systemd `--timestamp=unix` values (such as `"@1712345678"`, `1712345678`, or usec epochs) into Unix seconds.
