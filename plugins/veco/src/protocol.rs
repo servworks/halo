@@ -1855,6 +1855,18 @@ pub struct RadicleRepoState {
     pub synced_seeds: usize,
     #[serde(default)]
     pub total_seeds: usize,
+    #[serde(default = "default_true_rad")]
+    pub in_storage: bool,
+}
+
+fn default_true_rad() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadicleReconcileReq {
+    #[serde(default)]
+    pub reinit_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

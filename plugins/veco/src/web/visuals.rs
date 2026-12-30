@@ -1119,7 +1119,7 @@ pub fn RadicleTopologySvg(
 
     // Combine external + local seeded repos when available, else fall back to published_repos.
     let mut right_nodes: Vec<(String, String, bool)> = Vec::new();
-    if !seeded_repos.is_empty() {
+    let total_repos_count = if !seeded_repos.is_empty() {
         for r in seeded_repos.iter().take(10) {
             let label = r
                 .veco_path
@@ -1128,12 +1128,14 @@ pub fn RadicleTopologySvg(
                 .unwrap_or_else(|| short_rid(&r.rid));
             right_nodes.push((label, r.rid.clone(), r.kind == "external_seeded"));
         }
+        seeded_repos.len()
     } else {
         for r in published_repos.iter().take(10) {
             let rid = r.radicle_rid.clone().unwrap_or_default();
             right_nodes.push((r.full_name.clone(), rid, false));
         }
-    }
+        published_repos.len()
+    };
 
     let rows = left_nodes.len().max(right_nodes.len()).max(3);
     let svg_h = ((rows as f64) * 32.0 + 48.0).max(240.0);
@@ -1159,7 +1161,7 @@ pub fn RadicleTopologySvg(
                     }
                 }
                 span { class: "mute",
-                    "{status.connected_peers} live peer(s) · {right_nodes.len()} seeded repo(s)"
+                    "{status.connected_peers} live peer(s) · {total_repos_count} seeded repo(s)"
                 }
             }
             div { class: "gbox-body",

@@ -709,7 +709,8 @@ fn RepoRightSidebar(
                         _ => (0, 0),
                     };
                     let pct = (synced_n * 100).checked_div(total_n).unwrap_or(0);
-                    let dot_class = if !node_online {
+                    let in_storage = rad_state.as_ref().map(|s| s.in_storage).unwrap_or(true);
+                    let dot_class = if !node_online || !in_storage {
                         "sidebar-dot sidebar-dot-warn"
                     } else if !has_seed_telemetry || synced_n > 0 {
                         "sidebar-dot sidebar-dot-ok"
@@ -730,7 +731,15 @@ fn RepoRightSidebar(
                             div { class: "sidebar-body",
                                 div { class: "sidebar-row",
                                     span { class: "sidebar-key", "Node" }
-                                    span { class: "sidebar-value", if node_online { "Online" } else { "Offline" } }
+                                    span { class: "sidebar-value",
+                                        if !node_online {
+                                            "Offline"
+                                        } else if !in_storage {
+                                            "Needs sync"
+                                        } else {
+                                            "Online"
+                                        }
+                                    }
                                 }
                                 div { class: "sidebar-row",
                                     span { class: "sidebar-key", "ID" }
@@ -779,18 +788,54 @@ fn RepoRightSidebar(
                                     {
                                         let rid_nav = rid.clone();
                                         let nav_page = try_use_context::<Signal<super::VecoPage>>();
+                                        let prefs = try_use_context::<Signal<super::radicle_explorer::RadicleViewerPrefs>>()
+                                            .map(|s| s())
+                                            .unwrap_or_default();
+                                        let use_ext = prefs.mode == super::radicle_explorer::RadicleViewerMode::External;
+                                        let ext_url = super::radicle_explorer::external_radicle_repo_url(&prefs.seed_host, rid);
                                         rsx! {
-                                            a {
-                                                class: "sidebar-more",
-                                                href: "/radicle/{rid}",
-                                                onclick: move |e| {
-                                                    if let Some(mut pg) = nav_page {
-                                                        e.prevent_default();
-                                                        store.write().active_repo = None;
-                                                        pg.set(super::VecoPage::RadicleRepo(rid_nav.clone()));
+                                            div { class: "inline-actions", style: "gap:10px;flex-wrap:wrap",
+                                                if use_ext {
+                                                    a {
+                                                        class: "sidebar-more",
+                                                        href: "{ext_url}",
+                                                        target: "_blank",
+                                                        rel: "noopener",
+                                                        "app.radicle.xyz ↗"
                                                     }
-                                                },
-                                                "Open in explorer →"
+                                                    a {
+                                                        class: "sidebar-more",
+                                                        href: "/radicle/{rid}",
+                                                        onclick: move |e| {
+                                                            if let Some(mut pg) = nav_page {
+                                                                e.prevent_default();
+                                                                store.write().active_repo = None;
+                                                                pg.set(super::VecoPage::RadicleRepo(rid_nav.clone()));
+                                                            }
+                                                        },
+                                                        "Local →"
+                                                    }
+                                                } else {
+                                                    a {
+                                                        class: "sidebar-more",
+                                                        href: "/radicle/{rid}",
+                                                        onclick: move |e| {
+                                                            if let Some(mut pg) = nav_page {
+                                                                e.prevent_default();
+                                                                store.write().active_repo = None;
+                                                                pg.set(super::VecoPage::RadicleRepo(rid_nav.clone()));
+                                                            }
+                                                        },
+                                                        "Explorer →"
+                                                    }
+                                                    a {
+                                                        class: "sidebar-more",
+                                                        href: "{ext_url}",
+                                                        target: "_blank",
+                                                        rel: "noopener",
+                                                        "app.radicle.xyz ↗"
+                                                    }
+                                                }
                                             }
                                         }
                                     }

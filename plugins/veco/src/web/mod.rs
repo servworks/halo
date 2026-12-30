@@ -600,6 +600,8 @@ pub fn VecoView(
     let (init_page, needs_async_init) = initial_page_for_path(&init_path);
     let mut page = use_signal(|| init_page);
     use_context_provider(|| page);
+    let radicle_viewer_prefs = use_signal(radicle_explorer::load_radicle_viewer_prefs);
+    use_context_provider(|| radicle_viewer_prefs);
     let nav_section = NavSection {
         on_sync_section,
         active_tab,
@@ -1404,6 +1406,7 @@ pub fn VecoView(
                     radicle_explorer::RadicleRepoBrowserPage {
                         key: "{rid_k}",
                         rid: rid_k,
+                        signed_in: is_signed_in,
                         is_admin,
                         transport: transport.clone(),
                         store,
@@ -1708,21 +1711,40 @@ fn RepoShell(
                             if !repo.private && repo.radicle_published && let Some(rid) = &repo.radicle_rid {
                                 {
                                     let rid_nav = rid.clone();
-                                    rsx! {
-                                        a {
-                                            class: "title-link",
-                                            href: "/radicle/{rid}",
-                                            title: "On Radicle: {rid}",
-                                            onclick: move |e| {
-                                                e.prevent_default();
-                                                store.write().active_repo = None;
-                                                if let Some(n) = nav {
-                                                    n.select("radicle");
-                                                }
-                                                page.set(VecoPage::RadicleRepo(rid_nav.clone()));
-                                            },
-                                            Icon { name: "radicle".to_owned(), size: 14 }
-                                            span { "Radicle" }
+                                    let prefs = try_use_context::<Signal<radicle_explorer::RadicleViewerPrefs>>()
+                                        .map(|s| s())
+                                        .unwrap_or_default();
+                                    let use_ext = prefs.mode == radicle_explorer::RadicleViewerMode::External;
+                                    let ext_url = radicle_explorer::external_radicle_repo_url(&prefs.seed_host, rid);
+                                    if use_ext {
+                                        rsx! {
+                                            a {
+                                                class: "title-link",
+                                                href: "{ext_url}",
+                                                target: "_blank",
+                                                rel: "noopener",
+                                                title: "Open on Radicle ({prefs.seed_host}): {rid}",
+                                                Icon { name: "radicle".to_owned(), size: 14 }
+                                                span { "Radicle ↗" }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {
+                                            a {
+                                                class: "title-link",
+                                                href: "/radicle/{rid}",
+                                                title: "On Radicle: {rid}",
+                                                onclick: move |e| {
+                                                    e.prevent_default();
+                                                    store.write().active_repo = None;
+                                                    if let Some(n) = nav {
+                                                        n.select("radicle");
+                                                    }
+                                                    page.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                                },
+                                                Icon { name: "radicle".to_owned(), size: 14 }
+                                                span { "Radicle" }
+                                            }
                                         }
                                     }
                                 }

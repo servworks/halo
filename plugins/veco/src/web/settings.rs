@@ -1291,6 +1291,7 @@ pub fn RepoSettingsSection(
                         let threshold = rad.as_ref().map(|r| r.threshold).unwrap_or(1);
                         let issues_cobs = rad.as_ref().map(|r| r.issues_cob_count).unwrap_or(0);
                         let patches_cobs = rad.as_ref().map(|r| r.patches_cob_count).unwrap_or(0);
+                        let in_storage = rad.as_ref().map(|r| r.in_storage).unwrap_or(published);
                         let last_sync = rad.as_ref().and_then(|r| r.last_sync_at.clone());
                         let all_users = current
                             .overview
@@ -1363,12 +1364,14 @@ pub fn RepoSettingsSection(
                                         Badge {
                                             label: if repo.private {
                                                 "disabled (private)".to_owned()
+                                            } else if published && !in_storage {
+                                                "needs sync".to_owned()
                                             } else if published {
                                                 "published".to_owned()
                                             } else {
                                                 "unpublished".to_owned()
                                             },
-                                            tone: if repo.private {
+                                            tone: if repo.private || (published && !in_storage) {
                                                 StatusTone::Warn
                                             } else if published {
                                                 StatusTone::Ok
@@ -1383,6 +1386,8 @@ pub fn RepoSettingsSection(
                                         dt { "Status" } dd {
                                             if repo.private {
                                                 "Unavailable for private repositories"
+                                            } else if published && !in_storage {
+                                                "Published (missing from local Radicle storage — click Sync now to recover)"
                                             } else if published {
                                                 "Published to Radicle network"
                                             } else {
@@ -1399,6 +1404,10 @@ pub fn RepoSettingsSection(
                                                     {
                                                         let rid_nav = r.clone();
                                                         let nav_page = try_use_context::<Signal<VecoPage>>();
+                                                        let seed_host = try_use_context::<Signal<super::radicle_explorer::RadicleViewerPrefs>>()
+                                                            .map(|s| s().seed_host)
+                                                            .unwrap_or_else(|| super::radicle_explorer::DEFAULT_RADICLE_SEED_HOST.to_owned());
+                                                        let ext_url = super::radicle_explorer::external_radicle_repo_url(&seed_host, r);
                                                         rsx! {
                                                             a {
                                                                 class: "gbtn sm ghost",
@@ -1410,7 +1419,14 @@ pub fn RepoSettingsSection(
                                                                         pg.set(VecoPage::RadicleRepo(rid_nav.clone()));
                                                                     }
                                                                 },
-                                                                "Explorer →"
+                                                                "Veco Explorer →"
+                                                            }
+                                                            a {
+                                                                class: "gbtn sm ghost",
+                                                                href: "{ext_url}",
+                                                                target: "_blank",
+                                                                rel: "noopener",
+                                                                "app.radicle.xyz ↗"
                                                             }
                                                         }
                                                     }

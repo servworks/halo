@@ -30,21 +30,21 @@ use crate::protocol::{
     RadicleExternalTreeEntry, RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleGlobalStatus,
     RadicleHeartwoodCommentView, RadicleHeartwoodIssueView, RadicleHeartwoodPatchView,
     RadicleHeartwoodReviewView, RadicleHeartwoodRevisionView, RadicleImportExternalReq,
-    RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq, RadicleRemoteView,
-    RadicleRepoSeedStatusView, RadicleRepoState, RadicleRoutingEntryView, RadicleSeedExternalReq,
-    RadicleSeededRepoView, RadicleThresholdReq, ReactReq, ReleaseAsset, ReleaseLink,
-    RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter, RepoCollaborator,
-    RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView, RepoTemplate,
-    RepoTemplates, RepoTreeView, RepoWebhook, RestoreTrashReq, RevertPatchReq, ReviewPatchReq,
-    ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions,
-    SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq, StackMergeReport,
-    StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem, TagInfo,
-    TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TrashEntry, TreeEntry,
-    TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq,
-    UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq,
-    UploadAttachmentReq, VecoOverview, WebhookDelivery, WikiHistoryCommit, WikiHistoryResponse,
-    WikiPage, WikiRevisionDiff, compute_language_shares, is_safe_inline_image_mime,
-    sanitize_attachment_content_type,
+    RadicleNodeDetails, RadiclePeerNidReq, RadicleProposalActionReq, RadicleReconcileReq,
+    RadicleRemoteView, RadicleRepoSeedStatusView, RadicleRepoState, RadicleRoutingEntryView,
+    RadicleSeedExternalReq, RadicleSeededRepoView, RadicleThresholdReq, ReactReq, ReleaseAsset,
+    ReleaseLink, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook, RepoBookChapter,
+    RepoCollaborator, RepoEcosystemView, RepoLabel, RepoMilestone, RepoPulse, RepoSettingsView,
+    RepoTemplate, RepoTemplates, RepoTreeView, RepoWebhook, RestoreTrashReq, RevertPatchReq,
+    ReviewPatchReq, ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit,
+    SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq,
+    StackMergeReport, StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem,
+    TagInfo, TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TrashEntry,
+    TreeEntry, TreemapResponse, TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq,
+    UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq,
+    UpdateUserProfileReq, UploadAttachmentReq, VecoOverview, WebhookDelivery, WikiHistoryCommit,
+    WikiHistoryResponse, WikiPage, WikiRevisionDiff, compute_language_shares,
+    is_safe_inline_image_mime, sanitize_attachment_content_type,
 };
 use axum::{
     Json, Router,
@@ -581,6 +581,10 @@ impl HaloBffPlugin for VecoPlugin {
                 delete(veco_radicle_unseed_external),
             )
             .route("/bff/v1/veco/radicle/fetch", post(veco_radicle_fetch_rid))
+            .route(
+                "/bff/v1/veco/radicle/reconcile",
+                post(veco_radicle_reconcile),
+            )
             .route(
                 "/bff/v1/veco/radicle/connect",
                 post(veco_radicle_connect_peer),
@@ -2996,6 +3000,18 @@ async fn veco_radicle_announce_inventory(
 ) -> BffResult<Json<ActionResult>> {
     let id = state.host.require_admin_mutation(&headers, "veco")?;
     Ok(Json(state.backend.radicle_announce_inventory(&id).await?))
+}
+
+async fn veco_radicle_reconcile(
+    State(state): State<Arc<VecoRouteState>>,
+    headers: HeaderMap,
+    body: Option<Json<RadicleReconcileReq>>,
+) -> BffResult<Json<ActionResult>> {
+    let id = state.host.require_admin_mutation(&headers, "veco")?;
+    let reinit_missing = body.map(|b| b.0.reinit_missing).unwrap_or(false);
+    Ok(Json(
+        state.backend.radicle_reconcile(&id, reinit_missing).await?,
+    ))
 }
 
 async fn veco_settings(
@@ -9062,14 +9078,21 @@ impl VecoBackend {
             "/api/v1/veco/repo/{}/-/rad/sync",
             encode_path_segments(repo)
         );
-        let body = serde_json::json!({});
-        let _ = self
+        let body = serde_json::json!({ "confirm": true });
+        let val = self
             .call_json_long("POST", &path, caller, Some(&body))
             .await?;
         self.cache.invalidate_all();
+        let message = match val.get("recovery").and_then(|v| v.as_str()) {
+            Some("recovered_from_peers") => {
+                "Recovered Radicle storage from peers and synced".to_owned()
+            }
+            Some("reinitialized") => "Reinitialized Radicle storage and synced".to_owned(),
+            _ => "Radicle sync triggered".to_owned(),
+        };
         Ok(ActionResult {
             ok: true,
-            message: "Radicle sync triggered".to_owned(),
+            message,
             redirect: None,
         })
     }
@@ -9646,6 +9669,46 @@ impl VecoBackend {
         Ok(ActionResult {
             ok: true,
             message: "announced Radicle inventory to peers".to_owned(),
+            redirect: None,
+        })
+    }
+
+    pub async fn radicle_reconcile(
+        &self,
+        caller: &Identity,
+        reinit_missing: bool,
+    ) -> BffResult<ActionResult> {
+        let body = serde_json::json!({ "reinit_missing": reinit_missing });
+        let val = self
+            .call_json_long("POST", "/api/v1/veco/rad/reconcile", caller, Some(&body))
+            .await?;
+        self.cache.invalidate_all();
+        let total = val
+            .get("total_published")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let present = val
+            .get("already_present")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let recovered = val
+            .get("recovered_from_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let reinit = val
+            .get("reinitialized")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let pending = val
+            .get("pending_peers")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let failed = val.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+        Ok(ActionResult {
+            ok: failed == 0,
+            message: format!(
+                "Reconciled {total} repo(s): {present} present, {recovered} recovered, {reinit} reinitialized, {pending} pending, {failed} failed"
+            ),
             redirect: None,
         })
     }
@@ -11045,6 +11108,10 @@ fn parse_radicle_repo_state(
         .and_then(|n| n.as_u64())
         .map(|n| (n as usize).max(1))
         .unwrap_or(1);
+    let in_storage = detail_rad
+        .and_then(|r| r.get("in_storage"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(published);
     RadicleRepoState {
         publish: published,
         scope,
@@ -11065,6 +11132,7 @@ fn parse_radicle_repo_state(
         proposals: Vec::new(),
         synced_seeds: 0,
         total_seeds: 0,
+        in_storage,
     }
 }
 
@@ -13955,6 +14023,7 @@ mod tests {
                 "scope": "followed",
                 "issue_count": 3,
                 "patch_count": 2,
+                "in_storage": false,
                 "last_sync_at": "2026-04-01T00:00:00Z"
             }
         });
@@ -13966,6 +14035,7 @@ mod tests {
         });
         let st = parse_radicle_repo_state(&sum, Some(&rad_detail), &global);
         assert!(st.published);
+        assert!(!st.in_storage);
         assert_eq!(st.rid.as_deref(), Some("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5"));
         assert_eq!(st.issues_cob_count, 3);
         assert_eq!(st.patches_cob_count, 2);

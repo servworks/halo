@@ -16,17 +16,17 @@ use crate::protocol::{
     PatchReadiness, ProbeMirrorReq, RadicleConnectPeerReq, RadicleDelegateReq,
     RadicleExternalBlobView, RadicleExternalRepoDetail, RadicleExternalTreeEntry,
     RadicleFetchExternalReq, RadicleFollowPeerReq, RadicleImportExternalReq, RadicleNodeDetails,
-    RadiclePeerNidReq, RadicleProposalActionReq, RadicleRepoState, RadicleSeedExternalReq,
-    RadicleThresholdReq, ReactReq, RenameFolderReq, ReplayWebhookReq, RepoBlobView, RepoBook,
-    RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView, RepoTab, RepoTemplates,
-    RepoTreeView, RestoreTrashReq, RevertPatchReq, ReviewPatchReq, ReviewerSuggestion, SaveFileReq,
-    SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions, SetLockReq, SetMilestoneReq, SetPinReq,
-    SetRadicleReq, SetStateReq, StackMergeReport, StackMergeReq, StackRestackReport,
-    StackRestackReq, StackSyncReq, SymbolItem, TagInfo, TeamMemberReq, ToggleBoolReq,
-    TrackerSearchOptions, TransferIssueReq, TreemapResponse, TriggerCiReq, TrustHostkeyReq,
-    UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq, UpdatePatchBranchReq, UpdatePatchReq,
-    UpdateRepoReq, UpdateUserProfileReq, UploadAttachmentReq, VecoOverview, WebhookDelivery,
-    WikiHistoryResponse, WikiPage,
+    RadiclePeerNidReq, RadicleProposalActionReq, RadicleReconcileReq, RadicleRepoState,
+    RadicleSeedExternalReq, RadicleThresholdReq, ReactReq, RenameFolderReq, ReplayWebhookReq,
+    RepoBlobView, RepoBook, RepoBookChapter, RepoEcosystemView, RepoPulse, RepoSettingsView,
+    RepoTab, RepoTemplates, RepoTreeView, RestoreTrashReq, RevertPatchReq, ReviewPatchReq,
+    ReviewerSuggestion, SaveFileReq, SaveMirrorReq, SaveWikiReq, SearchHit, SearchOptions,
+    SetLockReq, SetMilestoneReq, SetPinReq, SetRadicleReq, SetStateReq, StackMergeReport,
+    StackMergeReq, StackRestackReport, StackRestackReq, StackSyncReq, SymbolItem, TagInfo,
+    TeamMemberReq, ToggleBoolReq, TrackerSearchOptions, TransferIssueReq, TreemapResponse,
+    TriggerCiReq, TrustHostkeyReq, UpdateAclPolicyReq, UpdateIssueMetaReq, UpdateOrgReq,
+    UpdatePatchBranchReq, UpdatePatchReq, UpdateRepoReq, UpdateUserProfileReq, UploadAttachmentReq,
+    VecoOverview, WebhookDelivery, WikiHistoryResponse, WikiPage,
 };
 use halo_core::{
     HaloTransport, HaloTransportExt,
@@ -2522,6 +2522,22 @@ impl VecoStore {
     ) -> Result<ActionResult, UiError> {
         let res: ActionResult = api.post_empty("/bff/v1/veco/radicle/inventory").await?;
         let _ = self.load_radicle_node(api).await;
+        Ok(res)
+    }
+
+    pub async fn radicle_reconcile<T: HaloTransport + ?Sized>(
+        &mut self,
+        api: &T,
+        reinit_missing: bool,
+    ) -> Result<ActionResult, UiError> {
+        let res: ActionResult = api
+            .post_json(
+                "/bff/v1/veco/radicle/reconcile",
+                &RadicleReconcileReq { reinit_missing },
+            )
+            .await?;
+        let _ = self.load_radicle_node(api).await;
+        self.load_overview(api).await;
         Ok(res)
     }
 
