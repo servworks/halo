@@ -31,7 +31,7 @@ use std::time::Instant;
 
 const PROBE_CACHE_TTL_SEC: i64 = 15;
 
-const SERVWORKS_PROBES: [(&str, &str, &str, Option<&str>); 7] = [
+const SERVWORKS_PROBES: [(&str, &str, &str, Option<&str>); 8] = [
     (
         "info",
         "info",
@@ -44,6 +44,7 @@ const SERVWORKS_PROBES: [(&str, &str, &str, Option<&str>); 7] = [
     ("cast", "cast", "https://cast.bresilla.com/readyz", None),
     ("warp", "warp", "https://warp.bresilla.com/readyz", None),
     ("veco", "veco", "https://veco.bresilla.com/readyz", None),
+    ("desk", "desk", "https://desk.bresilla.com/readyz", None),
 ];
 
 #[derive(Debug, Clone)]
