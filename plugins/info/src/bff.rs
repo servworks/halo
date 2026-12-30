@@ -1131,16 +1131,12 @@ pub fn mutate_dump_targets(
             }
         }
         DumpAction::Forget => {
-            let is_removed = targets.get(&name).and_then(|t| t.state.as_deref()) == Some("removed");
-            if !is_removed {
-                return Err(BffError::bad_request(
-                    "only removed targets can be forgotten",
-                ));
+            if targets.remove(&name).is_none() {
+                return Err(BffError::not_found("dump target not found"));
             }
-            targets.remove(&name);
             ActionResult {
                 ok: true,
-                message: format!("{name} removed from list"),
+                message: format!("{name} deleted from dump targets"),
                 redirect: Some("/dump/overview".to_owned()),
             }
         }
@@ -1496,5 +1492,45 @@ mod tests {
             assert!(matches!(store.snapshot, LoadState::Ready(_)));
             assert_eq!(store.last_refresh_error.as_deref(), Some("gateway timeout"));
         });
+    }
+
+    #[test]
+    fn dump_forget_deletes_active_and_removed_targets_and_manifest_omits_theme() {
+        let nav_ids: Vec<String> = crate::manifest().nav.into_iter().map(|n| n.id).collect();
+        assert_eq!(nav_ids, vec!["hive", "nest", "dump"]);
+
+        let dir = std::env::temp_dir().join(format!("halo-info-dump-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        mutate_dump_targets(
+            &dir,
+            DumpAction::Add,
+            &DumpChangeRequest {
+                name: "tron".into(),
+                kind: Some("btrbk".into()),
+                host: Some("tron.netbird".into()),
+                user: Some("dump".into()),
+                keep: Some("14d 8w 12m".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let res = mutate_dump_targets(
+            &dir,
+            DumpAction::Forget,
+            &DumpChangeRequest {
+                name: "tron".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+
+        let targets: BTreeMap<String, DumpTarget> =
+            read_json_file(&dir.join("targets.json")).unwrap_or_default();
+        assert!(targets.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

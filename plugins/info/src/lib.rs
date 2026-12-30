@@ -18,11 +18,5 @@ pub fn manifest() -> PluginManifest {
             ("hive", "Hive", "server", "Host metrics and service health"),
             ("nest", "Nest", "disk", "Storage and disk health"),
             ("dump", "Dump", "drive", "Backup targets and recent runs"),
-            (
-                "theme",
-                "Theme",
-                "palette",
-                "Style, color mode, accent and zoom",
-            ),
         ])
 }

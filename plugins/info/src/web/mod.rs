@@ -5,7 +5,6 @@ mod helpers;
 mod hive;
 mod overview;
 mod storage;
-mod theme;
 
 use crate::protocol::{
     StatusSnapshot, TimeWindow, ViewLayout, build_diagnostics_markdown, is_pki_ca_entry,
@@ -296,11 +295,6 @@ pub fn InfoView(
     });
 
     let current = store.read().clone();
-    if section == "theme" {
-        return rsx! {
-            theme::ThemeView {}
-        };
-    }
     let is_machine = current.layout == ViewLayout::Machine;
 
     let (band_title, band_icon) = match (is_machine, section.as_str()) {
@@ -729,8 +723,9 @@ pub fn InfoView(
                             nest: nest.cloned(),
                         }
                     },
-                    sub if sub == "dump" || section == "dump" => {
+                    sub if sub == "dump" || sub.starts_with("target:") || section == "dump" => {
                         let target_filter = sub.strip_prefix("target:").map(str::to_owned);
+                        let back_tab = if is_machine { "overview" } else { "dump" };
                         rsx! {
                             DumpView {
                                 snap: snap.clone(),
@@ -739,6 +734,7 @@ pub fn InfoView(
                                 transport: transport.clone(),
                                 store,
                                 on_select_target: move |tname: String| subtab.set(format!("target:{tname}")),
+                                on_back_overview: move |_| subtab.set(back_tab.to_owned()),
                                 on_flash,
                             }
                         }

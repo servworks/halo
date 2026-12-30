@@ -20,6 +20,7 @@ pub fn DumpView(
     transport: BrowserTransport,
     store: Signal<InfoStore>,
     on_select_target: EventHandler<String>,
+    on_back_overview: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut new_name = use_signal(String::new);
@@ -241,7 +242,7 @@ pub fn DumpView(
                 div { class: "actions",
                     if !is_removed {
                         details { class: "reveal danger",
-                            summary { "Remove target" }
+                            summary { "Remove & wipe disk" }
                             div { class: "panel",
                                 div { class: "fields",
                                     label { "wipe disk serial (optional)" }
@@ -281,25 +282,27 @@ pub fn DumpView(
                                 }
                             }
                         }
-                    } else {
-                        {
-                            let c = transport.clone();
-                            rsx! {
-                                ConfirmButton {
-                                    label: "Forget target".to_owned(),
-                                    on_confirm: move |_| {
-                                        let client = c.clone();
-                                        let req = DumpChangeRequest { name: tname_fg.clone(), ..Default::default() };
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.submit_dump(&client, DumpAction::Forget, req).await {
-                                                Ok(r) => on_flash.call(Flash::success(r.message)),
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                    }
+                    {
+                        let c = transport.clone();
+                        rsx! {
+                            ConfirmButton {
+                                label: "Delete target".to_owned(),
+                                on_confirm: move |_| {
+                                    let client = c.clone();
+                                    let req = DumpChangeRequest { name: tname_fg.clone(), ..Default::default() };
+                                    spawn(async move {
+                                        let mut st = store.read().clone();
+                                        match st.submit_dump(&client, DumpAction::Forget, req).await {
+                                            Ok(r) => {
+                                                on_flash.call(Flash::success(r.message));
+                                                on_back_overview.call(());
                                             }
-                                            store.set(st);
-                                        });
-                                    },
-                                }
+                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                        }
+                                        store.set(st);
+                                    });
+                                },
                             }
                         }
                     }
@@ -460,12 +463,18 @@ pub fn DumpView(
                 for (name, target) in &snap.targets {
                     {
                         let tname = name.clone();
+                        let tname_del = name.clone();
+                        let c_del = transport.clone();
                         let rep = snap.dumped.get(name).and_then(|r| r.as_ref());
                         let mgr = snap.manager.targets.get(name);
-                        let state_lbl = mgr
-                            .and_then(|m| m.state.clone())
-                            .or_else(|| target.state.clone())
-                            .unwrap_or_else(|| "active".to_owned());
+                        let is_removed = target.state.as_deref() == Some("removed");
+                        let state_lbl = if is_removed {
+                            "removed".to_owned()
+                        } else {
+                            mgr.and_then(|m| m.state.clone())
+                                .or_else(|| target.state.clone())
+                                .unwrap_or_else(|| "active".to_owned())
+                        };
                         let (_, tone) = topic_tone(&snap.problems, name, Some("dump"));
                         let dest = rep
                             .and_then(|r| r.host.as_deref())
@@ -473,44 +482,68 @@ pub fn DumpView(
                             .or(target.repository.as_deref())
                             .unwrap_or("—");
                         rsx! {
-                            a {
-                                class: "tile",
-                                href: "#",
-                                onclick: move |e| {
-                                    e.prevent_default();
-                                    on_select_target.call(tname.clone());
-                                },
-                                h3 {
-                                    StatusDot { tone }
-                                    "{name}"
-                                    Badge { label: state_lbl, tone }
-                                }
-                                dl {
-                                    dt { "kind" } dd { "{target.kind} · {dest}" }
-                                    if let Some(m) = mgr {
-                                        if let Some(at) = m.at {
-                                            dt { "synced" } dd { "{format_relative_time(Some(at), snap.now)}" }
-                                        }
-                                        if let Some(dev) = &m.device {
-                                            dt { "device" } dd { code { "{dev}" } }
-                                        }
-                                        if let Some(mnt) = &m.mount {
-                                            dt { "mount" } dd { code { "{mnt}" } }
-                                        }
+                            div { class: "tile",
+                                a {
+                                    style: "display:block;color:inherit;text-decoration:none",
+                                    href: "#",
+                                    onclick: move |e| {
+                                        e.prevent_default();
+                                        on_select_target.call(tname.clone());
+                                    },
+                                    h3 {
+                                        StatusDot { tone }
+                                        "{name}"
+                                        Badge { label: state_lbl, tone }
                                     }
-                                    if let Some(r) = rep {
-                                        if let Some(d) = &r.disk && d.size > 0 {
-                                            dt { "disk" }
-                                            dd {
-                                                UsageBar { ratio: d.used as f64 / d.size as f64 }
-                                                " "
-                                                span { class: "mute", "{format_bytes(d.avail)} free" }
+                                    dl {
+                                        dt { "kind" } dd { "{target.kind} · {dest}" }
+                                        if let Some(m) = mgr {
+                                            if let Some(at) = m.at {
+                                                dt { "synced" } dd { "{format_relative_time(Some(at), snap.now)}" }
+                                            }
+                                            if let Some(dev) = &m.device {
+                                                dt { "device" } dd { code { "{dev}" } }
+                                            }
+                                            if let Some(mnt) = &m.mount {
+                                                dt { "mount" } dd { code { "{mnt}" } }
                                             }
                                         }
-                                        dt { "last push" }
-                                        dd { "{format_relative_time(r.push.as_ref().or(r.restic.as_ref()).and_then(|x| x.at), snap.now)}" }
+                                        if let Some(r) = rep {
+                                            if let Some(d) = &r.disk && d.size > 0 {
+                                                dt { "disk" }
+                                                dd {
+                                                    UsageBar { ratio: d.used as f64 / d.size as f64 }
+                                                    " "
+                                                    span { class: "mute", "{format_bytes(d.avail)} free" }
+                                                }
+                                            }
+                                            dt { "last push" }
+                                            dd { "{format_relative_time(r.push.as_ref().or(r.restic.as_ref()).and_then(|x| x.at), snap.now)}" }
+                                        }
+                                        dt { "keeps" } dd { "{target.keep.as_deref().unwrap_or(\"—\")}" }
                                     }
-                                    dt { "keeps" } dd { "{target.keep.as_deref().unwrap_or(\"—\")}" }
+                                }
+                                if is_admin {
+                                    div { class: "actions", style: "margin-top:var(--s2)",
+                                        ConfirmButton {
+                                            label: "Delete".to_owned(),
+                                            on_confirm: move |_| {
+                                                let client = c_del.clone();
+                                                let req = DumpChangeRequest {
+                                                    name: tname_del.clone(),
+                                                    ..Default::default()
+                                                };
+                                                spawn(async move {
+                                                    let mut st = store.read().clone();
+                                                    match st.submit_dump(&client, DumpAction::Forget, req).await {
+                                                        Ok(r) => on_flash.call(Flash::success(r.message)),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
+                                                    store.set(st);
+                                                });
+                                            },
+                                        }
+                                    }
                                 }
                             }
                         }
