@@ -2,15 +2,15 @@
 
 use crate::protocol::{
     DumpAction, DumpChangeRequest, DumpManager, DumpTarget, DumpTargetReport, HOSTS, HistoryRow,
-    HostReport, LIVE_STALE_SEC, RcloneRemoteRequest, RcloneRemoteSummary, STALE_SEC, ServiceProbe,
-    SizesReport, StatusProblem, StatusSnapshot, TimerEntry, group_bank_gc_runs, parse_systemd_u64,
+    HostReport, LIVE_STALE_SEC, RcloneRemoteSummary, STALE_SEC, ServiceProbe, SizesReport,
+    StatusProblem, StatusSnapshot, TimerEntry, group_bank_gc_runs, parse_systemd_u64,
     share_name_from_entry,
 };
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, State},
     http::HeaderMap,
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use fs2::FileExt;
 use halo_core::format::{
@@ -123,8 +123,6 @@ impl HaloBffPlugin for InfoPlugin {
             .route("/bff/v1/info/snapshot", get(info_snapshot))
             .route("/bff/v1/info/probes", get(info_probes))
             .route("/bff/v1/info/dump/{action}", post(info_dump_action))
-            .route("/bff/v1/info/rclone/save", post(info_rclone_save))
-            .route("/bff/v1/info/rclone/{name}", delete(info_rclone_delete))
             .with_state(state))
     }
 
@@ -165,24 +163,6 @@ async fn info_dump_action(
 ) -> BffResult<Json<ActionResult>> {
     let _ = state.host.require_admin_mutation(&headers, "info")?;
     Ok(Json(state.backend.apply_dump_action(action, req).await?))
-}
-
-async fn info_rclone_save(
-    State(state): State<Arc<InfoRouteState>>,
-    headers: HeaderMap,
-    Json(req): Json<RcloneRemoteRequest>,
-) -> BffResult<Json<ActionResult>> {
-    let _ = state.host.require_admin_mutation(&headers, "info")?;
-    Ok(Json(state.backend.save_rclone_remote(req).await?))
-}
-
-async fn info_rclone_delete(
-    State(state): State<Arc<InfoRouteState>>,
-    headers: HeaderMap,
-    AxumPath(name): AxumPath<String>,
-) -> BffResult<Json<ActionResult>> {
-    let _ = state.host.require_admin_mutation(&headers, "info")?;
-    Ok(Json(state.backend.delete_rclone_remote(name).await?))
 }
 
 pub struct InfoBackend {
@@ -318,24 +298,6 @@ impl InfoBackend {
         let res = tokio::task::spawn_blocking(move || mutate_dump_targets(&dump_dir, action, &req))
             .await
             .map_err(|e| BffError::internal(format!("dump action task failed: {e}")))??;
-        self.cache.invalidate("info:snapshot").await;
-        Ok(res)
-    }
-
-    pub async fn save_rclone_remote(&self, req: RcloneRemoteRequest) -> BffResult<ActionResult> {
-        let dump_dir = self.dump_dir.clone();
-        let res = tokio::task::spawn_blocking(move || mutate_rclone_remote(&dump_dir, &req))
-            .await
-            .map_err(|e| BffError::internal(format!("rclone save task failed: {e}")))??;
-        self.cache.invalidate("info:snapshot").await;
-        Ok(res)
-    }
-
-    pub async fn delete_rclone_remote(&self, name: String) -> BffResult<ActionResult> {
-        let dump_dir = self.dump_dir.clone();
-        let res = tokio::task::spawn_blocking(move || remove_rclone_remote(&dump_dir, &name))
-            .await
-            .map_err(|e| BffError::internal(format!("rclone delete task failed: {e}")))??;
         self.cache.invalidate("info:snapshot").await;
         Ok(res)
     }
@@ -1091,9 +1053,26 @@ pub fn mutate_dump_targets(
                 let repository = req.repository.as_deref().unwrap_or("").trim().to_owned();
                 if !validate_repository(&repository) {
                     return Err(BffError::bad_request(
-                        "invalid restic repository (expected rclone: or s3:https://)",
+                        "invalid restic repository (expected rclone:, s3:https://, rest:https://, sftp:, b2:, gs:, or azure:)",
                     ));
                 }
+                if let Some(raw_rc) = req
+                    .rclone_config
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let fallback_remote = repository
+                        .strip_prefix("rclone:")
+                        .and_then(|rest| rest.split(':').next())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&name);
+                    save_rclone_block_locked(dump_dir, raw_rc, fallback_remote)?;
+                }
+                let parsed_env = match req.env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw_env) => Some(parse_restic_env_block(raw_env)?),
+                    None => None,
+                };
                 targets.insert(
                     name.clone(),
                     DumpTarget {
@@ -1119,6 +1098,14 @@ pub fn mutate_dump_targets(
                         read_json_file(&dump_dir.join("restic-passwords.json")).unwrap_or_default();
                     pw_map.insert(name.clone(), pass.to_owned());
                     write_json_atomic(&dump_dir.join("restic-passwords.json"), &pw_map, 0o600)?;
+                }
+                if let Some(env_entries) = parsed_env
+                    && !env_entries.is_empty()
+                {
+                    let mut env_map: BTreeMap<String, BTreeMap<String, String>> =
+                        read_json_file(&dump_dir.join("restic-envs.json")).unwrap_or_default();
+                    env_map.insert(name.clone(), env_entries);
+                    write_json_atomic(&dump_dir.join("restic-envs.json"), &env_map, 0o600)?;
                 }
             } else {
                 let host = req.host.as_deref().unwrap_or("").trim().to_owned();
@@ -1192,20 +1179,44 @@ pub fn mutate_dump_targets(
             }
         }
         DumpAction::Forget => {
-            if targets.remove(&name).is_none() {
+            let Some(removed) = targets.remove(&name) else {
                 return Err(BffError::not_found("dump target not found"));
-            }
+            };
             let pw_path = dump_dir.join("restic-passwords.json");
             if let Some(mut pw_map) = read_json_file::<BTreeMap<String, String>>(&pw_path)
                 && pw_map.remove(&name).is_some()
             {
                 let _ = write_json_atomic(&pw_path, &pw_map, 0o600);
             }
+            let env_path = dump_dir.join("restic-envs.json");
+            if let Some(mut env_map) =
+                read_json_file::<BTreeMap<String, BTreeMap<String, String>>>(&env_path)
+                && env_map.remove(&name).is_some()
+            {
+                let _ = write_json_atomic(&env_path, &env_map, 0o600);
+            }
             let trig_path = dump_dir.join("triggers.json");
             if let Some(mut trig_map) = read_json_file::<BTreeMap<String, i64>>(&trig_path)
                 && trig_map.remove(&name).is_some()
             {
                 let _ = write_json_atomic(&trig_path, &trig_map, 0o644);
+            }
+            if let Some(remote_name) = removed
+                .repository
+                .as_deref()
+                .and_then(|r| r.strip_prefix("rclone:"))
+                .and_then(|rest| rest.split(':').next())
+                .filter(|r| !r.is_empty())
+            {
+                let prefix = format!("rclone:{remote_name}:");
+                let still_used = targets.values().any(|t| {
+                    t.repository
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(&prefix))
+                });
+                if !still_used {
+                    let _ = remove_rclone_remote_locked(dump_dir, remote_name);
+                }
             }
             ActionResult {
                 ok: true,
@@ -1267,51 +1278,46 @@ fn validate_remote_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
 
-fn clean_ini_value(raw: &str, field: &str) -> BffResult<String> {
-    let trimmed = raw.trim();
-    if trimmed.contains('\n') || trimmed.contains('\r') {
-        return Err(BffError::bad_request(format!(
-            "{field} must be a single line"
-        )));
-    }
-    Ok(trimmed.to_owned())
-}
-
 fn parse_rclone_sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
-    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
         if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            out.push((sec.trim().to_owned(), Vec::new()));
-        } else if let Some((k, v)) = trimmed.split_once('=')
-            && let Some((_, entries)) = out.last_mut()
+            let name = sec.trim();
+            if !name.is_empty() {
+                sections.push((name.to_owned(), Vec::new()));
+            }
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && let Some((_, entries)) = sections.last_mut()
         {
             entries.push((k.trim().to_owned(), v.trim().to_owned()));
         }
     }
-    out
+    sections
 }
 
 fn render_rclone_sections(sections: &[(String, Vec<(String, String)>)]) -> String {
-    let mut buf = String::new();
+    let mut out = String::new();
     for (idx, (name, entries)) in sections.iter().enumerate() {
         if idx > 0 {
-            buf.push('\n');
+            out.push('\n');
         }
-        buf.push('[');
-        buf.push_str(name);
-        buf.push_str("]\n");
+        out.push('[');
+        out.push_str(name);
+        out.push_str("]\n");
         for (k, v) in entries {
-            buf.push_str(k);
-            buf.push_str(" = ");
-            buf.push_str(v);
-            buf.push('\n');
+            out.push_str(k);
+            out.push_str(" = ");
+            out.push_str(v);
+            out.push('\n');
         }
     }
-    buf
+    out
 }
 
 fn read_rclone_summaries(path: &Path) -> Vec<RcloneRemoteSummary> {
@@ -1325,214 +1331,144 @@ fn read_rclone_summaries(path: &Path) -> Vec<RcloneRemoteSummary> {
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("type"))
                 .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| "unknown".to_owned());
+                .unwrap_or_default();
             RcloneRemoteSummary { name, kind }
         })
         .collect()
 }
 
-/// Validates and writes a remote section into `/var/lib/dump/rclone.conf` (`0600`).
-pub fn mutate_rclone_remote(dump_dir: &Path, req: &RcloneRemoteRequest) -> BffResult<ActionResult> {
-    let name = req.name.trim();
-    if !validate_remote_name(name) {
-        return Err(BffError::bad_request(
-            "remote name must be 1..32 alphanumeric, dash, dot, or underscore characters",
-        ));
-    }
+const ALLOWED_RESTIC_ENV_PREFIXES: &[&str] = &[
+    "AWS_",
+    "B2_",
+    "AZURE_",
+    "GOOGLE_",
+    "OS_",
+    "ST_",
+    "RESTIC_REST_",
+    "RCLONE_",
+];
 
-    let mut entries: Vec<(String, String)> = Vec::new();
-    match req.provider.trim() {
-        "drive" => {
-            let raw_token = req.token.as_deref().unwrap_or("").trim();
-            if raw_token.is_empty() {
-                return Err(BffError::bad_request(
-                    "paste the JSON token printed by `rclone authorize \"drive\"`",
-                ));
-            }
-            let parsed: serde_json::Value = serde_json::from_str(raw_token)
-                .map_err(|_| BffError::bad_request("OAuth token must be valid JSON"))?;
-            if !parsed.is_object() {
-                return Err(BffError::bad_request("OAuth token must be a JSON object"));
-            }
-            let compact_token = serde_json::to_string(&parsed)
-                .map_err(|e| BffError::internal(format!("failed to encode token: {e}")))?;
-            entries.push(("type".to_owned(), "drive".to_owned()));
-            let scope = clean_ini_value(
-                req.scope
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("drive.file"),
-                "scope",
-            )?;
-            entries.push(("scope".to_owned(), scope));
-            if let Some(cid) = req
-                .client_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entries.push(("client_id".to_owned(), clean_ini_value(cid, "client_id")?));
-            }
-            if let Some(csec) = req
-                .client_secret
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entries.push((
-                    "client_secret".to_owned(),
-                    clean_ini_value(csec, "client_secret")?,
-                ));
-            }
-            if let Some(rf) = req
-                .root_folder_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entries.push((
-                    "root_folder_id".to_owned(),
-                    clean_ini_value(rf, "root_folder_id")?,
-                ));
-            }
-            entries.push(("token".to_owned(), compact_token));
+fn parse_restic_env_block(raw: &str) -> BffResult<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
         }
-        "s3" => {
-            let endpoint = clean_ini_value(req.endpoint.as_deref().unwrap_or(""), "endpoint")?;
-            let access =
-                clean_ini_value(req.access_key_id.as_deref().unwrap_or(""), "access_key_id")?;
-            let secret = clean_ini_value(
-                req.secret_access_key.as_deref().unwrap_or(""),
-                "secret_access_key",
-            )?;
-            if endpoint.is_empty() || access.is_empty() || secret.is_empty() {
-                return Err(BffError::bad_request(
-                    "endpoint, access key, and secret key are required for S3 remotes",
-                ));
-            }
-            entries.push(("type".to_owned(), "s3".to_owned()));
-            let prov = clean_ini_value(
-                req.s3_provider
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Other"),
-                "s3_provider",
-            )?;
-            entries.push(("provider".to_owned(), prov));
-            entries.push(("endpoint".to_owned(), endpoint));
-            if let Some(reg) = req
-                .region
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                entries.push(("region".to_owned(), clean_ini_value(reg, "region")?));
-            }
-            entries.push(("access_key_id".to_owned(), access));
-            entries.push(("secret_access_key".to_owned(), secret));
-        }
-        "raw" => {
-            let raw = req.raw_section.as_deref().unwrap_or("");
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                    continue;
-                }
-                if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                    continue;
-                }
-                let Some((k, v)) = trimmed.split_once('=') else {
-                    return Err(BffError::bad_request(format!(
-                        "invalid rclone.conf line: {trimmed}"
-                    )));
-                };
-                let key = k.trim();
-                if key.is_empty()
-                    || !key
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                {
-                    return Err(BffError::bad_request(format!("invalid rclone key: {key}")));
-                }
-                entries.push((key.to_owned(), v.trim().to_owned()));
-            }
-            if !entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
-                return Err(BffError::bad_request(
-                    "raw rclone section must include `type = ...`",
-                ));
-            }
-        }
-        other => {
+        let trimmed = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        let Some((k, v)) = trimmed.split_once('=') else {
             return Err(BffError::bad_request(format!(
-                "unsupported rclone provider: {other}"
+                "invalid env line (expected KEY=VALUE): {trimmed}"
+            )));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key == "RCLONE_CONFIG"
+            || !ALLOWED_RESTIC_ENV_PREFIXES
+                .iter()
+                .any(|p| key.starts_with(p))
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(BffError::bad_request(format!(
+                "unsupported or disallowed env variable: {key}"
+            )));
+        }
+        if val.contains('\0') {
+            return Err(BffError::bad_request("env value contains invalid bytes"));
+        }
+        out.insert(key.to_owned(), val.to_owned());
+    }
+    Ok(out)
+}
+
+fn save_rclone_block_locked(
+    dump_dir: &Path,
+    raw: &str,
+    fallback_remote: &str,
+) -> BffResult<Vec<String>> {
+    let mut incoming: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let sec = sec.trim();
+            if !validate_remote_name(sec) {
+                return Err(BffError::bad_request(format!(
+                    "invalid rclone remote section name: [{sec}]"
+                )));
+            }
+            incoming.push((sec.to_owned(), Vec::new()));
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            return Err(BffError::bad_request(format!(
+                "invalid rclone.conf line: {trimmed}"
+            )));
+        };
+        let key = k.trim();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(BffError::bad_request(format!("invalid rclone key: {key}")));
+        }
+        if incoming.is_empty() {
+            if !validate_remote_name(fallback_remote) {
+                return Err(BffError::bad_request("invalid rclone remote name"));
+            }
+            incoming.push((fallback_remote.to_owned(), Vec::new()));
+        }
+        if let Some((_, entries)) = incoming.last_mut() {
+            entries.push((key.to_owned(), v.trim().to_owned()));
+        }
+    }
+    if incoming.is_empty() {
+        return Err(BffError::bad_request("rclone.conf block is empty"));
+    }
+    for (sec, entries) in &incoming {
+        if !entries.iter().any(|(k, _)| k.eq_ignore_ascii_case("type")) {
+            return Err(BffError::bad_request(format!(
+                "rclone section [{sec}] must include `type = ...`"
             )));
         }
     }
 
-    std::fs::create_dir_all(dump_dir)
-        .map_err(|e| BffError::internal(format!("failed to create dump dir: {e}")))?;
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dump_dir.join(".targets.lock"))
-        .map_err(|e| BffError::internal(format!("failed to open dump lock: {e}")))?;
-    lock_file
-        .lock_exclusive()
-        .map_err(|e| BffError::internal(format!("failed to lock rclone.conf: {e}")))?;
-
     let conf_path = dump_dir.join("rclone.conf");
     let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
     let mut sections = parse_rclone_sections(&existing);
-    if let Some(slot) = sections.iter_mut().find(|(n, _)| n == name) {
-        slot.1 = entries;
-    } else {
-        sections.push((name.to_owned(), entries));
+    let mut saved_names = Vec::with_capacity(incoming.len());
+    for (name, entries) in incoming {
+        saved_names.push(name.clone());
+        if let Some(slot) = sections.iter_mut().find(|(n, _)| n == &name) {
+            slot.1 = entries;
+        } else {
+            sections.push((name, entries));
+        }
     }
     write_text_atomic(&conf_path, &render_rclone_sections(&sections), 0o600)?;
-
-    Ok(ActionResult {
-        ok: true,
-        message: format!("saved rclone remote '{name}'; nest syncs it within five minutes"),
-        redirect: None,
-    })
+    Ok(saved_names)
 }
 
-/// Removes a named remote section from `/var/lib/dump/rclone.conf`.
-pub fn remove_rclone_remote(dump_dir: &Path, raw_name: &str) -> BffResult<ActionResult> {
+fn remove_rclone_remote_locked(dump_dir: &Path, raw_name: &str) -> BffResult<bool> {
     let name = raw_name.trim();
     if !validate_remote_name(name) {
         return Err(BffError::bad_request("invalid remote name"));
     }
-    std::fs::create_dir_all(dump_dir)
-        .map_err(|e| BffError::internal(format!("failed to create dump dir: {e}")))?;
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dump_dir.join(".targets.lock"))
-        .map_err(|e| BffError::internal(format!("failed to open dump lock: {e}")))?;
-    lock_file
-        .lock_exclusive()
-        .map_err(|e| BffError::internal(format!("failed to lock rclone.conf: {e}")))?;
-
     let conf_path = dump_dir.join("rclone.conf");
     let existing = std::fs::read_to_string(&conf_path).unwrap_or_default();
     let mut sections = parse_rclone_sections(&existing);
     let before = sections.len();
     sections.retain(|(n, _)| n != name);
     if sections.len() == before {
-        return Err(BffError::not_found("rclone remote not found"));
+        return Ok(false);
     }
     write_text_atomic(&conf_path, &render_rclone_sections(&sections), 0o600)?;
-
-    Ok(ActionResult {
-        ok: true,
-        message: format!("deleted rclone remote '{name}'"),
-        redirect: None,
-    })
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1918,27 +1854,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        mutate_rclone_remote(
-            &dir,
-            &RcloneRemoteRequest {
-                name: "gdrive".into(),
-                provider: "drive".into(),
-                token: Some(r#"{"access_token":"secret-tok","refresh_token":"secret-ref"}"#.into()),
-                scope: Some("drive.file".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
         mutate_dump_targets(
             &dir,
             DumpAction::Add,
             &DumpChangeRequest {
-                name: "gdrive".into(),
+                name: "onedrive".into(),
                 kind: Some("restic".into()),
-                repository: Some("rclone:gdrive:backups/nest".into()),
+                repository: Some("rclone:onedrive:backups/nest".into()),
                 keep: Some("7d 4w 12m".into()),
                 password: Some("super-secret-restic-pass".into()),
+                rclone_config: Some(
+                    "[onedrive]\ntype = onedrive\ndrive_id = b!abc\ndrive_type = personal\ntoken = {\"access_token\":\"secret-tok\"}\n"
+                        .into(),
+                ),
+                env: Some("AWS_ACCESS_KEY_ID=demo-key\nAWS_SECRET_ACCESS_KEY=secret-aws\n".into()),
                 ..Default::default()
             },
         )
@@ -1948,7 +1877,7 @@ mod tests {
             &dir,
             DumpAction::Trigger,
             &DumpChangeRequest {
-                name: "gdrive".into(),
+                name: "onedrive".into(),
                 ..Default::default()
             },
         )
@@ -1956,16 +1885,37 @@ mod tests {
 
         let snap = load_snapshot_from_dirs(&dir, &dir, 1_700_000_000);
         assert_eq!(snap.rclone_remotes.len(), 1);
-        assert_eq!(snap.rclone_remotes[0].name, "gdrive");
-        assert_eq!(snap.rclone_remotes[0].kind, "drive");
-        assert!(snap.pending_triggers.contains_key("gdrive"));
+        assert_eq!(snap.rclone_remotes[0].name, "onedrive");
+        assert_eq!(snap.rclone_remotes[0].kind, "onedrive");
+        assert!(snap.pending_triggers.contains_key("onedrive"));
 
         let snap_json = serde_json::to_string(&snap).unwrap();
         assert!(!snap_json.contains("secret-tok"));
-        assert!(!snap_json.contains("secret-ref"));
+        assert!(!snap_json.contains("secret-aws"));
         assert!(!snap_json.contains("super-secret-restic-pass"));
 
-        remove_rclone_remote(&dir, "gdrive").unwrap();
+        assert!(
+            parse_restic_env_block("LD_PRELOAD=/evil.so").is_err(),
+            "disallowed env vars must be rejected"
+        );
+        assert!(validate_repository(
+            "s3:https://silo.bresilla.com/backups/nest"
+        ));
+        assert!(validate_repository("rest:https://backup.example.com/nest"));
+        assert!(validate_repository("sftp:dump@nas.netbird:/backups/nest"));
+        assert!(validate_repository("b2:my-bucket:nest"));
+        assert!(validate_repository("gs:my-bucket:/nest"));
+        assert!(validate_repository("azure:backups:/nest"));
+
+        mutate_dump_targets(
+            &dir,
+            DumpAction::Forget,
+            &DumpChangeRequest {
+                name: "onedrive".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(read_rclone_summaries(&dir.join("rclone.conf")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

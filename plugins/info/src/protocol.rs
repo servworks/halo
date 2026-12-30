@@ -554,34 +554,6 @@ pub struct RcloneRemoteSummary {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RcloneRemoteRequest {
-    pub name: String,
-    pub provider: String,
-    #[serde(default)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub client_id: Option<String>,
-    #[serde(default)]
-    pub client_secret: Option<String>,
-    #[serde(default)]
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub root_folder_id: Option<String>,
-    #[serde(default)]
-    pub s3_provider: Option<String>,
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default)]
-    pub access_key_id: Option<String>,
-    #[serde(default)]
-    pub secret_access_key: Option<String>,
-    #[serde(default)]
-    pub raw_section: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DumpManager {
     #[serde(default)]
     pub at: Option<i64>,
@@ -728,6 +700,10 @@ pub struct DumpChangeRequest {
     pub wipe: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub rclone_config: Option<String>,
+    #[serde(default)]
+    pub env: Option<String>,
 }
 
 /// Parses systemd `--timestamp=unix` values (such as `"@1712345678"`, `1712345678`, or usec epochs) into Unix seconds.

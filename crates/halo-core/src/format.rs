@@ -307,6 +307,30 @@ pub fn validate_user(raw: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
+fn valid_repo_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_repo_path(s: &str, allow_empty: bool) -> bool {
+    (allow_empty || !s.is_empty())
+        && s.len() <= 200
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
+fn valid_host_port(host_port: &str) -> bool {
+    match host_port.split_once(':') {
+        Some((h, p)) => {
+            valid_repo_ident(h)
+                && (1..=5).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => valid_repo_ident(host_port),
+    }
+}
+
 pub fn validate_repository(raw: &str) -> bool {
     if raw.contains("..") {
         return false;
@@ -315,37 +339,36 @@ pub fn validate_repository(raw: &str) -> bool {
         let Some((remote, path)) = rest.split_once(':') else {
             return false;
         };
-        !remote.is_empty()
-            && remote
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            && path.len() <= 200
-            && path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
-    } else if let Some(rest) = raw.strip_prefix("s3:https://") {
+        valid_repo_ident(remote) && valid_repo_path(path, true)
+    } else if let Some(rest) = raw
+        .strip_prefix("s3:https://")
+        .or_else(|| raw.strip_prefix("rest:https://"))
+    {
         let Some((host_port, path)) = rest.split_once('/') else {
             return false;
         };
-        if host_port.is_empty() || path.is_empty() || path.len() > 200 {
+        valid_host_port(host_port) && valid_repo_path(path, false)
+    } else if let Some(rest) = raw.strip_prefix("sftp:") {
+        let Some((user_host, path)) = rest.split_once(':') else {
             return false;
-        }
-        let host_ok = match host_port.split_once(':') {
-            Some((h, p)) => {
-                !h.is_empty()
-                    && h.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-                    && (1..=5).contains(&p.len())
-                    && p.bytes().all(|b| b.is_ascii_digit())
-            }
-            None => host_port
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
         };
-        host_ok
-            && path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+        let Some((user, host)) = user_host.split_once('@') else {
+            return false;
+        };
+        validate_user(user) && valid_repo_ident(host) && valid_repo_path(path, false)
+    } else if let Some(rest) = raw.strip_prefix("b2:") {
+        match rest.split_once(':') {
+            Some((bucket, path)) => valid_repo_ident(bucket) && valid_repo_path(path, true),
+            None => valid_repo_ident(rest),
+        }
+    } else if let Some(rest) = raw
+        .strip_prefix("gs:")
+        .or_else(|| raw.strip_prefix("azure:"))
+    {
+        let Some((bucket, path)) = rest.split_once(":/") else {
+            return false;
+        };
+        valid_repo_ident(bucket) && valid_repo_path(path, true)
     } else {
         false
     }
