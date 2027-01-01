@@ -62,6 +62,7 @@ impl DeskPluginConfig {
 pub struct DeskPlugin {
     config: DeskPluginConfig,
     http: reqwest::Client,
+    sse_http: reqwest::Client,
     token: Arc<TokenFileLoader>,
     proxy_secret: Arc<TokenFileLoader>,
 }
@@ -74,11 +75,17 @@ impl DeskPlugin {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let sse_http = reqwest::Client::builder()
+            .pool_max_idle_per_host(16)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let token = Arc::new(TokenFileLoader::new(config.token_file.clone()));
         let proxy_secret = Arc::new(TokenFileLoader::new(config.proxy_secret_file.clone()));
         Self {
             config,
             http,
+            sse_http,
             token,
             proxy_secret,
         }
@@ -92,6 +99,7 @@ impl DeskPlugin {
 #[derive(Clone)]
 struct DeskRouteState {
     host: Arc<BffHost>,
+    sse_http: reqwest::Client,
     base_url: String,
     host_header: Option<String>,
     token: Arc<TokenFileLoader>,
@@ -132,6 +140,7 @@ impl HaloBffPlugin for DeskPlugin {
     fn router(&self, host: Arc<BffHost>) -> anyhow::Result<Router> {
         let state = DeskRouteState {
             host,
+            sse_http: self.sse_http.clone(),
             base_url: self.config.url.clone(),
             host_header: self.config.host.clone(),
             token: self.token.clone(),
@@ -173,13 +182,13 @@ impl HaloBffPlugin for DeskPlugin {
         let http = self.http.clone();
         let base_url = self.config.url.clone();
         let host = self.config.host.clone();
+        let token = self.token.clone();
         let proxy_secret = self.proxy_secret.clone();
         Some(Box::pin(async move {
             let hdrs = build_identity_headers(&id, host.as_deref(), &proxy_secret);
             let refs: Vec<(&str, &str)> =
                 hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let loader = TokenFileLoader::new(None);
-            proxy_list_ssh_keys_with_query(&http, &loader, &base_url, None, &refs).await
+            proxy_list_ssh_keys_with_query(&http, &token, &base_url, None, &refs).await
         }))
     }
 
@@ -191,16 +200,16 @@ impl HaloBffPlugin for DeskPlugin {
         let http = self.http.clone();
         let base_url = self.config.url.clone();
         let host = self.config.host.clone();
+        let token = self.token.clone();
         let proxy_secret = self.proxy_secret.clone();
         Some(Box::pin(async move {
             let hdrs = build_identity_headers(&id, host.as_deref(), &proxy_secret);
             let refs: Vec<(&str, &str)> =
                 hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let loader = TokenFileLoader::new(None);
             let body = serde_json::json!({ "name": req.title, "public_key": req.public_key });
             proxy_add_ssh_key_body(
                 &http,
-                &loader,
+                &token,
                 &base_url,
                 &req.title,
                 &req.public_key,
@@ -219,13 +228,13 @@ impl HaloBffPlugin for DeskPlugin {
         let http = self.http.clone();
         let base_url = self.config.url.clone();
         let host = self.config.host.clone();
+        let token = self.token.clone();
         let proxy_secret = self.proxy_secret.clone();
         Some(Box::pin(async move {
             let hdrs = build_identity_headers(&id, host.as_deref(), &proxy_secret);
             let refs: Vec<(&str, &str)> =
                 hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let loader = TokenFileLoader::new(None);
-            proxy_delete_ssh_key(&http, &loader, &base_url, &key_id, &refs).await?;
+            proxy_delete_ssh_key(&http, &token, &base_url, &key_id, &refs).await?;
             Ok(ActionResult {
                 ok: true,
                 message: format!("Revoked SSH key {key_id}"),
@@ -239,6 +248,16 @@ impl HaloBffPlugin for DeskPlugin {
 struct EventsQuery {
     #[serde(default)]
     project: Option<String>,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    events: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    exclude_self: Option<bool>,
+    #[serde(default)]
+    mine: Option<bool>,
 }
 
 fn find_sse_delimiter(buf: &[u8]) -> Option<(usize, usize)> {
@@ -329,16 +348,51 @@ async fn proxy_events(
 ) -> BffResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
     let id = st.host.require_signed_in(&headers)?;
     let base = st.base_url.trim_end_matches('/');
-    let url = match q.project.as_deref().filter(|s| !s.is_empty()) {
-        Some(p) => format!("{base}/api/v1/events?project={p}"),
-        None => format!("{base}/api/v1/events"),
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(p) = q.project.as_deref().filter(|s| !s.is_empty()) {
+        params.push(("project", p.to_owned()));
+    }
+    if let Some(t) = q.ticket.as_deref().filter(|s| !s.is_empty()) {
+        params.push(("ticket", t.to_owned()));
+    }
+    if let Some(ev) = q.events.as_deref().filter(|s| !s.is_empty()) {
+        params.push(("events", ev.to_owned()));
+    }
+    if let Some(a) = q.actor.as_deref().filter(|s| !s.is_empty()) {
+        params.push(("actor", a.to_owned()));
+    }
+    if let Some(es) = q.exclude_self {
+        params.push(("exclude_self", es.to_string()));
+    }
+    if let Some(m) = q.mine {
+        params.push(("mine", m.to_string()));
+    }
+    let url = if params.is_empty() {
+        format!("{base}/api/v1/events")
+    } else {
+        let qs: String = params
+            .iter()
+            .map(|(k, v)| {
+                let enc: String = v
+                    .bytes()
+                    .flat_map(|b| {
+                        if b.is_ascii_alphanumeric()
+                            || matches!(b, b'-' | b'_' | b'.' | b',' | b':')
+                        {
+                            vec![b as char]
+                        } else {
+                            format!("%{b:02X}").chars().collect()
+                        }
+                    })
+                    .collect();
+                format!("{k}={enc}")
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        format!("{base}/api/v1/events?{qs}")
     };
     let extra = build_identity_headers(&id, st.host_header.as_deref(), &st.proxy_secret);
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| BffError::internal(e.to_string()))?;
-    let mut req = client.get(&url);
+    let mut req = st.sse_http.get(&url);
     for (k, v) in extra {
         req = req.header(k, v);
     }

@@ -68,13 +68,41 @@ pub fn TicketDrawer(
     let mut edit_res = use_signal(String::new);
     let mut edit_orig_mins = use_signal(String::new);
     let mut edit_parent = use_signal(String::new);
+    let mut edit_target_files = use_signal(String::new);
+    let mut edit_conflict_group = use_signal(String::new);
+    let mut edit_acceptance = use_signal(String::new);
+    let mut edit_goal_text = use_signal(String::new);
+    let mut edit_plan_horizon = use_signal(|| "short_term".to_owned());
     let mut move_proj_target = use_signal(String::new);
 
     let mut show_subtask_add = use_signal(|| false);
     let mut show_link_add = use_signal(|| false);
     let mut show_check_add = use_signal(|| false);
+    let mut show_vcheck_add = use_signal(|| false);
+    let mut show_close_box = use_signal(|| false);
+    let mut close_reason_draft = use_signal(String::new);
+    let mut vcheck_key = use_signal(String::new);
+    let mut vcheck_kind = use_signal(|| "command".to_owned());
+    let mut vcheck_label = use_signal(String::new);
+    let mut vcheck_cmd = use_signal(String::new);
+    let mut vcheck_required = use_signal(|| true);
     let mut details_open = use_signal(|| true);
     let mut dev_open = use_signal(|| true);
+
+    let mut new_check = use_signal(String::new);
+    let mut new_subtask = use_signal(String::new);
+    let mut new_link_target = use_signal(String::new);
+    let mut new_link_kind = use_signal(|| "blocks".to_owned());
+    let mut new_comment = use_signal(String::new);
+    let mut handoff_to = use_signal(String::new);
+    let mut handoff_note = use_signal(String::new);
+    let mut editing_comment_id = use_signal(|| Option::<String>::None);
+    let mut editing_comment_body = use_signal(String::new);
+    let mut wl_mins = use_signal(|| "30".to_owned());
+    let mut wl_note = use_signal(String::new);
+    let mut footer_tab = use_signal(|| "comments".to_owned());
+    let mut upload_kind = use_signal(|| "attachment".to_owned());
+    let mut upload_pinned = use_signal(|| false);
 
     if synced_for() != t.id {
         synced_for.set(t.id.clone());
@@ -98,23 +126,39 @@ pub fn TicketDrawer(
                 .map(|m| m.to_string())
                 .unwrap_or_default(),
         );
-        edit_parent.set(String::new());
+        edit_parent.set(
+            detail
+                .parent
+                .as_ref()
+                .map(|p| p.key_text.clone())
+                .unwrap_or_default(),
+        );
+        let parsed_files: Vec<String> =
+            serde_json::from_str(&t.target_files_json).unwrap_or_default();
+        edit_target_files.set(parsed_files.join(", "));
+        edit_conflict_group.set(t.conflict_group.clone().unwrap_or_default());
+        let parsed_acc: Vec<String> = serde_json::from_str(&t.acceptance_json).unwrap_or_default();
+        edit_acceptance.set(parsed_acc.join("\n"));
+        edit_goal_text.set(t.goal_text.clone().unwrap_or_default());
+        edit_plan_horizon.set(t.plan_horizon.clone());
+        show_subtask_add.set(false);
+        show_link_add.set(false);
+        show_check_add.set(false);
+        show_vcheck_add.set(false);
+        show_close_box.set(false);
+        close_reason_draft.set(String::new());
+        vcheck_key.set(String::new());
+        vcheck_label.set(String::new());
+        vcheck_cmd.set(String::new());
+        new_check.set(String::new());
+        new_subtask.set(String::new());
+        new_link_target.set(String::new());
+        new_comment.set(String::new());
+        handoff_to.set(String::new());
+        handoff_note.set(String::new());
+        editing_comment_id.set(None);
+        editing_comment_body.set(String::new());
     }
-
-    let mut new_check = use_signal(String::new);
-    let mut new_subtask = use_signal(String::new);
-    let mut new_link_target = use_signal(String::new);
-    let mut new_link_kind = use_signal(|| "blocks".to_owned());
-    let mut new_comment = use_signal(String::new);
-    let mut handoff_to = use_signal(String::new);
-    let mut handoff_note = use_signal(String::new);
-    let mut editing_comment_id = use_signal(|| Option::<String>::None);
-    let mut editing_comment_body = use_signal(String::new);
-    let mut wl_mins = use_signal(|| "30".to_owned());
-    let mut wl_note = use_signal(String::new);
-    let mut footer_tab = use_signal(|| "comments".to_owned());
-    let mut upload_kind = use_signal(|| "attachment".to_owned());
-    let mut upload_pinned = use_signal(|| false);
 
     let active_lease = is_lease_active(t.claim_expires_at.as_deref());
     let lease_actor = t
@@ -184,6 +228,21 @@ pub fn TicketDrawer(
             div { class: "jira-issue-top",
                 div { class: "jira-issue-crumbs",
                     span { class: "mute", "{t.project_key}" }
+                    if let Some(ref par) = detail.parent {
+                        {
+                            let pk = par.key_text.clone();
+                            rsx! {
+                                span { class: "mute", "/" }
+                                button {
+                                    r#type: "button",
+                                    class: "jira-link-btn",
+                                    title: "{par.title}",
+                                    onclick: move |_| on_open_key.call(pk.clone()),
+                                    "{par.key_text}"
+                                }
+                            }
+                        }
+                    }
                     span { class: "mute", "/" }
                     IssueTypeIcon { kind: t.kind.clone(), size: 16 }
                     strong { class: "jira-issue-key", "{t.key_text}" }
@@ -298,6 +357,13 @@ pub fn TicketDrawer(
                             button {
                                 r#type: "button",
                                 class: "jira-strip-btn",
+                                onclick: move |_| show_vcheck_add.set(!show_vcheck_add()),
+                                Icon { name: "check".to_owned(), size: 13 }
+                                span { "Add check" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "jira-strip-btn",
                                 onclick: move |_| edit_mode.set(true),
                                 span { "Edit" }
                             }
@@ -316,7 +382,7 @@ pub fn TicketDrawer(
                                                     .request_json(
                                                         "POST",
                                                         &format!("/bff/v1/desk/tickets/{k}/claim"),
-                                                        Some(json!({ "agent_id": "web-ui", "ttl_seconds": 1800 })),
+                                                        Some(json!({ "ttl_seconds": 1800 })),
                                                     )
                                                     .await
                                                 {
@@ -331,6 +397,68 @@ pub fn TicketDrawer(
                                     },
                                     Icon { name: "lock".to_owned(), size: 13 }
                                     span { "Claim" }
+                                }
+                            }
+                            if is_open_for_claim {
+                                button {
+                                    r#type: "button",
+                                    class: "jira-strip-btn",
+                                    onclick: move |_| show_close_box.set(!show_close_box()),
+                                    Icon { name: "check".to_owned(), size: 13 }
+                                    span { "Close" }
+                                }
+                            }
+                        }
+                        if show_close_box() && is_open_for_claim {
+                            div { class: "tb", style: "margin-bottom: var(--s3);",
+                                input {
+                                    autofocus: true,
+                                    placeholder: "Optional close reason / resolution summary…",
+                                    value: "{close_reason_draft}",
+                                    oninput: move |e| close_reason_draft.set(e.value()),
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "btn primary sm",
+                                    onclick: {
+                                        let tr = transport.clone();
+                                        let k = tkey.clone();
+                                        move |_| {
+                                            let tr = tr.clone();
+                                            let k = k.clone();
+                                            let reason = close_reason_draft().trim().to_owned();
+                                            spawn(async move {
+                                                match tr
+                                                    .request_json(
+                                                        "POST",
+                                                        &format!("/bff/v1/desk/tickets/{k}/close"),
+                                                        Some(json!({
+                                                            "reason": if reason.is_empty() { None } else { Some(reason) },
+                                                        })),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(v) => {
+                                                        show_close_box.set(false);
+                                                        close_reason_draft.set(String::new());
+                                                        on_refresh.call(());
+                                                        let unlocked: Vec<&str> = v["unlocked_ready"]
+                                                            .as_array()
+                                                            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+                                                            .unwrap_or_default();
+                                                        let msg = if unlocked.is_empty() {
+                                                            format!("Closed {k}")
+                                                        } else {
+                                                            format!("Closed {k} — unlocked: {}", unlocked.join(", "))
+                                                        };
+                                                        on_flash.call(Flash::success(msg));
+                                                    }
+                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Confirm Close"
                                 }
                             }
                         }
@@ -514,7 +642,7 @@ pub fn TicketDrawer(
                                                     match tr.request_json(
                                                         "POST",
                                                         "/bff/v1/desk/tickets",
-                                                        Some(json!({ "project": proj, "title": st_title, "parent": parent_k, "kind": "subtask" })),
+                                                        Some(json!({ "project": proj, "title": st_title, "parent": parent_k, "kind": "task" })),
                                                     ).await {
                                                         Ok(_) => {
                                                             new_subtask.set(String::new());
@@ -563,12 +691,14 @@ pub fn TicketDrawer(
                                                     let k = k.clone();
                                                     let iid = iid.clone();
                                                     spawn(async move {
-                                                        let _ = tr.request_json(
+                                                        match tr.request_json(
                                                             "PATCH",
                                                             &format!("/bff/v1/desk/tickets/{k}/checklist/{iid}"),
                                                             Some(json!({ "done": next_done })),
-                                                        ).await;
-                                                        on_refresh.call(());
+                                                        ).await {
+                                                            Ok(_) => on_refresh.call(()),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
                                                     });
                                                 },
                                             }
@@ -581,8 +711,10 @@ pub fn TicketDrawer(
                                                     let k = k_del.clone();
                                                     let iid = iid_del.clone();
                                                     spawn(async move {
-                                                        let _ = tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/checklist/{iid}"), None).await;
-                                                        on_refresh.call(());
+                                                        match tr.request_json("DELETE", &format!("/bff/v1/desk/tickets/{k}/checklist/{iid}"), None).await {
+                                                            Ok(_) => on_refresh.call(()),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
                                                     });
                                                 },
                                                 "×"
@@ -610,13 +742,17 @@ pub fn TicketDrawer(
                                                 let txt = new_check();
                                                 if txt.trim().is_empty() { return; }
                                                 spawn(async move {
-                                                    let _ = tr.request_json(
+                                                    match tr.request_json(
                                                         "POST",
                                                         &format!("/bff/v1/desk/tickets/{k}/checklist"),
                                                         Some(json!({ "text": txt })),
-                                                    ).await;
-                                                    new_check.set(String::new());
-                                                    on_refresh.call(());
+                                                    ).await {
+                                                        Ok(_) => {
+                                                            new_check.set(String::new());
+                                                            on_refresh.call(());
+                                                        }
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
                                                 });
                                             }
                                         },
@@ -628,93 +764,225 @@ pub fn TicketDrawer(
                     }
 
                     // Verification Checks
-                    if !detail.checks.is_empty() {
+                    if !detail.checks.is_empty() || show_vcheck_add() {
                         div { class: "jira-section",
                             div { class: "jira-section-head",
                                 h4 { "Verification checks" }
                                 span { class: "mute", "{vchecks_passed}/{vchecks_total} passing" }
                             }
-                            div { class: "desk-checks-list",
-                                for chk in detail.checks.clone() {
-                                    {
-                                        let tone = check_status_tone(&chk.status);
-                                        let cid_pass = chk.id.clone();
-                                        let cid_fail = chk.id.clone();
-                                        let k_pass = tkey.clone();
-                                        let k_fail = tkey.clone();
-                                        let tr_pass = transport.clone();
-                                        let tr_fail = transport.clone();
-                                        let art_url = chk
-                                            .last_artifact_id
-                                            .as_ref()
-                                            .map(|aid| format!("/bff/v1/desk/artifacts/{aid}/download"));
-                                        rsx! {
-                                            div { class: "desk-check-item",
-                                                div { class: "desk-check-item-main",
-                                                    Badge { label: chk.status.clone(), tone }
-                                                    strong { "{chk.label}" }
-                                                    span { class: "chip", "{chk.kind}" }
-                                                    if chk.required != 0 {
-                                                        span { class: "desk-check-pill warn", "required" }
+                            if !detail.checks.is_empty() {
+                                div { class: "desk-checks-list",
+                                    for chk in detail.checks.clone() {
+                                        {
+                                            let tone = check_status_tone(&chk.status);
+                                            let cid_pass = chk.id.clone();
+                                            let cid_fail = chk.id.clone();
+                                            let cid_del = chk.id.clone();
+                                            let k_pass = tkey.clone();
+                                            let k_fail = tkey.clone();
+                                            let k_del = tkey.clone();
+                                            let tr_pass = transport.clone();
+                                            let tr_fail = transport.clone();
+                                            let tr_del = transport.clone();
+                                            let art_url = chk
+                                                .last_artifact_id
+                                                .as_ref()
+                                                .map(|aid| format!("/bff/v1/desk/artifacts/{aid}/download"));
+                                            rsx! {
+                                                div { class: "desk-check-item",
+                                                    div { class: "desk-check-item-main",
+                                                        Badge { label: chk.status.clone(), tone }
+                                                        strong { "{chk.label}" }
+                                                        span { class: "chip", "{chk.kind}" }
+                                                        if chk.required != 0 {
+                                                            span { class: "desk-check-pill warn", "required" }
+                                                        }
                                                     }
-                                                }
-                                                if let Some(ref sum) = chk.last_output_summary {
-                                                    if !sum.trim().is_empty() {
-                                                        div { class: "mute", style: "font-size: var(--site-font-tiny);", "{sum}" }
+                                                    if let Some(ref sum) = chk.last_output_summary {
+                                                        if !sum.trim().is_empty() {
+                                                            div { class: "mute", style: "font-size: var(--site-font-tiny);", "{sum}" }
+                                                        }
                                                     }
-                                                }
-                                                div { class: "desk-check-actions",
-                                                    if let Some(u) = art_url {
-                                                        a { class: "btn ghost sm", href: "{u}", target: "_blank", "Artifact" }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "btn ghost sm",
-                                                        onclick: move |_| {
-                                                            let tr = tr_pass.clone();
-                                                            let k = k_pass.clone();
-                                                            let cid = cid_pass.clone();
-                                                            spawn(async move {
-                                                                match tr
-                                                                    .request_json(
-                                                                        "POST",
-                                                                        &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
-                                                                        Some(json!({ "status": "pass", "summary": "Marked pass via web UI" })),
-                                                                    )
-                                                                    .await
-                                                                {
-                                                                    Ok(_) => on_refresh.call(()),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
-                                                        },
-                                                        "Pass"
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "btn danger sm",
-                                                        onclick: move |_| {
-                                                            let tr = tr_fail.clone();
-                                                            let k = k_fail.clone();
-                                                            let cid = cid_fail.clone();
-                                                            spawn(async move {
-                                                                match tr
-                                                                    .request_json(
-                                                                        "POST",
-                                                                        &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
-                                                                        Some(json!({ "status": "fail", "summary": "Marked fail via web UI" })),
-                                                                    )
-                                                                    .await
-                                                                {
-                                                                    Ok(_) => on_refresh.call(()),
-                                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                                }
-                                                            });
-                                                        },
-                                                        "Fail"
+                                                    div { class: "desk-check-actions",
+                                                        if let Some(u) = art_url {
+                                                            a { class: "btn ghost sm", href: "{u}", target: "_blank", "Artifact" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn ghost sm",
+                                                            onclick: move |_| {
+                                                                let tr = tr_pass.clone();
+                                                                let k = k_pass.clone();
+                                                                let cid = cid_pass.clone();
+                                                                spawn(async move {
+                                                                    match tr
+                                                                        .request_json(
+                                                                            "POST",
+                                                                            &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
+                                                                            Some(json!({ "status": "pass", "summary": "Marked pass via web UI" })),
+                                                                        )
+                                                                        .await
+                                                                    {
+                                                                        Ok(_) => on_refresh.call(()),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Pass"
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "btn danger sm",
+                                                            onclick: move |_| {
+                                                                let tr = tr_fail.clone();
+                                                                let k = k_fail.clone();
+                                                                let cid = cid_fail.clone();
+                                                                spawn(async move {
+                                                                    match tr
+                                                                        .request_json(
+                                                                            "POST",
+                                                                            &format!("/bff/v1/desk/tickets/{k}/checks/{cid}/report"),
+                                                                            Some(json!({ "status": "fail", "summary": "Marked fail via web UI" })),
+                                                                        )
+                                                                        .await
+                                                                    {
+                                                                        Ok(_) => on_refresh.call(()),
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Fail"
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "jira-row-move-btn",
+                                                            title: "Delete check",
+                                                            onclick: move |_| {
+                                                                let tr = tr_del.clone();
+                                                                let k = k_del.clone();
+                                                                let cid = cid_del.clone();
+                                                                spawn(async move {
+                                                                    match tr
+                                                                        .request_json(
+                                                                            "DELETE",
+                                                                            &format!("/bff/v1/desk/tickets/{k}/checks/{cid}"),
+                                                                            None,
+                                                                        )
+                                                                        .await
+                                                                    {
+                                                                        Ok(_) => {
+                                                                            on_refresh.call(());
+                                                                            on_flash.call(Flash::success("Deleted check"));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "×"
+                                                        }
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            if show_vcheck_add() {
+                                div { class: "desk-form", style: "margin-top: 8px;",
+                                    div { class: "tb",
+                                        input {
+                                            placeholder: "Check key (e.g. unit-tests)",
+                                            value: "{vcheck_key}",
+                                            oninput: move |e| vcheck_key.set(e.value()),
+                                        }
+                                        select {
+                                            value: "{vcheck_kind}",
+                                            onchange: move |e| vcheck_kind.set(e.value()),
+                                            option { value: "command", "command" }
+                                            option { value: "manual", "manual" }
+                                            option { value: "artifact_present", "artifact_present" }
+                                            option { value: "cast_build", "cast_build" }
+                                        }
+                                        input {
+                                            placeholder: "Label (e.g. Cargo tests pass)",
+                                            value: "{vcheck_label}",
+                                            oninput: move |e| vcheck_label.set(e.value()),
+                                        }
+                                    }
+                                    div { class: "tb",
+                                        if vcheck_kind() == "command" {
+                                            input {
+                                                placeholder: "Shell command (e.g. cargo test)",
+                                                value: "{vcheck_cmd}",
+                                                oninput: move |e| vcheck_cmd.set(e.value()),
+                                            }
+                                        } else if vcheck_kind() == "artifact_present" {
+                                            input {
+                                                placeholder: "Artifact kind (e.g. walkthrough)",
+                                                value: "{vcheck_cmd}",
+                                                oninput: move |e| vcheck_cmd.set(e.value()),
+                                            }
+                                        }
+                                        label { style: "display: inline-flex; align-items: center; gap: 4px; font-size: var(--site-font-tiny);",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: vcheck_required(),
+                                                onchange: move |e| vcheck_required.set(e.checked()),
+                                            }
+                                            "Required"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn primary sm",
+                                            disabled: vcheck_key().trim().is_empty(),
+                                            onclick: {
+                                                let tr = transport.clone();
+                                                let k = tkey.clone();
+                                                move |_| {
+                                                    let ck = vcheck_key().trim().to_owned();
+                                                    if ck.is_empty() { return; }
+                                                    let kind = vcheck_kind();
+                                                    let lbl = vcheck_label().trim().to_owned();
+                                                    let extra = vcheck_cmd().trim().to_owned();
+                                                    let req = vcheck_required();
+                                                    let config = if kind == "command" && !extra.is_empty() {
+                                                        json!({ "command": extra })
+                                                    } else if kind == "artifact_present" && !extra.is_empty() {
+                                                        json!({ "artifact_kind": extra })
+                                                    } else {
+                                                        json!({})
+                                                    };
+                                                    let tr = tr.clone();
+                                                    let k = k.clone();
+                                                    spawn(async move {
+                                                        match tr
+                                                            .request_json(
+                                                                "POST",
+                                                                &format!("/bff/v1/desk/tickets/{k}/checks"),
+                                                                Some(json!({
+                                                                    "check_key": ck,
+                                                                    "kind": kind,
+                                                                    "label": if lbl.is_empty() { ck.clone() } else { lbl },
+                                                                    "config": config,
+                                                                    "required": req,
+                                                                })),
+                                                            )
+                                                            .await
+                                                        {
+                                                            Ok(_) => {
+                                                                vcheck_key.set(String::new());
+                                                                vcheck_label.set(String::new());
+                                                                vcheck_cmd.set(String::new());
+                                                                show_vcheck_add.set(false);
+                                                                on_refresh.call(());
+                                                                on_flash.call(Flash::success("Added verification check"));
+                                                            }
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Add Check"
                                         }
                                     }
                                 }
@@ -1283,8 +1551,10 @@ pub fn TicketDrawer(
                                                     let k = k.clone();
                                                     let u = u.clone();
                                                     spawn(async move {
-                                                        let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "assignee": u }))).await;
-                                                        on_refresh.call(());
+                                                        match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "assignee": u }))).await {
+                                                            Ok(_) => on_refresh.call(()),
+                                                            Err(e) => on_flash.call(Flash::error(e.message)),
+                                                        }
                                                     });
                                                 }
                                             },
@@ -1306,8 +1576,10 @@ pub fn TicketDrawer(
                                                 let k = k.clone();
                                                 let val = e.value();
                                                 spawn(async move {
-                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "priority": val }))).await;
-                                                    on_refresh.call(());
+                                                    match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "priority": val }))).await {
+                                                        Ok(_) => on_refresh.call(()),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
                                                 });
                                             }
                                         },
@@ -1330,8 +1602,10 @@ pub fn TicketDrawer(
                                                 let k = k.clone();
                                                 let val = e.value();
                                                 spawn(async move {
-                                                    let _ = tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "kind": val }))).await;
-                                                    on_refresh.call(());
+                                                    match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(json!({ "kind": val }))).await {
+                                                        Ok(_) => on_refresh.call(()),
+                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                    }
                                                 });
                                             }
                                         },
@@ -1343,7 +1617,6 @@ pub fn TicketDrawer(
                                             ("story", "Story"),
                                             ("bug", "Bug"),
                                             ("epic", "Epic"),
-                                            ("subtask", "Subtask"),
                                             ("incident", "Incident"),
                                             ("chore", "Chore"),
                                         ] {
@@ -1437,6 +1710,56 @@ pub fn TicketDrawer(
                                 span { class: "jira-dt", "Resolution" }
                                 div { class: "jira-dd",
                                     input { placeholder: "Unresolved", value: "{edit_res}", oninput: move |e| edit_res.set(e.value()) }
+                                }
+
+                                if let Some(ref cr) = t.close_reason {
+                                    if !cr.trim().is_empty() {
+                                        span { class: "jira-dt", "Close reason" }
+                                        div { class: "jira-dd",
+                                            span { class: "mute", "{cr}" }
+                                        }
+                                    }
+                                }
+
+                                span { class: "jira-dt", "Target files" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "comma separated paths/globs", value: "{edit_target_files}", oninput: move |e| edit_target_files.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Conflict group" }
+                                div { class: "jira-dd",
+                                    input { placeholder: "optional mutex group", value: "{edit_conflict_group}", oninput: move |e| edit_conflict_group.set(e.value()) }
+                                }
+
+                                span { class: "jira-dt", "Acceptance" }
+                                div { class: "jira-dd",
+                                    textarea {
+                                        rows: 3,
+                                        placeholder: "One criterion per line",
+                                        value: "{edit_acceptance}",
+                                        oninput: move |e| edit_acceptance.set(e.value()),
+                                    }
+                                }
+
+                                if t.kind == "plan" || t.goal_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                                    span { class: "jira-dt", "Goal" }
+                                    div { class: "jira-dd",
+                                        input { placeholder: "Verifiable plan goal", value: "{edit_goal_text}", oninput: move |e| edit_goal_text.set(e.value()) }
+                                    }
+                                }
+
+                                if t.kind == "plan" {
+                                    span { class: "jira-dt", "Horizon" }
+                                    div { class: "jira-dd",
+                                        select {
+                                            value: "{edit_plan_horizon}",
+                                            onchange: move |e| edit_plan_horizon.set(e.value()),
+                                            option { value: "short_term", "Short-term" }
+                                            option { value: "long_term", "Long-term" }
+                                            option { value: "milestone", "Milestone" }
+                                            option { value: "sprint", "Sprint" }
+                                        }
+                                    }
                                 }
 
                                 span { class: "jira-dt", "Reporter" }
@@ -1585,6 +1908,20 @@ pub fn TicketDrawer(
                                                     .map(|s| s.trim().to_owned())
                                                     .filter(|s| !s.is_empty())
                                                     .collect();
+                                                let tfiles: Vec<String> = edit_target_files()
+                                                    .split(',')
+                                                    .map(|s| s.trim().to_owned())
+                                                    .filter(|s| !s.is_empty())
+                                                    .collect();
+                                                let cg = edit_conflict_group();
+                                                let acc: Vec<String> = edit_acceptance()
+                                                    .lines()
+                                                    .map(|s| s.trim().to_owned())
+                                                    .filter(|s| !s.is_empty())
+                                                    .collect();
+                                                let goal = edit_goal_text();
+                                                let horizon = edit_plan_horizon();
+                                                let is_plan = t.kind == "plan";
                                                 spawn(async move {
                                                     let mut patch = serde_json::Map::new();
                                                     patch.insert("assignee".into(), if a.trim().is_empty() { Value::Null } else { json!(a.trim()) });
@@ -1594,9 +1931,16 @@ pub fn TicketDrawer(
                                                     patch.insert("start_date".into(), if sd.trim().is_empty() { Value::Null } else { json!(sd.trim()) });
                                                     patch.insert("due_at".into(), if dd.trim().is_empty() { Value::Null } else { json!(dd.trim()) });
                                                     patch.insert("labels".into(), json!(lbls));
-                                                    if !par.trim().is_empty() {
-                                                        patch.insert("parent".into(), json!(par.trim()));
+                                                    patch.insert("target_files".into(), json!(tfiles));
+                                                    patch.insert("conflict_group".into(), if cg.trim().is_empty() { Value::Null } else { json!(cg.trim()) });
+                                                    patch.insert("acceptance".into(), json!(acc));
+                                                    if is_plan || !goal.trim().is_empty() {
+                                                        patch.insert("goal_text".into(), if goal.trim().is_empty() { Value::Null } else { json!(goal.trim()) });
                                                     }
+                                                    if is_plan {
+                                                        patch.insert("plan_horizon".into(), json!(horizon));
+                                                    }
+                                                    patch.insert("parent".into(), if par.trim().is_empty() { Value::Null } else { json!(par.trim()) });
                                                     match tr.request_json("PATCH", &format!("/bff/v1/desk/tickets/{k}"), Some(Value::Object(patch))).await {
                                                         Ok(_) => {
                                                             on_refresh.call(());

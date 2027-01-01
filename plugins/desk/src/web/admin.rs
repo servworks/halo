@@ -1934,7 +1934,7 @@ pub fn SettingsView(
                             select {
                                 value: "{tpl_kind}",
                                 onchange: move |e| tpl_kind.set(e.value()),
-                                for k in ["bug", "task", "story", "epic", "incident"] { option { value: "{k}", "{k}" } }
+                                for k in ["task", "todo", "gap", "bug", "story", "epic", "incident", "chore"] { option { value: "{k}", "{k}" } }
                             }
                             input { placeholder: "Default body Markdown", value: "{tpl_body}", oninput: move |e| tpl_body.set(e.value()) }
                             button {

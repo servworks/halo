@@ -73,6 +73,30 @@ impl Project {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GitStateSummary {
+    #[serde(default)]
+    pub project_key: String,
+    #[serde(default)]
+    pub git_provider: String,
+    #[serde(default)]
+    pub repo_binding: Option<String>,
+    #[serde(default)]
+    pub repo_url: Option<String>,
+    #[serde(default)]
+    pub storage_mode: String,
+    #[serde(default)]
+    pub git_ref: String,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub ticket_files: Vec<String>,
+    #[serde(default)]
+    pub last_git_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_git_sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitRepoOption {
     #[serde(default)]
     pub provider: String,
@@ -589,8 +613,20 @@ pub struct ActivityEntry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TicketParentSummary {
+    pub id: String,
+    pub key_text: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TicketDetail {
     pub ticket: TicketSummary,
+    #[serde(default)]
+    pub parent: Option<TicketParentSummary>,
     #[serde(default)]
     pub subtasks: Vec<TicketSummary>,
     #[serde(default)]

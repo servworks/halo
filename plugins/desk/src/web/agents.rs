@@ -311,6 +311,9 @@ pub fn AgentsView(
                                         div { class: "desk-agent-card-meta",
                                             div { style: "display: flex; align-items: center; gap: 6px; flex-wrap: wrap;",
                                                 strong { "{a.id}" }
+                                                if !a.display_name.trim().is_empty() && a.display_name != a.id {
+                                                    span { class: "mute", style: "font-size: var(--site-font-tiny);", "({a.display_name})" }
+                                                }
                                                 span { class: "chip", "{a.role}" }
                                                 Badge { label: a.status.clone(), tone: status_tone(&a.status) }
                                             }
@@ -432,14 +435,67 @@ pub fn AgentsView(
                         div { class: "jira-sum-grid",
                             div { class: "jira-sum-card",
                                 div { class: "jira-sum-card-head",
-                                    h3 { "Assigned & Claimed ({det.assigned.len()})" }
-                                    span { class: "mute", "Tickets owned by {det.agent.id}" }
+                                    h3 { "Active Leases ({det.claimed.len()}) & Assigned ({det.assigned.len()})" }
+                                    span { class: "mute", "Open work claimed by or assigned to {det.agent.id}" }
                                 }
                                 if det.assigned.is_empty() && det.claimed.is_empty() {
                                     EmptyState { icon: "check".to_owned(), title: "No open work".to_owned() }
                                 } else {
                                     div { class: "jira-list-box",
-                                        for t in det.assigned.iter() {
+                                        for t in det.claimed.iter() {
+                                            {
+                                                let ko = t.key_text.clone();
+                                                let k_rel = t.key_text.clone();
+                                                let tr_rel = transport.clone();
+                                                let ttl_lbl = format_ttl_remaining(t.claim_expires_at.as_deref());
+                                                rsx! {
+                                                    div {
+                                                        class: "jira-backlog-row",
+                                                        onclick: move |_| on_open.call(ko.clone()),
+                                                        span { class: "desk-lease-pill compact",
+                                                            span { class: "desk-lease-dot" }
+                                                            "LEASE · {ttl_lbl}"
+                                                        }
+                                                        IssueTypeIcon { kind: t.kind.clone(), size: 15 }
+                                                        span { class: "jira-row-key", "{t.key_text}" }
+                                                        span { class: "jira-row-title", "{t.title}" }
+                                                        if let Some(ref br) = t.claim_branch {
+                                                            if !br.is_empty() {
+                                                                span { class: "jira-dev-pill", "{br}" }
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "jira-link-btn",
+                                                            style: "font-size: var(--site-font-tiny);",
+                                                            onclick: move |ev| {
+                                                                ev.stop_propagation();
+                                                                let tr = tr_rel.clone();
+                                                                let k = k_rel.clone();
+                                                                spawn(async move {
+                                                                    match tr
+                                                                        .request_json(
+                                                                            "POST",
+                                                                            &format!("/bff/v1/desk/tickets/{k}/release"),
+                                                                            Some(json!({ "force": true })),
+                                                                        )
+                                                                        .await
+                                                                    {
+                                                                        Ok(_) => {
+                                                                            on_refresh.call(());
+                                                                            on_flash.call(Flash::success(format!("Released lease on {k}")));
+                                                                        }
+                                                                        Err(e) => on_flash.call(Flash::error(e.message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Release"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        for t in det.assigned.iter().filter(|a| !det.claimed.iter().any(|c| c.id == a.id)) {
                                             {
                                                 let ko = t.key_text.clone();
                                                 rsx! {
@@ -481,6 +537,28 @@ pub fn AgentsView(
                                                         StatusLozenge { name: t.state_name.clone(), category: t.state_category.clone() }
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !det.recent_activity.is_empty() {
+                            div { class: "jira-sum-card", style: "margin-top: var(--s3);",
+                                div { class: "jira-sum-card-head",
+                                    h3 { "Recent Activity ({det.recent_activity.len()})" }
+                                    span { class: "mute", "Latest actions recorded by {det.agent.id}" }
+                                }
+                                div { class: "jira-list-box",
+                                    for ev in det.recent_activity.iter().take(15) {
+                                        div { class: "jira-backlog-row",
+                                            span { class: "chip", "{ev.action}" }
+                                            span { class: "jira-row-title mute", style: "font-family: var(--site-code-font); font-size: var(--site-font-tiny);",
+                                                "{ev.detail_json}"
+                                            }
+                                            span { class: "mute", style: "font-size: var(--site-font-tiny);",
+                                                "{ev.created_at.get(..19).unwrap_or(&ev.created_at).replace('T', \" \")}"
                                             }
                                         }
                                     }

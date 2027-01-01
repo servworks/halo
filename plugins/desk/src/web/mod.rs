@@ -226,7 +226,7 @@ fn DeskView(
     let mut new_proj_account = use_signal(String::new);
     let mut new_proj_repo = use_signal(String::new);
     let mut new_proj_url = use_signal(String::new);
-    let mut new_proj_storage = use_signal(|| "local".to_owned());
+    let mut new_proj_storage = use_signal(|| "git".to_owned());
     let mut new_proj_git_ref = use_signal(|| "refs/desk/state".to_owned());
     let mut discovered_repos = use_signal(Vec::<GitRepoOption>::new);
     let mut discovery_auth = use_signal(|| false);
@@ -394,10 +394,14 @@ fn DeskView(
     }));
 
     let tr_repos = transport.clone();
-    use_effect(move || {
-        let _tick = reload_seq();
+    let on_new_project_tab = active_tab == "new-project";
+    use_effect(use_reactive((&on_new_project_tab,), move |(on_new_tab,)| {
+        let need_repos = on_new_tab || projects().is_empty();
         let prov = new_proj_provider();
         let acct = new_proj_account();
+        if !need_repos {
+            return;
+        }
         let tr = tr_repos.clone();
         spawn(async move {
             if prov == "git" {
@@ -425,13 +429,14 @@ fn DeskView(
             }
             repos_loading.set(false);
         });
-    });
+    }));
 
     let tr_data = transport.clone();
-    use_effect(move || {
+    let apply_dql = matches!(active_tab.as_str(), "filters" | "issues");
+    use_effect(use_reactive((&apply_dql,), move |(use_dql,)| {
         let _tick = reload_seq();
         let proj = active_project();
-        let q = dql_query();
+        let q = if use_dql { dql_query() } else { String::new() };
         let tr = tr_data.clone();
         spawn(async move {
             if let Ok(v) = tr.request_json("GET", "/bff/v1/desk/inbox", None).await
@@ -499,7 +504,7 @@ fn DeskView(
                 triage.set(list);
             }
         });
-    });
+    }));
 
     let tr_detail = transport.clone();
     use_effect(move || {
@@ -627,7 +632,9 @@ fn DeskView(
                     div { SkeletonRows { count: 6 } }
                 }
             }
-        } else if top_view == "new-project" || (projects().is_empty() && top_view != "projects") {
+        } else if top_view == "new-project"
+            || (projects().is_empty() && top_view != "projects" && proj_view != "settings")
+        {
             div { class: "jira-page",
                 div { class: "jira-page-head",
                     div {
@@ -834,23 +841,23 @@ fn DeskView(
                                         div { class: "desk-choices",
                                             button {
                                                 r#type: "button",
-                                                class: if new_proj_storage() == "local" { "desk-choice on" } else { "desk-choice" },
-                                                onclick: move |_| new_proj_storage.set("local".into()),
-                                                span { class: "desk-choice-head",
-                                                    Icon { name: "database".to_owned(), size: 15 }
-                                                    "Local Desk Database"
-                                                }
-                                                span { class: "desk-choice-desc", "Issues live in Desk SQLite and link to Veco commits, PRs, Cast builds, and Bank releases." }
-                                            }
-                                            button {
-                                                r#type: "button",
                                                 class: if new_proj_storage() == "git" { "desk-choice on" } else { "desk-choice" },
                                                 onclick: move |_| new_proj_storage.set("git".into()),
                                                 span { class: "desk-choice-head",
                                                     Icon { name: "branch".to_owned(), size: 15 }
                                                     "Store inside .git (refs/desk/state)"
                                                 }
-                                                span { class: "desk-choice-desc", "Commits issues as JSON onto an orphan Git ref inside the repo without touching main." }
+                                                span { class: "desk-choice-desc", "Default: commits issues as JSON onto an orphan Git ref inside the repo without touching main." }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: if new_proj_storage() == "local" { "desk-choice on" } else { "desk-choice" },
+                                                onclick: move |_| new_proj_storage.set("local".into()),
+                                                span { class: "desk-choice-head",
+                                                    Icon { name: "database".to_owned(), size: 15 }
+                                                    "Local Desk Database Only"
+                                                }
+                                                span { class: "desk-choice-desc", "Issues live in Desk SQLite only and link to Veco commits, PRs, Cast builds, and Bank releases." }
                                             }
                                         }
                                     }

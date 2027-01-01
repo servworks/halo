@@ -121,6 +121,18 @@ pub fn PlansView(
     let mut upload_pinned = use_signal(|| true);
     let mut preview_artifact = use_signal(|| Option::<ArtifactPreview>::None);
 
+    // Add Task to Plan modal state
+    let mut show_add_task = use_signal(|| false);
+    let mut add_task_title = use_signal(String::new);
+    let mut add_task_kind = use_signal(|| "task".to_owned());
+    let mut add_task_prio = use_signal(|| "medium".to_owned());
+    let mut add_task_epic = use_signal(String::new);
+    let mut add_task_deps = use_signal(String::new);
+    let mut add_task_assignee = use_signal(String::new);
+    let mut add_task_files = use_signal(String::new);
+    let mut add_task_group = use_signal(String::new);
+    let mut add_task_busy = use_signal(|| false);
+
     // Apply Plan TOML modal state
     let mut show_apply_modal = use_signal(|| false);
     let mut apply_raw = use_signal(String::new);
@@ -238,6 +250,26 @@ pub fn PlansView(
         })
         .collect();
 
+    use_effect(move || {
+        let hf = horizon_filter();
+        let all = plans();
+        let cur = selected_plan_key.peek().clone();
+        let matching: Vec<&PlanListItem> = all
+            .iter()
+            .filter(|item| hf == "all" || item.plan.plan_horizon == hf)
+            .collect();
+        let cur_in_matching = !cur.is_empty() && matching.iter().any(|p| p.plan.key_text == cur);
+        if !cur_in_matching {
+            let next = matching
+                .first()
+                .map(|p| p.plan.key_text.clone())
+                .unwrap_or_default();
+            if cur != next {
+                selected_plan_key.set(next);
+            }
+        }
+    });
+
     rsx! {
         div { class: "desk-plans-wrap",
             div { class: "tb", style: "margin-bottom: 4px;",
@@ -246,6 +278,8 @@ pub fn PlansView(
                         ("all", "All plans"),
                         ("short_term", "Short-term"),
                         ("long_term", "Long-term"),
+                        ("milestone", "Milestone"),
+                        ("sprint", "Sprint"),
                     ] {
                         button {
                             r#type: "button",
@@ -439,6 +473,13 @@ pub fn PlansView(
                                         }
                                     }
                                     div { class: "desk-plans-head-actions",
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            onclick: move |_| show_add_task.set(true),
+                                            Icon { name: "plus".to_owned(), size: 13 }
+                                            "Add Task"
+                                        }
                                         button {
                                             r#type: "button",
                                             class: "btn primary sm",
@@ -912,6 +953,13 @@ pub fn PlansView(
                                                                             }
                                                                         }
                                                                         div { class: "desk-wave-card-title", "{tk.title}" }
+                                                                        if let Some(ref asg) = tk.assignee {
+                                                                            if !asg.trim().is_empty() {
+                                                                                div { class: "mute", style: "font-size: var(--site-font-tiny); margin-bottom: 4px;",
+                                                                                    "@{asg}"
+                                                                                }
+                                                                            }
+                                                                        }
 
                                                                         if !dep_edges.is_empty() {
                                                                             div { class: "desk-wave-deps",
@@ -988,7 +1036,7 @@ pub fn PlansView(
                                                                                                 .request_json(
                                                                                                     "POST",
                                                                                                     &format!("/bff/v1/desk/tickets/{k}/claim"),
-                                                                                                    Some(json!({ "agent_id": "web-ui", "ttl_seconds": 1800 })),
+                                                                                                    Some(json!({ "ttl_seconds": 1800 })),
                                                                                                 )
                                                                                                 .await
                                                                                             {
@@ -1766,6 +1814,201 @@ pub fn PlansView(
                 }
             }
 
+            if show_add_task() {
+                if let Some(detail) = plan_detail() {
+                    {
+                        let pkey = detail.plan.key_text.clone();
+                        let epics = detail.epics.clone();
+                        rsx! {
+                            ModalLayer {
+                                label: format!("Add task to {pkey}"),
+                                on_close: move |_| show_add_task.set(false),
+                                div {
+                                    class: "jira-create-modal",
+                                    onclick: move |e| e.stop_propagation(),
+                                    div { class: "jira-create-head",
+                                        h2 { "Add task to {pkey}" }
+                                        button {
+                                            r#type: "button",
+                                            class: "iconbtn",
+                                            onclick: move |_| show_add_task.set(false),
+                                            "×"
+                                        }
+                                    }
+                                    div { class: "jira-create-body",
+                                        div { class: "desk-field",
+                                            label { "Task Title *" }
+                                            input {
+                                                autofocus: true,
+                                                placeholder: "e.g. Implement git-sync retry backoff",
+                                                value: "{add_task_title}",
+                                                oninput: move |e| add_task_title.set(e.value()),
+                                            }
+                                        }
+                                        div { class: "jira-create-grid-2",
+                                            div { class: "desk-field",
+                                                label { "Type" }
+                                                select {
+                                                    value: "{add_task_kind}",
+                                                    onchange: move |e| add_task_kind.set(e.value()),
+                                                    option { value: "task", "Task" }
+                                                    option { value: "todo", "Todo" }
+                                                    option { value: "gap", "Gap" }
+                                                    option { value: "bug", "Bug" }
+                                                    option { value: "story", "Story" }
+                                                    option { value: "epic", "Epic" }
+                                                    option { value: "chore", "Chore" }
+                                                }
+                                            }
+                                            div { class: "desk-field",
+                                                label { "Priority" }
+                                                select {
+                                                    value: "{add_task_prio}",
+                                                    onchange: move |e| add_task_prio.set(e.value()),
+                                                    option { value: "urgent", "Urgent" }
+                                                    option { value: "high", "High" }
+                                                    option { value: "medium", "Medium" }
+                                                    option { value: "low", "Low" }
+                                                }
+                                            }
+                                        }
+                                        div { class: "jira-create-grid-2",
+                                            div { class: "desk-field",
+                                                label { "Epic (optional)" }
+                                                select {
+                                                    value: "{add_task_epic}",
+                                                    onchange: move |e| add_task_epic.set(e.value()),
+                                                    option { value: "", "Direct child of plan" }
+                                                    for ep in &epics {
+                                                        option { value: "{ep.key_text}", "{ep.key_text} — {ep.title}" }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "desk-field",
+                                                label { "Assignee / Agent" }
+                                                input {
+                                                    placeholder: "e.g. agent15",
+                                                    value: "{add_task_assignee}",
+                                                    oninput: move |e| add_task_assignee.set(e.value()),
+                                                }
+                                            }
+                                        }
+                                        div { class: "jira-create-grid-2",
+                                            div { class: "desk-field",
+                                                label { "Depends On (comma-separated keys)" }
+                                                input {
+                                                    placeholder: "e.g. DESK-12, DESK-14",
+                                                    value: "{add_task_deps}",
+                                                    oninput: move |e| add_task_deps.set(e.value()),
+                                                }
+                                            }
+                                            div { class: "desk-field",
+                                                label { "Conflict Group" }
+                                                input {
+                                                    placeholder: "e.g. db-schema",
+                                                    value: "{add_task_group}",
+                                                    oninput: move |e| add_task_group.set(e.value()),
+                                                }
+                                            }
+                                        }
+                                        div { class: "desk-field",
+                                            label { "Target Files (comma-separated globs/paths)" }
+                                            input {
+                                                placeholder: "e.g. src/server/tickets.rs, src/client/ticket.rs",
+                                                value: "{add_task_files}",
+                                                oninput: move |e| add_task_files.set(e.value()),
+                                            }
+                                        }
+                                    }
+                                    div { class: "jira-create-foot",
+                                        div {}
+                                        div { class: "jira-create-actions",
+                                            button {
+                                                r#type: "button",
+                                                class: "btn ghost",
+                                                onclick: move |_| show_add_task.set(false),
+                                                "Cancel"
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "btn primary",
+                                                disabled: add_task_busy() || add_task_title().trim().is_empty(),
+                                                onclick: {
+                                                    let tr = transport.clone();
+                                                    let pkey = pkey.clone();
+                                                    move |_| {
+                                                        let title = add_task_title().trim().to_owned();
+                                                        if title.is_empty() {
+                                                            return;
+                                                        }
+                                                        let kind = add_task_kind();
+                                                        let prio = add_task_prio();
+                                                        let epic = add_task_epic().trim().to_owned();
+                                                        let asg = add_task_assignee().trim().to_owned();
+                                                        let grp = add_task_group().trim().to_owned();
+                                                        let deps: Vec<String> = add_task_deps()
+                                                            .split(',')
+                                                            .map(|s| s.trim().to_owned())
+                                                            .filter(|s| !s.is_empty())
+                                                            .collect();
+                                                        let files: Vec<String> = add_task_files()
+                                                            .split(',')
+                                                            .map(|s| s.trim().to_owned())
+                                                            .filter(|s| !s.is_empty())
+                                                            .collect();
+                                                        let tr = tr.clone();
+                                                        let pkey = pkey.clone();
+                                                        add_task_busy.set(true);
+                                                        spawn(async move {
+                                                            match tr
+                                                                .request_json(
+                                                                    "POST",
+                                                                    &format!("/bff/v1/desk/plans/{pkey}/tasks"),
+                                                                    Some(json!({
+                                                                        "title": title,
+                                                                        "kind": kind,
+                                                                        "priority": prio,
+                                                                        "epic": if epic.is_empty() { None } else { Some(epic) },
+                                                                        "assignee": if asg.is_empty() { None } else { Some(asg) },
+                                                                        "conflict_group": if grp.is_empty() { None } else { Some(grp) },
+                                                                        "depends_on": deps,
+                                                                        "target_files": files,
+                                                                    })),
+                                                                )
+                                                                .await
+                                                            {
+                                                                Ok(v) => {
+                                                                    add_task_busy.set(false);
+                                                                    let tk = v["key_text"].as_str().unwrap_or("task");
+                                                                    add_task_title.set(String::new());
+                                                                    add_task_epic.set(String::new());
+                                                                    add_task_deps.set(String::new());
+                                                                    add_task_assignee.set(String::new());
+                                                                    add_task_files.set(String::new());
+                                                                    add_task_group.set(String::new());
+                                                                    show_add_task.set(false);
+                                                                    on_refresh.call(());
+                                                                    on_flash.call(Flash::success(format!("Added {tk} to {pkey}")));
+                                                                }
+                                                                Err(e) => {
+                                                                    add_task_busy.set(false);
+                                                                    on_flash.call(Flash::error(e.message));
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                                if add_task_busy() { "Adding…" } else { "Add Task" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if show_create_plan() {
                 ModalLayer {
                     label: "Create plan".to_owned(),
@@ -1945,6 +2188,11 @@ fn PlanTreeTaskRow(
             }
             span { class: "jira-row-title", "{task.title}" }
             div { class: "desk-tree-task-meta",
+                if let Some(ref asg) = task.assignee {
+                    if !asg.trim().is_empty() {
+                        span { class: "chip", title: "Assignee", "@{asg}" }
+                    }
+                }
                 if claimed {
                     span { class: "desk-lease-pill compact",
                         span { class: "desk-lease-dot" }

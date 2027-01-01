@@ -611,6 +611,8 @@ pub fn BoardView(
                                                             value: "{quick_add_kind}",
                                                             onchange: move |e| quick_add_kind.set(e.value()),
                                                             option { value: "task", "Task" }
+                                                            option { value: "todo", "Todo" }
+                                                            option { value: "gap", "Gap" }
                                                             option { value: "story", "Story" }
                                                             option { value: "bug", "Bug" }
                                                             option { value: "epic", "Epic" }

@@ -414,6 +414,8 @@ pub fn BacklogView(
                                                 value: "{quick_kind}",
                                                 onchange: move |e| quick_kind.set(e.value()),
                                                 option { value: "task", "Task" }
+                                                option { value: "todo", "Todo" }
+                                                option { value: "gap", "Gap" }
                                                 option { value: "story", "Story" }
                                                 option { value: "bug", "Bug" }
                                             }
@@ -620,6 +622,8 @@ pub fn BacklogView(
                                 value: "{quick_kind}",
                                 onchange: move |e| quick_kind.set(e.value()),
                                 option { value: "task", "Task" }
+                                option { value: "todo", "Todo" }
+                                option { value: "gap", "Gap" }
                                 option { value: "story", "Story" }
                                 option { value: "bug", "Bug" }
                                 option { value: "epic", "Epic" }
@@ -1157,6 +1161,42 @@ pub fn CodeView(
     on_refresh: EventHandler<()>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
+    let mut git_state = use_signal(|| Option::<crate::protocol::GitStateSummary>::None);
+    let mut syncing = use_signal(|| false);
+
+    let proj_key_eff = project.as_ref().map(|p| p.key.clone()).unwrap_or_default();
+    let is_git_eff = project
+        .as_ref()
+        .is_some_and(|p| p.effective_storage_mode() == "git");
+    let sync_sha_eff = project
+        .as_ref()
+        .and_then(|p| p.last_git_sync_sha.clone())
+        .unwrap_or_default();
+    let tr_gs = transport.clone();
+    use_effect(use_reactive(
+        (&proj_key_eff, &is_git_eff, &sync_sha_eff),
+        move |(pk, is_git, _sha)| {
+            let tr = tr_gs.clone();
+            spawn(async move {
+                if pk.is_empty() || !is_git {
+                    git_state.set(None);
+                    return;
+                }
+                if let Ok(v) = tr
+                    .request_json(
+                        "GET",
+                        &format!("/bff/v1/desk/projects/{pk}/git-state"),
+                        None,
+                    )
+                    .await
+                    && let Ok(gs) = serde_json::from_value::<crate::protocol::GitStateSummary>(v)
+                {
+                    git_state.set(Some(gs));
+                }
+            });
+        },
+    ));
+
     let linked: Vec<(TicketSummary, crate::protocol::DevLink)> = tickets
         .into_iter()
         .flat_map(|t| {
@@ -1168,68 +1208,141 @@ pub fn CodeView(
     rsx! {
         div { class: "desk-stack",
             if let Some(p) = project {
-                section { class: "set",
-                    h3 {
-                        "Connected Repository"
-                        span { class: "note", "{p.git_provider}" }
-                        div { class: "actions",
-                            if p.effective_storage_mode() == "git" {
-                                button {
-                                    r#type: "button",
-                                    class: "btn ghost sm",
-                                    onclick: {
-                                        let tr = transport.clone();
-                                        let pk = p.key.clone();
-                                        move |_| {
-                                            let tr = tr.clone();
-                                            let pk = pk.clone();
-                                            spawn(async move {
-                                                match tr.request_json("POST", &format!("/bff/v1/desk/projects/{pk}/git/sync"), Some(json!({}))).await {
-                                                    Ok(_) => {
-                                                        on_refresh.call(());
-                                                        on_flash.call(Flash::success("Synced .git state"));
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
+                {
+                    let gs = git_state();
+                    let sync_err = p
+                        .last_git_sync_error
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            gs.as_ref()
+                                .and_then(|g| g.last_git_sync_error.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                        })
+                        .map(str::to_owned);
+                    let sync_at = p
+                        .last_git_sync_at
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            gs.as_ref()
+                                .and_then(|g| g.last_git_sync_at.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                        })
+                        .map(str::to_owned);
+                    let commit_sha = p
+                        .last_git_sync_sha
+                        .clone()
+                        .or_else(|| gs.as_ref().and_then(|g| g.commit_sha.clone()));
+                    let file_count = gs.as_ref().map(|g| g.ticket_files.len());
+
+                    rsx! {
+                        section { class: "set",
+                            h3 {
+                                "Connected Repository"
+                                span { class: "note", "{p.git_provider}" }
+                                div { class: "actions",
+                                    if p.effective_storage_mode() == "git" {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn ghost sm",
+                                            disabled: syncing(),
+                                            onclick: {
+                                                let tr = transport.clone();
+                                                let pk = p.key.clone();
+                                                move |_| {
+                                                    let tr = tr.clone();
+                                                    let pk = pk.clone();
+                                                    syncing.set(true);
+                                                    spawn(async move {
+                                                        match tr
+                                                            .request_json(
+                                                                "POST",
+                                                                &format!("/bff/v1/desk/projects/{pk}/git-sync"),
+                                                                None,
+                                                            )
+                                                            .await
+                                                        {
+                                                            Ok(v) => {
+                                                                syncing.set(false);
+                                                                on_refresh.call(());
+                                                                let pushed = v["pushed"].as_bool().unwrap_or(false);
+                                                                let note = v["push_note"].as_str().unwrap_or("");
+                                                                if !pushed && !note.is_empty() {
+                                                                    on_flash.call(Flash::error(format!(
+                                                                        "Synced locally, push failed: {note}"
+                                                                    )));
+                                                                } else {
+                                                                    on_flash.call(Flash::success("Synced .git state"));
+                                                                }
+                                                            }
+                                                            Err(e) => {
+                                                                syncing.set(false);
+                                                                on_flash.call(Flash::error(e.message));
+                                                            }
+                                                        }
+                                                    });
                                                 }
-                                            });
+                                            },
+                                            if syncing() { "Syncing…" } else { "Sync .git now" }
                                         }
-                                    },
-                                    "Sync .git now"
-                                }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "btn ghost sm",
-                                onclick: move |_| on_settings.call(()),
-                                "Repository settings"
-                            }
-                        }
-                    }
-                    div {
-                        div { class: "jira-code-meta",
-                            div {
-                                span { class: "mute", "Repository" }
-                                strong { style: "font-family: var(--site-code-font);",
-                                    "{p.repo_binding.clone().unwrap_or_else(|| \"Unbound\".into())}"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn ghost sm",
+                                        onclick: move |_| on_settings.call(()),
+                                        "Repository settings"
+                                    }
                                 }
                             }
                             div {
-                                span { class: "mute", "Storage mode" }
-                                Badge {
-                                    label: if p.effective_storage_mode() == "git" { p.git_ref.clone() } else { "Local SQLite".to_owned() },
-                                    tone: if p.effective_storage_mode() == "git" { StatusTone::Ok } else { StatusTone::None },
+                                if let Some(ref err) = sync_err {
+                                    div { class: "flash bad", style: "margin-bottom: var(--s3);",
+                                        span { "Last .git sync error: {err}" }
+                                    }
                                 }
-                            }
-                            if let Some(ref sha) = p.last_git_sync_sha {
-                                div {
-                                    span { class: "mute", "Last synced commit" }
-                                    code { "{sha}" }
-                                }
-                            }
-                            if let Some(ref url) = p.repo_url {
-                                div {
-                                    span { class: "mute", "Clone URL" }
-                                    code { "{url}" }
+                                div { class: "jira-code-meta",
+                                    div {
+                                        span { class: "mute", "Repository" }
+                                        strong { style: "font-family: var(--site-code-font);",
+                                            "{p.repo_binding.clone().unwrap_or_else(|| \"Unbound\".into())}"
+                                        }
+                                    }
+                                    div {
+                                        span { class: "mute", "Storage mode" }
+                                        Badge {
+                                            label: if p.effective_storage_mode() == "git" { p.git_ref.clone() } else { "Local SQLite".to_owned() },
+                                            tone: if p.effective_storage_mode() == "git" {
+                                                if sync_err.is_some() { StatusTone::Warn } else { StatusTone::Ok }
+                                            } else {
+                                                StatusTone::None
+                                            },
+                                        }
+                                    }
+                                    if let Some(ref sha) = commit_sha {
+                                        div {
+                                            span { class: "mute", "Last synced commit" }
+                                            code { "{sha}" }
+                                        }
+                                    }
+                                    if let Some(ref at) = sync_at {
+                                        div {
+                                            span { class: "mute", "Last synced at" }
+                                            span { "{at.get(..19).unwrap_or(at).replace('T', \" \")}" }
+                                        }
+                                    }
+                                    if let Some(n) = file_count {
+                                        div {
+                                            span { class: "mute", "Tracked files in ref" }
+                                            strong { "{n} files" }
+                                        }
+                                    }
+                                    if let Some(ref url) = p.repo_url {
+                                        div {
+                                            span { class: "mute", "Clone URL" }
+                                            code { "{url}" }
+                                        }
+                                    }
                                 }
                             }
                         }
