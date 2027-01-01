@@ -35,6 +35,7 @@ struct FolderNode {
     children: BTreeMap<String, FolderNode>,
     repo_count: usize,
     direct_count: usize,
+    has_repo: bool,
 }
 
 fn split_ns(path: &str) -> Vec<&str> {
@@ -49,8 +50,9 @@ fn build_folder_tree(root: &str, folders: &[GitFolder], repos: &[&GitRepoSummary
         name: root.to_owned(),
         path: String::new(),
         children: BTreeMap::new(),
-        repo_count: repos.len(),
+        repo_count: repos.iter().filter(|r| !r.is_root_repo).count(),
         direct_count: 0,
+        has_repo: repos.iter().any(|r| r.full_name.eq_ignore_ascii_case(root)),
     };
 
     for f in folders {
@@ -73,11 +75,27 @@ fn build_folder_tree(root: &str, folders: &[GitFolder], repos: &[&GitRepoSummary
                     ..Default::default()
                 });
         }
+        if f.has_repo {
+            cur.has_repo = true;
+        }
     }
 
     for r in repos {
-        if !root_owner_of(&r.owner).eq_ignore_ascii_case(root) {
+        if !super::repo_root_owner(r).eq_ignore_ascii_case(root) {
             continue;
+        }
+        if r.is_root_repo || r.full_name.eq_ignore_ascii_case(root) {
+            tree.has_repo = true;
+            continue;
+        }
+        if let Some(rel_full) = r
+            .full_name
+            .trim_matches('/')
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            && let Some(node) = find_folder_node_mut(&mut tree, rel_full)
+        {
+            node.has_repo = true;
         }
         let sub = folder_subpath_of(&r.owner);
         if sub.is_empty() {
@@ -105,6 +123,19 @@ fn build_folder_tree(root: &str, folders: &[GitFolder], repos: &[&GitRepoSummary
     }
 
     tree
+}
+
+fn find_folder_node_mut<'a>(tree: &'a mut FolderNode, subpath: &str) -> Option<&'a mut FolderNode> {
+    let mut cur = tree;
+    for seg in split_ns(subpath) {
+        let key = cur
+            .children
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(seg))
+            .cloned()?;
+        cur = cur.children.get_mut(&key)?;
+    }
+    Some(cur)
 }
 
 fn find_folder_node<'a>(tree: &'a FolderNode, subpath: &str) -> Option<&'a FolderNode> {
@@ -306,10 +337,15 @@ fn render_repo_flex_row(
                                 span { class: "repo-path-prefix", "{rel_sub}/" }
                             }
                             b { "{r.name}" }
-                        } else {
+                        } else if !r.owner.trim().is_empty() {
                             span { class: "repo-path-prefix", "{r.owner}/" }
                             b { "{r.name}" }
+                        } else {
+                            b { "{r.name}" }
                         }
+                    }
+                    if r.is_root_repo {
+                        Badge { label: "root".to_owned(), tone: StatusTone::None }
                     }
                     if has_badges {
                         span { class: "tag-list",
@@ -424,6 +460,8 @@ fn NamespaceMainPane(
     let mut new_repo_tpl = use_signal(String::new);
     let mut new_repo_branch = use_signal(|| "main".to_owned());
     let mut new_repo_priv = use_signal(|| false);
+    let mut init_busy = use_signal(|| false);
+    let mut container_tree = use_signal(|| Option::<(String, crate::protocol::RepoTreeView)>::None);
 
     use_effect(use_reactive((&root,), move |(next_root,)| {
         if *new_repo_owner.peek() != next_root {
@@ -434,7 +472,7 @@ fn NamespaceMainPane(
     let root_repos: Vec<&GitRepoSummary> = ov
         .repos
         .iter()
-        .filter(|r| root_owner_of(&r.owner).eq_ignore_ascii_case(&root))
+        .filter(|r| super::repo_root_owner(r).eq_ignore_ascii_case(&root))
         .collect();
     let tree = build_folder_tree(&root, &ov.folders, &root_repos);
     let clean_active = active_folder.trim_matches('/').to_owned();
@@ -453,10 +491,59 @@ fn NamespaceMainPane(
         format!("{root}/{clean_active}")
     };
 
+    let container_repo: Option<&GitRepoSummary> = root_repos
+        .iter()
+        .copied()
+        .find(|r| r.full_name.eq_ignore_ascii_case(&full_display));
+
+    let cr_full = container_repo
+        .map(|r| r.full_name.clone())
+        .unwrap_or_default();
+    let cr_branch = container_repo
+        .map(|r| {
+            if r.default_branch.trim().is_empty() {
+                "main".to_owned()
+            } else {
+                r.default_branch.clone()
+            }
+        })
+        .unwrap_or_default();
+    let tr_readme = transport.clone();
+    use_effect(use_reactive(
+        (&cr_full, &cr_branch),
+        move |(repo_name, br)| {
+            if repo_name.is_empty() {
+                container_tree.set(None);
+                return;
+            }
+            if container_tree
+                .peek()
+                .as_ref()
+                .is_some_and(|(k, _)| k.eq_ignore_ascii_case(&repo_name))
+            {
+                return;
+            }
+            let client = tr_readme.clone();
+            spawn(async move {
+                let st = store.peek().clone();
+                match st.fetch_tree(&client, &repo_name, Some(&br), "").await {
+                    Ok(tv) => container_tree.set(Some((repo_name, tv))),
+                    Err(_) => container_tree.set(None),
+                }
+            });
+        },
+    ));
+
     let in_scope_all: Vec<&GitRepoSummary> = root_repos
         .iter()
         .copied()
         .filter(|r| {
+            if r.full_name.eq_ignore_ascii_case(&full_display) {
+                return false;
+            }
+            if r.is_root_repo {
+                return false;
+            }
             if clean_active.is_empty() {
                 return true;
             }
@@ -468,7 +555,17 @@ fn NamespaceMainPane(
     let in_scope_direct: Vec<&GitRepoSummary> = root_repos
         .iter()
         .copied()
-        .filter(|r| folder_subpath_of(&r.owner).eq_ignore_ascii_case(&clean_active))
+        .filter(|r| {
+            !r.is_root_repo
+                && !r.full_name.eq_ignore_ascii_case(&full_display)
+                && folder_subpath_of(&r.owner).eq_ignore_ascii_case(&clean_active)
+        })
+        .collect();
+
+    let direct_folder_repo_paths: std::collections::HashSet<String> = direct_folders
+        .iter()
+        .filter(|f| f.has_repo)
+        .map(|f| format!("{root}/{}", f.path).to_ascii_lowercase())
         .collect();
 
     let pool = if depth() == "direct" {
@@ -481,6 +578,11 @@ fn NamespaceMainPane(
         .iter()
         .copied()
         .filter(|r| {
+            if q_low.is_empty()
+                && direct_folder_repo_paths.contains(&r.full_name.to_ascii_lowercase())
+            {
+                return false;
+            }
             q_low.is_empty()
                 || r.full_name.to_ascii_lowercase().contains(&q_low)
                 || r.description.to_ascii_lowercase().contains(&q_low)
@@ -636,6 +738,50 @@ fn NamespaceMainPane(
                         onclick: move |_| open_drawer.set(Some("folder".to_owned())),
                         Icon { name: "folder".to_owned(), size: 14 }
                         span { "New folder" }
+                    }
+                    if container_repo.is_none() {
+                        {
+                            let init_target = full_display.clone();
+                            let c = transport.clone();
+                            rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    disabled: init_busy(),
+                                    title: "Initialize Git repository at {init_target}.git",
+                                    onclick: move |_| {
+                                        let target = init_target.clone();
+                                        let client = c.clone();
+                                        init_busy.set(true);
+                                        spawn(async move {
+                                            let req = CreateRepoReq {
+                                                owner: String::new(),
+                                                name: String::new(),
+                                                container_path: Some(target.clone()),
+                                                description: String::new(),
+                                                private: false,
+                                                template: None,
+                                                default_branch: Some("main".to_owned()),
+                                            };
+                                            let mut st = store.read().clone();
+                                            match st.create_repo(&client, req).await {
+                                                Ok(r) => {
+                                                    init_busy.set(false);
+                                                    on_flash.call(Flash::success(r.message));
+                                                }
+                                                Err(e) => {
+                                                    init_busy.set(false);
+                                                    on_flash.call(Flash::error(e.message));
+                                                }
+                                            }
+                                            store.set(st);
+                                        });
+                                    },
+                                    Icon { name: "repo".to_owned(), size: 14 }
+                                    span { if init_busy() { "Initializing…" } else { "Init repo" } }
+                                }
+                            }
+                        }
                     }
                     {
                         let cf = clean_active.clone();
@@ -903,6 +1049,7 @@ fn NamespaceMainPane(
                                         let req = CreateRepoReq {
                                             owner,
                                             name: new_repo_name().trim().to_owned(),
+                                            container_path: None,
                                             description: new_repo_desc().trim().to_owned(),
                                             private: new_repo_priv(),
                                             template: Some(new_repo_tpl().trim().to_owned())
@@ -953,6 +1100,13 @@ fn NamespaceMainPane(
                     }
                 }
                 div { class: "stack",
+                    if container_repo.is_some() {
+                        div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                            "Attached repository "
+                            code { "{full_display}.git" }
+                            " will move with this folder."
+                        }
+                    }
                     div { class: "fields",
                         label { "new folder path" }
                         input {
@@ -998,12 +1152,120 @@ fn NamespaceMainPane(
             }
         }
 
+        // Attached Container Repository Strip
+        if let Some(cr) = container_repo {
+            {
+                let cr_name = cr.full_name.clone();
+                let cr_code = cr_name.clone();
+                let cr_commits = cr_name.clone();
+                let cr_issues = cr_name.clone();
+                let cr_settings = cr_name.clone();
+                let tr_code = transport.clone();
+                let tr_commits = transport.clone();
+                let tr_issues = transport.clone();
+                let tr_settings = transport.clone();
+                let ssh_url = format!("git@veco.bresilla.com:{cr_name}.git");
+                let https_url = format!("https://veco.bresilla.com/{cr_name}.git");
+                let ssh_copy = ssh_url.clone();
+                let https_copy = https_url.clone();
+                let br_label = if cr.default_branch.is_empty() {
+                    "main".to_owned()
+                } else {
+                    cr.default_branch.clone()
+                };
+                rsx! {
+                    div { class: "gbox", style: "margin-bottom:var(--s3)",
+                        div { class: "gbox-head", style: "flex-wrap:wrap;gap:8px",
+                            span { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                Icon { name: if cr.private { "lock".to_owned() } else { "repo".to_owned() }, size: 15 }
+                                strong { "{cr_name}.git" }
+                                span { class: "tag", "{br_label}" }
+                                if cr.private {
+                                    Badge { label: "private".to_owned(), tone: StatusTone::Warn }
+                                }
+                                if !cr.private && cr.radicle_published {
+                                    Badge { label: "radicle".to_owned(), tone: StatusTone::Ok }
+                                }
+                            }
+                            div { class: "inline-actions", style: "gap:6px;flex-wrap:wrap",
+                                code { style: "font-size:var(--site-font-tiny)", "{ssh_url}" }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    title: "Copy SSH clone URL",
+                                    onclick: move |_| copy_with_feedback(&ssh_copy, on_flash, "SSH URL copied"),
+                                    Icon { name: "copy".to_owned(), size: 12 }
+                                    span { "SSH" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    title: "Copy HTTPS clone URL",
+                                    onclick: move |_| copy_with_feedback(&https_copy, on_flash, "HTTPS URL copied"),
+                                    "HTTPS"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm primary",
+                                    onclick: move |_| open_repo_action(cr_code.clone(), RepoTab::Code, tr_code.clone(), store),
+                                    Icon { name: "code".to_owned(), size: 13 }
+                                    span { "Code" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    onclick: move |_| open_repo_action(cr_commits.clone(), RepoTab::Commits, tr_commits.clone(), store),
+                                    "Commits"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "gbtn sm ghost",
+                                    onclick: move |_| open_repo_action(cr_issues.clone(), RepoTab::Issues, tr_issues.clone(), store),
+                                    "Issues"
+                                }
+                                if signed_in {
+                                    button {
+                                        r#type: "button",
+                                        class: "gbtn sm ghost",
+                                        onclick: move |_| open_repo_action(cr_settings.clone(), RepoTab::Settings, tr_settings.clone(), store),
+                                        "Settings"
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((loaded_for, tv)) = container_tree()
+                            && loaded_for.eq_ignore_ascii_case(&cr_name)
+                        {
+                            if let Some(html) = tv.readme_html {
+                                article {
+                                    class: "readme-body prose",
+                                    style: "padding:var(--s4)",
+                                    onmounted: move |_| halo_plugin::kit::document_mounted(),
+                                    dangerous_inner_html: "{html}"
+                                }
+                            } else if tv.entries.is_empty() {
+                                div { class: "gbox-body mute", style: "font-size:var(--site-font-tiny)",
+                                    "Empty container repository — push a "
+                                    code { "README.md" }
+                                    " or code to "
+                                    code { "{ssh_url}" }
+                                    " to populate this page."
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Subfolder quick-jump cards
         if !direct_folders.is_empty() && q_low.is_empty() {
             div { class: "ns-subgrid", aria_label: "Subfolders",
                 for child in &direct_folders {
                     {
                         let cpath = child.path.clone();
+                        let child_repo_full = format!("{root}/{cpath}");
+                        let child_has_repo = child.has_repo;
                         let sub_n = child.children.len();
                         let mut meta = format!(
                             "{} {}",
@@ -1018,6 +1280,7 @@ fn NamespaceMainPane(
                             ));
                         }
                         let sub_href = folder_href(&root, is_org, &cpath);
+                        let tr_sub = transport.clone();
                         rsx! {
                             a {
                                 class: "ns-subcard",
@@ -1028,8 +1291,26 @@ fn NamespaceMainPane(
                                 },
                                 span { class: "ns-subcard-icon", {file_icon(&child.name, true)} }
                                 span { class: "ns-subcard-body",
-                                    strong { class: "ns-subcard-name", "{child.name}" }
+                                    strong { class: "ns-subcard-name",
+                                        "{child.name}"
+                                        if child_has_repo {
+                                            span { class: "tag", style: "margin-left:6px;font-size:10px", ".git" }
+                                        }
+                                    }
                                     span { class: "ns-subcard-meta", "{meta}" }
+                                }
+                                if child_has_repo {
+                                    button {
+                                        r#type: "button",
+                                        class: "blob-icon-btn",
+                                        title: "Open repository {child_repo_full}.git",
+                                        onclick: move |ev| {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            open_repo_action(child_repo_full.clone(), RepoTab::Code, tr_sub.clone(), store);
+                                        },
+                                        Icon { name: "repo".to_owned(), size: 13 }
+                                    }
                                 }
                                 Icon { name: "chevron-right".to_owned(), size: 13, class: "ns-subcard-chev".to_owned() }
                             }
@@ -1729,6 +2010,7 @@ pub fn ExplorePage(
                                         let req = CreateRepoReq {
                                             owner,
                                             name: nr_name().trim().to_owned(),
+                                            container_path: None,
                                             description: nr_desc().trim().to_owned(),
                                             private: nr_priv(),
                                             template: Some(nr_tpl().trim().to_owned())
@@ -4438,18 +4720,27 @@ mod radicle_event_tests {
             root: "acme".to_owned(),
             path: "Infra/Nix".to_owned(),
             full_path: "acme/Infra/Nix".to_owned(),
+            has_repo: true,
         }];
+        let root_repo = GitRepoSummary {
+            is_root_repo: true,
+            owner: String::new(),
+            name: "acme".to_owned(),
+            full_name: "acme".to_owned(),
+            ..Default::default()
+        };
         let repo = GitRepoSummary {
             owner: "acme/Infra/Nix".to_owned(),
             name: "flake".to_owned(),
             full_name: "acme/Infra/Nix/flake".to_owned(),
             ..Default::default()
         };
-        let tree = build_folder_tree("acme", &folders, &[&repo]);
+        let tree = build_folder_tree("acme", &folders, &[&root_repo, &repo]);
+        assert!(tree.has_repo);
         assert!(find_folder_node(&tree, "Infra/Nix").is_some());
         assert_eq!(
-            find_folder_node(&tree, "infra/nix").map(|n| n.repo_count),
-            Some(1)
+            find_folder_node(&tree, "infra/nix").map(|n| (n.repo_count, n.has_repo)),
+            Some((1, true))
         );
         assert_eq!(
             find_folder_node(&tree, "INFRA/NIX").map(|n| n.path.as_str()),

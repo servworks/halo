@@ -156,6 +156,8 @@ pub struct GitUserSummary {
     #[serde(default)]
     pub gpg_keys: Vec<GpgKeyItem>,
     #[serde(default)]
+    pub has_repo: bool,
+    #[serde(default)]
     pub created_at: String,
 }
 
@@ -184,6 +186,8 @@ pub struct GitOrgSummary {
     pub members: Vec<String>,
     #[serde(default)]
     pub teams: Vec<OrgTeam>,
+    #[serde(default)]
+    pub has_repo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,6 +430,8 @@ pub struct GitFolder {
     pub root: String,
     pub path: String,
     pub full_path: String,
+    #[serde(default)]
+    pub has_repo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -858,6 +864,8 @@ pub struct GitRepoSummary {
     pub uuid: String,
     #[serde(default)]
     pub is_template: bool,
+    #[serde(default)]
+    pub is_root_repo: bool,
     pub owner: String,
     pub name: String,
     pub full_name: String,
@@ -2086,10 +2094,12 @@ pub struct VecoOverview {
     pub readyz: ReadyzInfo,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateRepoReq {
     pub owner: String,
     pub name: String,
+    #[serde(default)]
+    pub container_path: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]

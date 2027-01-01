@@ -4290,19 +4290,42 @@ impl VecoBackend {
                         continue;
                     }
                     let full = s(&entry, "path").trim_matches('/').to_owned();
+                    let entry_has_repo = entry
+                        .get("has_repo")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let derived = derive_folder_chain(&full);
                     let mut pushed_new = false;
-                    for f in derived {
+                    for mut f in derived {
                         let key = f.full_path.to_ascii_lowercase();
-                        if let std::collections::btree_map::Entry::Vacant(e) = seen.entry(key) {
-                            e.insert(f);
-                            pushed_new = true;
+                        if f.full_path.eq_ignore_ascii_case(&full) && entry_has_repo {
+                            f.has_repo = true;
+                        }
+                        match seen.entry(key) {
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                e.insert(f);
+                                pushed_new = true;
+                            }
+                            std::collections::btree_map::Entry::Occupied(mut e) => {
+                                if f.has_repo {
+                                    e.get_mut().has_repo = true;
+                                }
+                            }
                         }
                     }
                     if pushed_new && !full.is_empty() {
                         frontier.push((full, depth + 1));
                     }
                 }
+            }
+        }
+        let repo_paths: HashSet<String> = repos
+            .iter()
+            .map(|r| r.full_name.trim_matches('/').to_ascii_lowercase())
+            .collect();
+        for f in seen.values_mut() {
+            if repo_paths.contains(&f.full_path.to_ascii_lowercase()) {
+                f.has_repo = true;
             }
         }
         seen.into_values().collect()
@@ -4583,12 +4606,23 @@ impl VecoBackend {
                 for f in derive_folder_chain(&r.owner) {
                     allowed_folders.insert(f.full_path.to_ascii_lowercase());
                 }
+                if r.full_name.contains('/') {
+                    allowed_folders.insert(r.full_name.trim_matches('/').to_ascii_lowercase());
+                }
             }
+            let visible_repo_set: HashSet<String> = repos
+                .iter()
+                .map(|r| r.full_name.trim_matches('/').to_ascii_lowercase())
+                .collect();
             snap.folders
                 .into_iter()
                 .filter(|f| {
                     allowed_folders.contains(&f.full_path.to_ascii_lowercase())
                         || caller_user.is_some_and(|u| f.root.eq_ignore_ascii_case(u))
+                })
+                .map(|mut f| {
+                    f.has_repo = visible_repo_set.contains(&f.full_path.to_ascii_lowercase());
+                    f
                 })
                 .collect()
         };
@@ -4747,11 +4781,24 @@ impl VecoBackend {
         caller: &Identity,
         req: &CreateRepoReq,
     ) -> BffResult<ActionResult> {
-        let full_path = format!(
-            "{}/{}",
-            req.owner.trim_matches('/'),
-            req.name.trim_matches('/')
-        );
+        let full_path = if let Some(cp) = req
+            .container_path
+            .as_deref()
+            .map(|p| p.trim().trim_matches('/'))
+            .filter(|p| !p.is_empty())
+        {
+            cp.to_owned()
+        } else {
+            let owner_clean = req.owner.trim().trim_matches('/');
+            let name_clean = req.name.trim().trim_matches('/');
+            if name_clean.is_empty() {
+                owner_clean.to_owned()
+            } else if owner_clean.is_empty() {
+                name_clean.to_owned()
+            } else {
+                format!("{owner_clean}/{name_clean}")
+            }
+        };
         let mut payload = serde_json::Map::new();
         payload.insert("path".to_owned(), serde_json::json!(full_path));
         payload.insert("description".to_owned(), serde_json::json!(req.description));
@@ -11702,6 +11749,7 @@ fn parse_org(o: serde_json::Value) -> GitOrgSummary {
             .map(str::to_owned),
         members,
         teams,
+        has_repo: o.get("has_repo").and_then(|b| b.as_bool()).unwrap_or(false),
     }
 }
 
@@ -11753,6 +11801,7 @@ fn parse_user(u: serde_json::Value) -> GitUserSummary {
             .filter(|x| !x.is_empty())
             .map(str::to_owned),
         gpg_keys,
+        has_repo: u.get("has_repo").and_then(|b| b.as_bool()).unwrap_or(false),
         created_at: s(&u, "created_at"),
     }
 }
@@ -11782,6 +11831,8 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
         };
         (o, n, f)
     };
+
+    let is_root_repo = !full_name.contains('/');
 
     let mut lang_map: BTreeMap<String, u64> = BTreeMap::new();
     let mut lang_colors: BTreeMap<String, String> = BTreeMap::new();
@@ -11941,6 +11992,7 @@ fn parse_repo_summary(v: serde_json::Value, caller: Option<&str>) -> GitRepoSumm
             .get("is_template")
             .and_then(|b| b.as_bool())
             .unwrap_or_default(),
+        is_root_repo,
         owner,
         name,
         full_name,
@@ -13101,6 +13153,7 @@ fn derive_folder_chain(full_path: &str) -> Vec<GitFolder> {
             root: root.clone(),
             path: rel,
             full_path: fp,
+            has_repo: false,
         });
     }
     out
@@ -13118,7 +13171,11 @@ fn can_read_repo(
     let Some(user) = caller.user.as_deref() else {
         return false;
     };
-    let root = root_owner_of(&repo.owner);
+    let root = if repo.owner.trim().is_empty() {
+        root_owner_of(&repo.full_name)
+    } else {
+        root_owner_of(&repo.owner)
+    };
     if root.eq_ignore_ascii_case(user) {
         return true;
     }
@@ -13604,6 +13661,20 @@ mod tests {
         };
         assert!(can_read_repo(&member, false, &repo, &orgs));
         assert!(can_read_repo(&outsider, true, &repo, &orgs));
+
+        let root_summary = parse_repo_summary(
+            serde_json::json!({
+                "path": "acme",
+                "private": true,
+                "default_branch": "main",
+            }),
+            Some("alice"),
+        );
+        assert!(root_summary.is_root_repo);
+        assert_eq!(root_summary.full_name, "acme");
+        assert_eq!(root_summary.name, "acme");
+        assert!(!can_read_repo(&outsider, false, &root_summary, &orgs));
+        assert!(can_read_repo(&member, false, &root_summary, &orgs));
     }
 
     #[test]

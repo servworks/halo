@@ -116,12 +116,18 @@ pub(crate) fn pattern_matches_target(pattern: &str, target: &str) -> bool {
     if p == t || p == "*" {
         return true;
     }
-    if let Some(prefix) = p.strip_suffix("/*") {
-        let target_base = t.strip_suffix("/*").unwrap_or(t);
+    if let Some(prefix) = p.strip_suffix("/**").or_else(|| p.strip_suffix("/*")) {
+        let target_base = t
+            .strip_suffix("/**")
+            .or_else(|| t.strip_suffix("/*"))
+            .unwrap_or(t);
         return target_base == prefix || target_base.starts_with(&format!("{prefix}/"));
     }
-    if let Some(target_prefix) = t.strip_suffix("/*") {
-        let p_base = p.strip_suffix("/*").unwrap_or(p);
+    if let Some(target_prefix) = t.strip_suffix("/**").or_else(|| t.strip_suffix("/*")) {
+        let p_base = p
+            .strip_suffix("/**")
+            .or_else(|| p.strip_suffix("/*"))
+            .unwrap_or(p);
         return p_base == target_prefix || p_base.starts_with(&format!("{target_prefix}/"));
     }
     false
@@ -147,6 +153,7 @@ pub fn ScopedTokensPanel(
 ) -> Element {
     let mut name = use_signal(String::new);
     let mut pattern_in = use_signal(|| target_pattern.clone());
+    let mut include_container = use_signal(|| true);
     let mut role = use_signal(|| "rw".to_owned());
     let mut expiry = use_signal(|| "90".to_owned());
     let mut scopes = use_signal(|| {
@@ -249,13 +256,38 @@ pub fn ScopedTokensPanel(
                         div { class: "fields",
                             label { "scope path" }
                             input {
-                                placeholder: "org/*, org/folder/*, or org/folder/repo",
+                                placeholder: "org/*, org/folder/*, org, or org/folder",
                                 value: "{pattern_in}",
                                 oninput: move |e| pattern_in.set(e.value()),
                             }
                         }
+                        {
+                            let pat_owned = pattern_in();
+                            let container_base = pat_owned
+                                .trim()
+                                .trim_matches('/')
+                                .strip_suffix("/**")
+                                .or_else(|| pat_owned.trim().trim_matches('/').strip_suffix("/*"))
+                                .filter(|b| !b.is_empty())
+                                .map(str::to_owned);
+                            rsx! {
+                                if let Some(base) = container_base {
+                                    label { class: "inline-actions", style: "gap:6px;font-size:var(--site-font-tiny);cursor:pointer",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: include_container(),
+                                            onchange: move |e| include_container.set(e.checked()),
+                                        }
+                                        span {
+                                            "Also include container repository "
+                                            code { "{base}.git" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         div { class: "mute", style: "font-size:var(--site-font-tiny)",
-                            "Use " code { "{target_pattern}" } " for everything here (including nested subfolders), or narrow to a subfolder like " code { "org/folder/*" } " or a single repo."
+                            "Use " code { "{target_pattern}" } " for everything here (including nested subfolders), or enter " code { "{target_pattern.trim_end_matches(\"/*\")}" } " alone for only the container repo."
                         }
                     } else {
                         div { class: "mute", style: "font-size:var(--site-font-tiny)",
@@ -327,7 +359,17 @@ pub fn ScopedTokensPanel(
                                             if t.is_empty() { fallback_name.clone() } else { t }
                                         };
                                         let mut repos = BTreeMap::new();
-                                        repos.insert(pat, grant_for_role(&role()));
+                                        let grant = grant_for_role(&role());
+                                        if editable_pattern
+                                            && include_container()
+                                            && let Some(base) = pat
+                                                .strip_suffix("/**")
+                                                .or_else(|| pat.strip_suffix("/*"))
+                                                .filter(|b| !b.is_empty())
+                                        {
+                                            repos.insert(base.to_owned(), grant.clone());
+                                        }
+                                        repos.insert(pat, grant);
                                         let scope_list: Vec<String> = scopes.read().iter().cloned().collect();
                                         let expires_in_days = expiry().parse::<u32>().ok();
                                         let req = CreatePatReq {

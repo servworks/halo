@@ -168,7 +168,7 @@ fn TemplateCard(item: Value) -> Element {
                 if disabled||*busy.peek(){return}
                 busy.set(true);
                 let req=crate::protocol::CreateRepoReq{
-                    owner:owner().trim().trim_matches('/').into(),name:name().trim().into(),description:desc(),private:private(),
+                    owner:owner().trim().trim_matches('/').into(),name:name().trim().into(),container_path:None,description:desc(),private:private(),
                     template:Some(source.clone()),default_branch:Some(branch().trim().into()).filter(|s:&String|!s.is_empty())
                 };
                 spawn(async move {

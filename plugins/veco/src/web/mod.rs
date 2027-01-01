@@ -416,6 +416,53 @@ pub(crate) fn canonical_veco_url(st: &VecoStore, pg: &VecoPage) -> String {
     }
 }
 
+pub(crate) fn is_reserved_ui_root(seg: &str) -> bool {
+    matches!(
+        seg.trim().to_ascii_lowercase().as_str(),
+        "" | "-"
+            | "api"
+            | "bff"
+            | "org"
+            | "orgs"
+            | "u"
+            | "user"
+            | "users"
+            | "explore"
+            | "radicle"
+            | "mirrors"
+            | "mirror"
+            | "health"
+            | "healthz"
+            | "readyz"
+            | "metrics"
+            | "settings"
+            | "login"
+            | "logout"
+            | "auth"
+            | "oauth"
+            | "static"
+            | "assets"
+            | "search"
+            | "snippets"
+            | "trash"
+            | "new"
+            | "admin"
+            | "system"
+            | "internal"
+            | "webhooks"
+            | "ci"
+            | "lfs"
+    )
+}
+
+pub(crate) fn repo_root_owner(repo: &GitRepoSummary) -> &str {
+    if !repo.owner.trim().is_empty() {
+        root_owner_of(&repo.owner)
+    } else {
+        root_owner_of(&repo.full_name)
+    }
+}
+
 pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
     let trimmed = path
         .split(['?', '#'])
@@ -489,7 +536,7 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         }
     }
     if let Some((repo, op)) = trimmed.split_once("/-/")
-        && repo.contains('/')
+        && (repo.contains('/') || !is_reserved_ui_root(repo))
     {
         let repo = repo.to_owned();
         if let Some(rest) = op.strip_prefix("tree/")
@@ -565,7 +612,10 @@ pub(crate) fn parse_veco_url(path: &str) -> VecoRoute {
         };
         return VecoRoute::RepoTab { repo, tab };
     }
-    if trimmed.contains('/') {
+    if trimmed.contains('/')
+        && !trimmed.contains("/-/")
+        && !is_reserved_ui_root(trimmed.split('/').next().unwrap_or(""))
+    {
         return VecoRoute::RepoTab {
             repo: trimmed.to_owned(),
             tab: RepoTab::Code,
@@ -1608,12 +1658,21 @@ fn RepoShell(
     let cur_watching = repo.watching;
     let cur_starred = repo.starred;
     let nav = try_use_context::<NavSection>();
-    let root_owner_seg = owner_segs.first().cloned().unwrap_or_default();
+    let root_owner_seg = owner_segs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| repo.name.clone());
     let root_is_org = store.read().overview.data().is_some_and(|o| {
         o.orgs
             .iter()
             .any(|org| org.name.eq_ignore_ascii_case(&root_owner_seg))
     });
+    let repo_has_folder = !repo.is_root_repo
+        && store.read().overview.data().is_some_and(|o| {
+            o.folders
+                .iter()
+                .any(|f| f.full_path.eq_ignore_ascii_case(&repo.full_name))
+        });
 
     rsx! {
         div { class: "band repo-band",
@@ -1698,6 +1757,106 @@ fn RepoShell(
                                 });
                             },
                             "{repo.name}"
+                        }
+                        if repo.is_root_repo {
+                            {
+                                let root_click = root_owner_seg.clone();
+                                let cur_user_click = current_user.clone();
+                                let container_href = if root_is_org {
+                                    format!("/org/{}", encode_segment(&root_click))
+                                } else {
+                                    format!("/u/{}", encode_segment(&root_click))
+                                };
+                                let container_lbl = if root_is_org { "Org overview" } else { "Profile" };
+                                rsx! {
+                                    a {
+                                        class: "gbtn sm ghost",
+                                        style: "margin-left:8px",
+                                        href: "{container_href}",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            store.write().active_repo = None;
+                                            if root_is_org {
+                                                if let Some(n) = nav {
+                                                    n.select("orgs");
+                                                }
+                                                page.set(VecoPage::Org {
+                                                    org: root_click.clone(),
+                                                    folder: None,
+                                                });
+                                            } else {
+                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
+                                                    && let Some(n) = nav
+                                                {
+                                                    n.select("profile");
+                                                }
+                                                page.set(VecoPage::User {
+                                                    username: root_click.clone(),
+                                                    folder: None,
+                                                });
+                                            }
+                                        },
+                                        Icon { name: if root_is_org { "org".to_owned() } else { "user".to_owned() }, size: 13 }
+                                        span { "{container_lbl}" }
+                                    }
+                                }
+                            }
+                        } else if repo_has_folder {
+                            {
+                                let root_click = root_owner_seg.clone();
+                                let cur_user_click = current_user.clone();
+                                let folder_sub = repo
+                                    .full_name
+                                    .trim_matches('/')
+                                    .split_once('/')
+                                    .map(|(_, rest)| rest.to_owned())
+                                    .unwrap_or_default();
+                                let f_href = if root_is_org {
+                                    format!(
+                                        "/org/{}/-/folder/{}",
+                                        encode_segment(&root_click),
+                                        encode_path_segments(&folder_sub)
+                                    )
+                                } else {
+                                    format!(
+                                        "/u/{}/-/folder/{}",
+                                        encode_segment(&root_click),
+                                        encode_path_segments(&folder_sub)
+                                    )
+                                };
+                                rsx! {
+                                    a {
+                                        class: "gbtn sm ghost",
+                                        style: "margin-left:8px",
+                                        href: "{f_href}",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            store.write().active_repo = None;
+                                            if root_is_org {
+                                                if let Some(n) = nav {
+                                                    n.select("orgs");
+                                                }
+                                                page.set(VecoPage::Org {
+                                                    org: root_click.clone(),
+                                                    folder: Some(folder_sub.clone()),
+                                                });
+                                            } else {
+                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
+                                                    && let Some(n) = nav
+                                                {
+                                                    n.select("profile");
+                                                }
+                                                page.set(VecoPage::User {
+                                                    username: root_click.clone(),
+                                                    folder: Some(folder_sub.clone()),
+                                                });
+                                            }
+                                        },
+                                        Icon { name: "folder-open".to_owned(), size: 13 }
+                                        span { "Folder" }
+                                    }
+                                }
+                            }
                         }
                     }
                     if show_labels {
@@ -2141,7 +2300,7 @@ pub(crate) fn can_admin_repo(
     if is_admin {
         return true;
     }
-    let root = root_owner_of(&repo.owner);
+    let root = repo_root_owner(repo);
     if root.eq_ignore_ascii_case(user) {
         return true;
     }
@@ -3011,5 +3170,40 @@ mod route_tests {
             radicle_explorer::did_hue(nid),
             radicle_explorer::did_hue(nid)
         );
+    }
+
+    #[test]
+    fn parses_root_container_repo_routes_without_shadowing_reserved_roots() {
+        assert_eq!(
+            parse_veco_url("/servworks/-/commits"),
+            VecoRoute::RepoTab {
+                repo: "servworks".to_owned(),
+                tab: RepoTab::Commits,
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/bresilla/-/tree/main/docs"),
+            VecoRoute::RepoTree {
+                repo: "bresilla".to_owned(),
+                git_ref: "main".to_owned(),
+                dir: "docs".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_veco_url("/fol/libraries/-/settings"),
+            VecoRoute::RepoTab {
+                repo: "fol/libraries".to_owned(),
+                tab: RepoTab::Settings,
+            }
+        );
+        assert_eq!(parse_veco_url("/orgs"), VecoRoute::Page(VecoPage::Orgs));
+        assert_eq!(
+            parse_veco_url("/org/servworks/-/folder/libs"),
+            VecoRoute::Page(VecoPage::Org {
+                org: "servworks".to_owned(),
+                folder: Some("libs".to_owned()),
+            })
+        );
+        assert_eq!(parse_veco_url("/orgs/-/commits"), VecoRoute::Root);
     }
 }
