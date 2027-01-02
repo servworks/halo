@@ -1005,18 +1005,6 @@ fn RepoRightSidebar(
                                                         rel: "noopener",
                                                         "app.radicle.xyz ↗"
                                                     }
-                                                    a {
-                                                        class: "sidebar-more",
-                                                        href: "/radicle/{rid}",
-                                                        onclick: move |e| {
-                                                            if let Some(mut pg) = nav_page {
-                                                                e.prevent_default();
-                                                                store.write().active_repo = None;
-                                                                pg.set(super::VecoPage::RadicleRepo(rid_nav.clone()));
-                                                            }
-                                                        },
-                                                        "Local →"
-                                                    }
                                                 } else {
                                                     a {
                                                         class: "sidebar-more",

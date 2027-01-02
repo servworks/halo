@@ -1446,29 +1446,31 @@ pub fn RepoSettingsSection(
                                                     {
                                                         let rid_nav = r.clone();
                                                         let nav_page = try_use_context::<Signal<VecoPage>>();
-                                                        let seed_host = try_use_context::<Signal<super::radicle_explorer::RadicleViewerPrefs>>()
-                                                            .map(|s| s().seed_host)
-                                                            .unwrap_or_else(|| super::radicle_explorer::DEFAULT_RADICLE_SEED_HOST.to_owned());
-                                                        let ext_url = super::radicle_explorer::external_radicle_repo_url(&seed_host, r);
+                                                        let prefs = try_use_context::<Signal<super::radicle_explorer::RadicleViewerPrefs>>()
+                                                            .map(|s| s())
+                                                            .unwrap_or_default();
+                                                        let ext_url = super::radicle_explorer::external_radicle_repo_url(&prefs.seed_host, r);
                                                         rsx! {
                                                             a {
-                                                                class: "gbtn sm ghost",
-                                                                href: "/radicle/{r}",
-                                                                onclick: move |e| {
-                                                                    if let Some(mut pg) = nav_page {
-                                                                        e.prevent_default();
-                                                                        store.write().active_repo = None;
-                                                                        pg.set(VecoPage::RadicleRepo(rid_nav.clone()));
-                                                                    }
-                                                                },
-                                                                "Veco Explorer →"
-                                                            }
-                                                            a {
-                                                                class: "gbtn sm ghost",
+                                                                class: if prefs.mode == super::radicle_explorer::RadicleViewerMode::External { "gbtn sm primary" } else { "gbtn sm ghost" },
                                                                 href: "{ext_url}",
                                                                 target: "_blank",
                                                                 rel: "noopener",
                                                                 "app.radicle.xyz ↗"
+                                                            }
+                                                            if prefs.mode == super::radicle_explorer::RadicleViewerMode::Builtin {
+                                                                a {
+                                                                    class: "gbtn sm ghost",
+                                                                    href: "/radicle/{r}",
+                                                                    onclick: move |e| {
+                                                                        if let Some(mut pg) = nav_page {
+                                                                            e.prevent_default();
+                                                                            store.write().active_repo = None;
+                                                                            pg.set(VecoPage::RadicleRepo(rid_nav.clone()));
+                                                                        }
+                                                                    },
+                                                                    "Veco Explorer →"
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -3301,6 +3303,7 @@ pub fn UserSettingsPage(
                             }
                         }
                     }
+                    super::radicle_explorer::RadicleViewerSettingsCard {}
                     div { class: "gbox",
                         div { class: "gbox-head", span { "Edit Profile" } }
                         div { class: "gbox-body",
@@ -4221,6 +4224,7 @@ pub fn SiteAdminPage(
                                 div { class: "kpi", span { class: "label", "Routing Table" } span { class: "val", "{rs.routing_entries}" } }
                                 div { class: "kpi", span { class: "label", "Storage" } span { class: "val", "{storage_label}" } }
                             }
+                            super::radicle_explorer::RadicleViewerSettingsCard {}
                             div { class: "gbox", style: "margin-bottom:var(--s4)",
                                 div { class: "gbox-head",
                                     span { "Identity, Transport & External Addresses" }

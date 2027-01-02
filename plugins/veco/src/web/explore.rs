@@ -3702,8 +3702,13 @@ pub fn RadicleHubPage(
             published_repos: published_local.clone(),
             sessions: sessions.clone(),
             seeded_repos: all_seeded.clone(),
-            on_select_rid: Some(EventHandler::new(move |rid| {
-                page.set(VecoPage::RadicleRepo(rid));
+            on_select_rid: Some(EventHandler::new(move |rid: String| {
+                let prefs = viewer_prefs_ctx.map(|s| s()).unwrap_or_default();
+                if prefs.mode == super::radicle_explorer::RadicleViewerMode::External {
+                    super::radicle_explorer::open_external_radicle_repo(&prefs.seed_host, &rid);
+                } else {
+                    page.set(VecoPage::RadicleRepo(rid));
+                }
             })),
         }
 
@@ -3741,17 +3746,6 @@ pub fn RadicleHubPage(
                 div { class: "seg", role: "group",
                     button {
                         r#type: "button",
-                        class: if cur_viewer.mode == super::radicle_explorer::RadicleViewerMode::Builtin { "on" } else { "" },
-                        onclick: move |_| {
-                            let mut next = viewer_prefs();
-                            next.mode = super::radicle_explorer::RadicleViewerMode::Builtin;
-                            super::radicle_explorer::save_radicle_viewer_prefs(&next);
-                            viewer_prefs.set(next);
-                        },
-                        "Veco"
-                    }
-                    button {
-                        r#type: "button",
                         class: if cur_viewer.mode == super::radicle_explorer::RadicleViewerMode::External { "on" } else { "" },
                         onclick: move |_| {
                             let mut next = viewer_prefs();
@@ -3760,6 +3754,17 @@ pub fn RadicleHubPage(
                             viewer_prefs.set(next);
                         },
                         "app.radicle.xyz ↗"
+                    }
+                    button {
+                        r#type: "button",
+                        class: if cur_viewer.mode == super::radicle_explorer::RadicleViewerMode::Builtin { "on" } else { "" },
+                        onclick: move |_| {
+                            let mut next = viewer_prefs();
+                            next.mode = super::radicle_explorer::RadicleViewerMode::Builtin;
+                            super::radicle_explorer::save_radicle_viewer_prefs(&next);
+                            viewer_prefs.set(next);
+                        },
+                        "Veco"
                     }
                 }
                 select {
@@ -3916,12 +3921,24 @@ pub fn RadicleHubPage(
                                             if let Some(ref rid) = rid_opt {
                                                 {
                                                     let rn = rid.clone();
+                                                    let use_ext = cur_viewer.mode == super::radicle_explorer::RadicleViewerMode::External;
+                                                    let ext_url = super::radicle_explorer::external_radicle_repo_url(&cur_viewer.seed_host, rid);
                                                     rsx! {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "gbtn sm ghost",
-                                                            onclick: move |_| page.set(VecoPage::RadicleRepo(rn.clone())),
-                                                            "Explore"
+                                                        if use_ext {
+                                                            a {
+                                                                class: "gbtn sm ghost",
+                                                                href: "{ext_url}",
+                                                                target: "_blank",
+                                                                rel: "noopener",
+                                                                "app.radicle.xyz ↗"
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "gbtn sm ghost",
+                                                                onclick: move |_| page.set(VecoPage::RadicleRepo(rn.clone())),
+                                                                "Explore"
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -4459,33 +4476,53 @@ fn LiveActivityFeed(transport: BrowserTransport, mut store: Signal<VecoStore>) -
                                             if !ev.repo.is_empty() {
                                                 {
                                                     let nav_page = try_use_context::<Signal<VecoPage>>();
+                                                    let viewer_prefs = try_use_context::<Signal<super::radicle_explorer::RadicleViewerPrefs>>()
+                                                        .map(|s| s())
+                                                        .unwrap_or_default();
                                                     let is_rid = repo_open.starts_with("rad:z");
-                                                    let href_val = if is_rid {
-                                                        format!("/radicle/{repo_open}")
+                                                    let use_ext = viewer_prefs.mode == super::radicle_explorer::RadicleViewerMode::External;
+                                                    if is_rid && use_ext {
+                                                        let ext_url = super::radicle_explorer::external_radicle_repo_url(
+                                                            &viewer_prefs.seed_host,
+                                                            &repo_open,
+                                                        );
+                                                        rsx! {
+                                                            a {
+                                                                class: "row-link",
+                                                                href: "{ext_url}",
+                                                                target: "_blank",
+                                                                rel: "noopener",
+                                                                "{ev.repo}"
+                                                            }
+                                                        }
                                                     } else {
-                                                        "#".to_owned()
-                                                    };
-                                                    rsx! {
-                                                        a {
-                                                            class: "row-link",
-                                                            href: "{href_val}",
-                                                            onclick: move |e| {
-                                                                e.prevent_default();
-                                                                if is_rid {
-                                                                    if let Some(mut pg) = nav_page {
-                                                                        store.write().active_repo = None;
-                                                                        pg.set(VecoPage::RadicleRepo(repo_open.clone()));
+                                                        let href_val = if is_rid {
+                                                            format!("/radicle/{repo_open}")
+                                                        } else {
+                                                            "#".to_owned()
+                                                        };
+                                                        rsx! {
+                                                            a {
+                                                                class: "row-link",
+                                                                href: "{href_val}",
+                                                                onclick: move |e| {
+                                                                    e.prevent_default();
+                                                                    if is_rid {
+                                                                        if let Some(mut pg) = nav_page {
+                                                                            store.write().active_repo = None;
+                                                                            pg.set(VecoPage::RadicleRepo(repo_open.clone()));
+                                                                        }
+                                                                    } else {
+                                                                        open_repo_action(
+                                                                            repo_open.clone(),
+                                                                            RepoTab::Code,
+                                                                            t_repo.clone(),
+                                                                            store,
+                                                                        );
                                                                     }
-                                                                } else {
-                                                                    open_repo_action(
-                                                                        repo_open.clone(),
-                                                                        RepoTab::Code,
-                                                                        t_repo.clone(),
-                                                                        store,
-                                                                    );
-                                                                }
-                                                            },
-                                                            "{ev.repo}"
+                                                                },
+                                                                "{ev.repo}"
+                                                            }
                                                         }
                                                     }
                                                 }

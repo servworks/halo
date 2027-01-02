@@ -1,6 +1,7 @@
 //! Radicle Explorer views: consistent DID/NID identity badges and `/radicle/{rid}` external repository browser.
 
-use super::{VecoPage, rel_time, short_did, short_rid};
+use super::{VecoPage, file_icon, rel_time, short_did, short_rid};
+use crate::highlight::{detect_language, highlight_line};
 use crate::protocol::{
     GitUserSummary, RadicleExternalBlobView, RadicleExternalTreeEntry, RadicleFetchExternalReq,
     RadicleImportExternalReq, RepoTab,
@@ -32,8 +33,8 @@ const STORAGE_KEY_VIEWER_SEED: &str = "veco_radicle_viewer_seed";
 /// Target explorer used when opening a Radicle repository link in Veco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RadicleViewerMode {
-    #[default]
     Builtin,
+    #[default]
     External,
 }
 
@@ -47,7 +48,7 @@ pub struct RadicleViewerPrefs {
 impl Default for RadicleViewerPrefs {
     fn default() -> Self {
         Self {
-            mode: RadicleViewerMode::Builtin,
+            mode: RadicleViewerMode::External,
             seed_host: DEFAULT_RADICLE_SEED_HOST.to_owned(),
         }
     }
@@ -79,8 +80,8 @@ pub fn load_radicle_viewer_prefs() -> RadicleViewerPrefs {
                 .flatten()
                 .as_deref()
             {
-                Some("external") => RadicleViewerMode::External,
-                _ => RadicleViewerMode::Builtin,
+                Some("builtin") => RadicleViewerMode::Builtin,
+                _ => RadicleViewerMode::External,
             };
             let seed_host = storage
                 .get_item(STORAGE_KEY_VIEWER_SEED)
@@ -118,6 +119,128 @@ pub fn save_radicle_viewer_prefs(prefs: &RadicleViewerPrefs) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = prefs;
+}
+
+/// Reusable settings card for configuring the default Radicle repository explorer and seed host.
+#[component]
+pub fn RadicleViewerSettingsCard() -> Element {
+    let ctx = try_use_context::<Signal<RadicleViewerPrefs>>();
+    let fallback = use_signal(load_radicle_viewer_prefs);
+    let mut prefs = ctx.unwrap_or(fallback);
+    let cur = prefs();
+    let mut custom_host = use_signal(|| cur.seed_host.clone());
+
+    use_effect(move || {
+        let h = prefs().seed_host;
+        if *custom_host.peek() != h {
+            custom_host.set(h);
+        }
+    });
+
+    let preview = external_radicle_repo_url(&cur.seed_host, "rad:z3gqcJUoA1n9HaHKufZs5FCSGgv5");
+
+    rsx! {
+        div { class: "gbox", style: "margin-bottom:var(--s4)",
+            div { class: "gbox-head",
+                span { class: "inline-actions", style: "gap:6px",
+                    Icon { name: "radicle".to_owned(), size: 15 }
+                    span { "Radicle Web Explorer" }
+                }
+                Badge {
+                    label: if cur.mode == RadicleViewerMode::External {
+                        "External seed (default)".to_owned()
+                    } else {
+                        "Built-in Veco viewer".to_owned()
+                    },
+                    tone: if cur.mode == RadicleViewerMode::External {
+                        StatusTone::Ok
+                    } else {
+                        StatusTone::None
+                    },
+                }
+            }
+            div { class: "gbox-body stack",
+                div { class: "options",
+                    label { class: "choice",
+                        input {
+                            r#type: "radio",
+                            name: "radicle_viewer_mode",
+                            checked: cur.mode == RadicleViewerMode::External,
+                            onchange: move |_| {
+                                let mut next = prefs();
+                                next.mode = RadicleViewerMode::External;
+                                save_radicle_viewer_prefs(&next);
+                                prefs.set(next);
+                            },
+                        }
+                        b { "External Seed Explorer (app.radicle.xyz ↗)" }
+                        span { "Opens Radicle repository links directly on the selected public or self-hosted seed explorer." }
+                    }
+                    label { class: "choice",
+                        input {
+                            r#type: "radio",
+                            name: "radicle_viewer_mode",
+                            checked: cur.mode == RadicleViewerMode::Builtin,
+                            onchange: move |_| {
+                                let mut next = prefs();
+                                next.mode = RadicleViewerMode::Builtin;
+                                save_radicle_viewer_prefs(&next);
+                                prefs.set(next);
+                            },
+                        }
+                        b { "Built-in Veco Radicle Explorer" }
+                        span { "Browse seeded Radicle repositories, files, commits, and Heartwood COBs inside Veco." }
+                    }
+                }
+                div { class: "fields",
+                    label { "seed preset" }
+                    select {
+                        value: if RADICLE_SEED_PRESETS.contains(&cur.seed_host.as_str()) {
+                            cur.seed_host.clone()
+                        } else {
+                            "custom".to_owned()
+                        },
+                        onchange: move |e| {
+                            let v = e.value();
+                            if v != "custom" {
+                                custom_host.set(v.clone());
+                                let mut next = prefs();
+                                next.seed_host = v;
+                                save_radicle_viewer_prefs(&next);
+                                prefs.set(next);
+                            }
+                        },
+                        for preset in RADICLE_SEED_PRESETS {
+                            option { value: "{preset}", "{preset}" }
+                        }
+                        if !RADICLE_SEED_PRESETS.contains(&cur.seed_host.as_str()) {
+                            option { value: "custom", "{cur.seed_host}" }
+                        }
+                    }
+                    label { "seed host or base URL" }
+                    input {
+                        placeholder: "iris.radicle.network or https://seed.example.com/nodes/...",
+                        value: "{custom_host}",
+                        oninput: move |e| {
+                            let val = e.value();
+                            custom_host.set(val.clone());
+                            let trimmed = val.trim().to_owned();
+                            if !trimmed.is_empty() {
+                                let mut next = prefs();
+                                next.seed_host = trimmed;
+                                save_radicle_viewer_prefs(&next);
+                                prefs.set(next);
+                            }
+                        },
+                    }
+                }
+                div { class: "mute", style: "font-size:var(--site-font-tiny)",
+                    "Link target: "
+                    code { "{preview}" }
+                }
+            }
+        }
+    }
 }
 
 /// Deterministic accent hue for a Radicle DID/NID identicon dot.
@@ -507,28 +630,32 @@ pub fn RadicleRepoBrowserPage(
     let visible_tree = sub_tree().unwrap_or_else(|| detail.tree.clone());
 
     rsx! {
-        div { class: "band",
-            div { class: "head",
-                div { class: "title",
-                    button {
-                        r#type: "button",
-                        class: "gbtn sm ghost",
-                        onclick: move |_| page.set(VecoPage::RadicleHub),
-                        "← Radicle"
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm ghost",
+                            onclick: move |_| page.set(VecoPage::RadicleHub),
+                            "← Radicle"
+                        }
+                        Icon { name: "radicle".to_owned(), size: 18 }
+                        span { class: "repo-name", "{detail.name}" }
                     }
-                    Icon { name: "radicle".to_owned(), size: 18 }
-                    strong { "{detail.name}" }
-                    Badge {
-                        label: if detail.visibility.is_empty() { "public".to_owned() } else { detail.visibility.clone() },
-                        tone: if detail.visibility == "private" { StatusTone::Warn } else { StatusTone::Ok },
-                    }
-                    Badge {
-                        label: format!("quorum {}/{}", detail.threshold, detail.delegates.len().max(1)),
-                        tone: StatusTone::None,
+                    div { id: "repo-title-labels",
+                        Badge {
+                            label: if detail.visibility.is_empty() { "public".to_owned() } else { detail.visibility.clone() },
+                            tone: if detail.visibility == "private" { StatusTone::Warn } else { StatusTone::Ok },
+                        }
+                        Badge {
+                            label: format!("quorum {}/{}", detail.threshold, detail.delegates.len().max(1)),
+                            tone: StatusTone::None,
+                        }
                     }
                 }
-                div { class: "summary inline-actions", style: "gap:8px;flex-wrap:wrap",
-                    span { class: "mute", "Seeded by {detail.seeding.max(detail.seeds.len())} node(s)" }
+                div { class: "repo-actions",
+                    span { class: "mute", style: "font-size:var(--site-font-tiny)", "Seeded by {detail.seeding.max(detail.seeds.len())} node(s)" }
                     CopyButton { text: detail.rid.clone(), title: format!("Copy {}", detail.rid) }
                     {
                         let seed_host = viewer_prefs
@@ -824,11 +951,34 @@ pub fn RadicleRepoBrowserPage(
                         }
                         span { class: "mute", "{blob.size} bytes" }
                     }
-                    div { class: "gbox-body",
+                    div { class: "gbox-body", style: "padding:0",
                         if blob.binary {
-                            div { class: "empty", "Binary file ({blob.size} bytes)" }
+                            div { class: "empty", style: "padding:var(--s5)", "Binary file ({blob.size} bytes)" }
                         } else {
-                            pre { style: "overflow:auto;margin:0", code { "{blob.content}" } }
+                            {
+                                let lang = detect_language(&blob.path);
+                                let lines: Vec<&str> = blob.content.lines().collect();
+                                rsx! {
+                                    div { class: "code-wrap",
+                                        table { class: "code-table",
+                                            tbody {
+                                                for (i, line) in lines.iter().enumerate() {
+                                                    {
+                                                        let ln = i + 1;
+                                                        let hl = highlight_line(line, lang);
+                                                        rsx! {
+                                                            tr {
+                                                                td { class: "ln", "{ln}" }
+                                                                td { class: "lc", dangerous_inner_html: "{hl}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -913,7 +1063,7 @@ pub fn RadicleRepoBrowserPage(
                                                     }
                                                 });
                                             },
-                                            Icon { name: if is_dir { "folder".to_owned() } else { "file".to_owned() }, size: 14 }
+                                            {file_icon(&entry.name, is_dir)}
                                             span { "{entry.name}" }
                                         }
                                         span { class: "mute", "{entry.kind}" }
@@ -925,16 +1075,21 @@ pub fn RadicleRepoBrowserPage(
                 }
 
                 if let (Some(rpath), Some(rcontent)) = (&detail.readme_path, &detail.readme_content) {
-                    div { class: "gbox",
-                        div { class: "gbox-head",
-                            span { class: "inline-actions", Icon { name: "book".to_owned(), size: 15 } span { "{rpath}" } }
-                        }
-                        div { class: "gbox-body",
-                            if let Some(ref html) = detail.readme_html {
-                                div { class: "md", dangerous_inner_html: "{html}" }
-                            } else {
-                                pre { style: "white-space:pre-wrap;margin:0", "{rcontent}" }
+                    section { class: "readme-box gbox", aria_label: "Repository README",
+                        div { class: "readme-head",
+                            span { class: "inline-actions", style: "gap:6px;padding:var(--s2) var(--s3)",
+                                Icon { name: "book".to_owned(), size: 15 }
+                                strong { "{rpath}" }
                             }
+                        }
+                        if let Some(ref html) = detail.readme_html {
+                            article {
+                                class: "readme-body prose",
+                                onmounted: move |_| halo_plugin::kit::document_mounted(),
+                                dangerous_inner_html: "{html}"
+                            }
+                        } else {
+                            pre { class: "readme-body", style: "white-space:pre-wrap;margin:0", "{rcontent}" }
                         }
                     }
                 }
@@ -1165,9 +1320,30 @@ pub fn RadicleRepoBrowserPage(
     }
 }
 
+/// Open an external Radicle repository page in a new browser tab.
+#[cfg(target_arch = "wasm32")]
+pub fn open_external_radicle_repo(seed_host: &str, rid: &str) {
+    let url = external_radicle_repo_url(seed_host, rid);
+    if let Some(w) = web_sys::window() {
+        let _ = w.open_with_url_and_target(&url, "_blank");
+    }
+}
+
+/// Non-wasm stub for opening an external Radicle repository page.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_external_radicle_repo(_seed_host: &str, _rid: &str) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radicle_viewer_defaults_to_external_seed_explorer() {
+        assert_eq!(RadicleViewerMode::default(), RadicleViewerMode::External);
+        let prefs = RadicleViewerPrefs::default();
+        assert_eq!(prefs.mode, RadicleViewerMode::External);
+        assert_eq!(prefs.seed_host, DEFAULT_RADICLE_SEED_HOST);
+    }
 
     #[test]
     fn external_radicle_repo_url_handles_hosts_and_custom_urls() {
