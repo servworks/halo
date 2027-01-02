@@ -12,10 +12,7 @@ use crate::web::{
 };
 use dioxus::prelude::*;
 use halo_plugin::{
-    kit::{
-        Badge, ConfirmButton, CopyButton, EmptyState, Icon, LiveStatusPill, PageBand,
-        copy_with_feedback,
-    },
+    kit::{Badge, ConfirmButton, CopyButton, EmptyState, Icon, LiveStatusPill, copy_with_feedback},
     web::BrowserTransport,
 };
 use halo_protocol::{
@@ -441,6 +438,7 @@ fn ContainerBandHeader(
     #[props(default)] visibility: String,
     has_git_repo: bool,
     in_git_init: bool,
+    #[props(default)] on_root_list: Option<EventHandler<()>>,
     on_folder: EventHandler<String>,
     on_enter_container: EventHandler<()>,
     on_enter_git: EventHandler<()>,
@@ -475,6 +473,18 @@ fn ContainerBandHeader(
                 div { class: "repo-title-main",
                     div { class: "repo-title-name",
                         Icon { name: icon_name.to_owned(), size: 18 }
+                        if is_org && let Some(go_orgs) = on_root_list {
+                            a {
+                                class: "repo-owner",
+                                href: "/orgs",
+                                onclick: move |e| {
+                                    e.prevent_default();
+                                    go_orgs.call(());
+                                },
+                                "Organizations"
+                            }
+                            span { class: "repo-sep", aria_hidden: "true", "/" }
+                        }
                         if segs.is_empty() {
                             span { class: "repo-name", "{root}" }
                         } else {
@@ -517,8 +527,11 @@ fn ContainerBandHeader(
                         }
                     }
                 }
+            }
 
-                div { class: "repo-actions",
+            div { class: "band-tabs-row",
+                {children}
+                div { class: "band-tabs-end",
                     div { class: "entity-mode-seg", role: "group", aria_label: "View mode",
                         button {
                             r#type: "button",
@@ -540,8 +553,6 @@ fn ContainerBandHeader(
                     }
                 }
             }
-
-            {children}
         }
     }
 }
@@ -819,7 +830,7 @@ fn NamespaceMainPane(
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut sort = use_signal(|| "updated".to_owned());
-    let mut depth = use_signal(|| "all".to_owned());
+    let mut depth = use_signal(|| "direct".to_owned());
 
     let mut new_folder_name = use_signal(String::new);
     let mut new_repo_owner = use_signal(|| root.clone());
@@ -1187,17 +1198,17 @@ fn NamespaceMainPane(
                     div { class: "seg ns-depth-seg", role: "group",
                         button {
                             r#type: "button",
-                            class: if depth() == "all" { "on" } else { "" },
-                            onclick: move |_| depth.set("all".to_owned()),
-                            "All "
-                            span { class: "ns-seg-n", "{in_scope_all.len()}" }
-                        }
-                        button {
-                            r#type: "button",
                             class: if depth() == "direct" { "on" } else { "" },
                             onclick: move |_| depth.set("direct".to_owned()),
                             "Here "
                             span { class: "ns-seg-n", "{in_scope_direct.len()}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: if depth() == "all" { "on" } else { "" },
+                            onclick: move |_| depth.set("all".to_owned()),
+                            "All "
+                            span { class: "ns-seg-n", "{in_scope_all.len()}" }
                         }
                     }
                 }
@@ -1578,17 +1589,15 @@ pub fn ProfilePage(
         }
 
         if git_init_mode() {
-            div { style: "margin-top: var(--s3)",
-                ContainerGitInitPanel {
-                    container_path: full_display.clone(),
-                    signed_in,
-                    transport: transport.clone(),
-                    store,
-                    on_flash,
-                }
+            ContainerGitInitPanel {
+                container_path: full_display.clone(),
+                signed_in,
+                transport: transport.clone(),
+                store,
+                on_flash,
             }
         } else {
-        div { class: "profile-layout", style: "margin-top: var(--s3)",
+        div { class: "profile-layout",
             div { class: "profile-rail",
                 aside { class: "profile-card",
                     div { class: "profile-avatar-wrap",
@@ -2194,38 +2203,53 @@ pub fn ExplorePage(
     };
 
     rsx! {
-        div { class: "band band-center",
-            nav { class: "tabs", aria_label: "Explore sections",
-                button {
-                    r#type: "button",
-                    class: if active_sub == "repos" { "on" } else { "" },
-                    onclick: move |_| sub.set("repos".to_owned()),
-                    Icon { name: "repo".to_owned(), size: 15 }
-                    span { class: "label", "Repositories" }
-                    span { class: "count", "{repos.len()}" }
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "repo".to_owned(), size: 18 }
+                        span { class: "repo-name", "Explore" }
+                    }
+                    div { id: "repo-title-labels",
+                        span { class: "repo-label-pill",
+                            if repos.len() == 1 { "1 repository" } else { "{repos.len()} repositories" }
+                        }
+                    }
                 }
-                button {
-                    r#type: "button",
-                    class: if active_sub == "activity" { "on" } else { "" },
-                    onclick: move |_| sub.set("activity".to_owned()),
-                    Icon { name: "activity".to_owned(), size: 15 }
-                    span { class: "label", "Live Activity" }
-                }
-                if signed_in {
-                    for (id, label, icon) in [
-                        ("inbox", "Inbox", "comment"),
-                        ("reviews", "Reviews", "pr"),
-                        ("discover", "Discover", "globe"),
-                        ("library", "Saved", "star"),
-                        ("snippets", "Snippets", "code"),
-                        ("projects", "Projects", "folder"),
-                    ] {
-                        button {
-                            r#type: "button",
-                            class: if active_sub == id { "on" } else { "" },
-                            onclick: move |_| sub.set(id.to_owned()),
-                            Icon { name: icon.to_owned(), size: 15 }
-                            span { class: "label", "{label}" }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "Explore sections",
+                    button {
+                        r#type: "button",
+                        class: if active_sub == "repos" { "on" } else { "" },
+                        onclick: move |_| sub.set("repos".to_owned()),
+                        Icon { name: "repo".to_owned(), size: 15 }
+                        span { class: "label", "Repositories" }
+                        span { class: "count", "{repos.len()}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if active_sub == "activity" { "on" } else { "" },
+                        onclick: move |_| sub.set("activity".to_owned()),
+                        Icon { name: "activity".to_owned(), size: 15 }
+                        span { class: "label", "Live Activity" }
+                    }
+                    if signed_in {
+                        for (id, label, icon) in [
+                            ("inbox", "Inbox", "comment"),
+                            ("reviews", "Reviews", "pr"),
+                            ("discover", "Discover", "globe"),
+                            ("library", "Saved", "star"),
+                            ("snippets", "Snippets", "code"),
+                            ("projects", "Projects", "folder"),
+                        ] {
+                            button {
+                                r#type: "button",
+                                class: if active_sub == id { "on" } else { "" },
+                                onclick: move |_| sub.set(id.to_owned()),
+                                Icon { name: icon.to_owned(), size: 15 }
+                                span { class: "label", "{label}" }
+                            }
                         }
                     }
                 }
@@ -2298,6 +2322,7 @@ pub fn OrganizationsPage(
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut query = use_signal(String::new);
+    let mut tab = use_signal(|| "orgs".to_owned());
     let mut show_new_org = use_signal(|| *auto_open_new.peek());
     let mut no_name = use_signal(String::new);
     let mut no_full = use_signal(String::new);
@@ -2342,27 +2367,83 @@ pub fn OrganizationsPage(
         format!("{} organizations", ov.orgs.len())
     };
 
+    let org_names: std::collections::HashSet<String> = ov
+        .orgs
+        .iter()
+        .map(|o| o.name.to_ascii_lowercase())
+        .collect();
+    let mut all_org_folders: Vec<(String, String, String)> = ov
+        .folders
+        .iter()
+        .filter_map(|f| {
+            let trimmed = f.full_path.trim_matches('/');
+            let (root, sub) = trimmed.split_once('/')?;
+            if org_names.contains(&root.to_ascii_lowercase()) && !sub.is_empty() {
+                Some((root.to_owned(), sub.to_owned(), trimmed.to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    all_org_folders.sort_by(|a, b| a.2.cmp(&b.2));
+    all_org_folders.dedup_by(|a, b| a.2.eq_ignore_ascii_case(&b.2));
+    let filtered_folders: Vec<(String, String, String)> = all_org_folders
+        .iter()
+        .filter(|(_, _, full)| q_low.is_empty() || full.to_ascii_lowercase().contains(&q_low))
+        .cloned()
+        .collect();
+
     rsx! {
-        PageBand {
-            title: "Organizations",
-            icon: "org",
-            small: small_lbl,
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "org".to_owned(), size: 18 }
+                        span { class: "repo-name", "Organizations" }
+                    }
+                    div { id: "repo-title-labels",
+                        span { class: "repo-label-pill", "{small_lbl}" }
+                    }
+                }
+                if signed_in {
+                    div { class: "repo-actions",
+                        button {
+                            r#type: "button",
+                            class: "gbtn sm primary",
+                            onclick: move |_| show_new_org.set(!show_new_org()),
+                            Icon { name: "plus".to_owned(), size: 14 }
+                            span { "New organization" }
+                        }
+                    }
+                }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "Organizations sections",
+                    button {
+                        r#type: "button",
+                        class: if tab() == "orgs" { "on" } else { "" },
+                        onclick: move |_| tab.set("orgs".to_owned()),
+                        Icon { name: "org".to_owned(), size: 15 }
+                        span { class: "label", "Organizations" }
+                        span { class: "count", "{ov.orgs.len()}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if tab() == "folders" { "on" } else { "" },
+                        onclick: move |_| tab.set("folders".to_owned()),
+                        Icon { name: "folder".to_owned(), size: 15 }
+                        span { class: "label", "Folders" }
+                        span { class: "count", "{all_org_folders.len()}" }
+                    }
+                }
+            }
         }
 
         div { class: "toolbar",
             halo_plugin::kit::FilterField {
-                placeholder: "Search organizations…",
+                placeholder: if tab() == "folders" { "Search organization folders…" } else { "Search organizations…" },
                 value: "{query}",
                 on_filter: move |value| query.set(value),
-            }
-            if signed_in {
-                button {
-                    r#type: "button",
-                    class: "gbtn sm primary",
-                    onclick: move |_| show_new_org.set(!show_new_org()),
-                    Icon { name: "plus".to_owned(), size: 14 }
-                    span { "New organization" }
-                }
             }
         }
 
@@ -2424,7 +2505,56 @@ pub fn OrganizationsPage(
             }
         }
 
-        if filtered_orgs.is_empty() {
+        if tab() == "folders" {
+            if filtered_folders.is_empty() {
+                div { class: "gbox",
+                    EmptyState {
+                        icon: "folder",
+                        title: if q_low.is_empty() { "No organization folders yet" } else { "No matching folders" },
+                        hint: "Create folders inside any organization to organize repositories hierarchically.",
+                    }
+                }
+            } else {
+                div { class: "gbox ns-repo-box",
+                    div { class: "flex-list org-dir-list",
+                        for (root_org, sub_path, full_path) in filtered_folders {
+                            {
+                                let fhref = folder_href(&root_org, true, &sub_path);
+                                let ro = root_org.clone();
+                                let sp = sub_path.clone();
+                                rsx! {
+                                    div { class: "flex-item open-row",
+                                        Icon { name: "folder-open".to_owned(), size: 16, class: "fi fi-dir".to_owned() }
+                                        div { class: "flex-item-main",
+                                            div { class: "flex-item-title",
+                                                a {
+                                                    class: "org-list-name row-target",
+                                                    href: "{fhref}",
+                                                    onclick: move |e| {
+                                                        e.prevent_default();
+                                                        if let Some(n) = nav {
+                                                            n.select("orgs");
+                                                        }
+                                                        page.set(VecoPage::Org {
+                                                            org: ro.clone(),
+                                                            folder: Some(sp.clone()),
+                                                        });
+                                                    },
+                                                    "{full_path}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex-item-side",
+                                            Icon { name: "chevron-right".to_owned(), size: 15, class: "mute".to_owned() }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if filtered_orgs.is_empty() {
             div { class: "gbox",
                 EmptyState {
                     icon: "org",
@@ -2514,13 +2644,20 @@ pub fn OrganizationsPage(
 pub fn OrgDetailPage(
     org_name: String,
     #[props(default)] folder: Option<String>,
+    #[props(default)] initial_tab: String,
     signed_in: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
-    let mut tab = use_signal(|| "repos".to_owned());
+    let mut tab = use_signal(|| {
+        if initial_tab.is_empty() {
+            "repos".to_owned()
+        } else {
+            initial_tab.clone()
+        }
+    });
     let mut active_folder = use_signal(|| folder.clone().unwrap_or_default());
     let mut git_init_mode = use_signal(|| false);
     let mut tree_open = use_signal(|| false);
@@ -2530,13 +2667,20 @@ pub fn OrgDetailPage(
     let mut new_role = use_signal(|| "member".to_owned());
     let nav = try_use_context::<NavSection>();
 
-    use_effect(use_reactive((&folder,), move |(next_folder,)| {
-        let next = next_folder.unwrap_or_default();
-        if *active_folder.peek() != next {
-            active_folder.set(next);
-            git_init_mode.set(false);
-        }
-    }));
+    use_effect(use_reactive(
+        (&folder, &initial_tab),
+        move |(next_folder, next_tab)| {
+            let next = next_folder.unwrap_or_default();
+            if *active_folder.peek() != next {
+                active_folder.set(next);
+                git_init_mode.set(false);
+            }
+            if !next_tab.is_empty() && next_tab == "settings" && *tab.peek() != "settings" {
+                tab.set("settings".to_owned());
+                git_init_mode.set(false);
+            }
+        },
+    ));
 
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
@@ -2577,6 +2721,10 @@ pub fn OrgDetailPage(
         .any(|r| r.full_name.eq_ignore_ascii_case(&full_display));
 
     let oname_hdr = org.name.clone();
+    let oname_repos_tab = org.name.clone();
+    let oname_mem_tab = org.name.clone();
+    let oname_team_tab = org.name.clone();
+    let oname_tok_tab = org.name.clone();
     let oname_set_tab = org.name.clone();
     let full_git = full_display.clone();
     let tr_git = transport.clone();
@@ -2589,6 +2737,12 @@ pub fn OrgDetailPage(
             visibility: org.visibility.clone(),
             has_git_repo: has_container_repo,
             in_git_init: git_init_mode(),
+            on_root_list: Some(EventHandler::new(move |_| {
+                if let Some(n) = nav {
+                    n.select("orgs");
+                }
+                page.set(VecoPage::Orgs);
+            })),
             on_folder: move |p: String| {
                 git_init_mode.set(false);
                 active_folder.set(p.clone());
@@ -2652,6 +2806,12 @@ pub fn OrgDetailPage(
                         onclick: move |_| {
                             git_init_mode.set(false);
                             tab.set("repos".to_owned());
+                            if matches!(page(), VecoPage::OrgSettings(_)) {
+                                page.set(VecoPage::Org {
+                                    org: oname_repos_tab.clone(),
+                                    folder: None,
+                                });
+                            }
                         },
                         Icon { name: "repo".to_owned(), size: 15 }
                         span { class: "label", "Repositories" }
@@ -2663,6 +2823,12 @@ pub fn OrgDetailPage(
                         onclick: move |_| {
                             git_init_mode.set(false);
                             tab.set("members".to_owned());
+                            if matches!(page(), VecoPage::OrgSettings(_)) {
+                                page.set(VecoPage::Org {
+                                    org: oname_mem_tab.clone(),
+                                    folder: None,
+                                });
+                            }
                         },
                         Icon { name: "user".to_owned(), size: 15 }
                         span { class: "label", "Members" }
@@ -2674,6 +2840,12 @@ pub fn OrgDetailPage(
                         onclick: move |_| {
                             git_init_mode.set(false);
                             tab.set("teams".to_owned());
+                            if matches!(page(), VecoPage::OrgSettings(_)) {
+                                page.set(VecoPage::Org {
+                                    org: oname_team_tab.clone(),
+                                    folder: None,
+                                });
+                            }
                         },
                         Icon { name: "org".to_owned(), size: 15 }
                         span { class: "label", "Teams" }
@@ -2686,14 +2858,24 @@ pub fn OrgDetailPage(
                             onclick: move |_| {
                                 git_init_mode.set(false);
                                 tab.set("tokens".to_owned());
+                                if matches!(page(), VecoPage::OrgSettings(_)) {
+                                    page.set(VecoPage::Org {
+                                        org: oname_tok_tab.clone(),
+                                        folder: None,
+                                    });
+                                }
                             },
                             Icon { name: "key".to_owned(), size: 15 }
                             span { class: "label", "Access Tokens" }
                         }
                         button {
                             r#type: "button",
-                            class: "",
-                            onclick: move |_| page.set(VecoPage::OrgSettings(oname_set_tab.clone())),
+                            class: if !git_init_mode() && tab() == "settings" { "on" } else { "" },
+                            onclick: move |_| {
+                                git_init_mode.set(false);
+                                tab.set("settings".to_owned());
+                                page.set(VecoPage::OrgSettings(oname_set_tab.clone()));
+                            },
                             Icon { name: "settings".to_owned(), size: 15 }
                             span { class: "label", "Settings" }
                         }
@@ -2702,7 +2884,7 @@ pub fn OrgDetailPage(
             }
         }
 
-        div { style: "margin-top: var(--s3)",
+        div {
             if git_init_mode() {
                 ContainerGitInitPanel {
                     container_path: full_display.clone(),
@@ -2718,6 +2900,15 @@ pub fn OrgDetailPage(
                     editable_pattern: true,
                     transport: transport.clone(),
                     store,
+                    on_flash,
+                }
+            } else if tab() == "settings" && signed_in && !is_folder {
+                super::settings::OrgSettingsContent {
+                    org_name: org.name.clone(),
+                    signed_in,
+                    transport: transport.clone(),
+                    store,
+                    page,
                     on_flash,
                 }
             } else if tab() == "settings" && signed_in && is_folder {
@@ -3035,6 +3226,7 @@ pub fn GlobalWorkPage(
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut state_filter = use_signal(|| "open".to_owned());
+    let nav = try_use_context::<NavSection>();
     let current = store.read().clone();
     let Some(ov) = current.overview.data().cloned() else {
         return rsx! { div { class: "gbox", div { class: "gbox-body empty", "Loading…" } } };
@@ -3071,7 +3263,46 @@ pub fn GlobalWorkPage(
             .collect();
 
         return rsx! {
-            PageBand { title: "Issues", icon: "issue", small: "Across repositories".to_owned() }
+            div { class: "band repo-band",
+                div { class: "repo-title-row",
+                    div { class: "repo-title-main",
+                        div { class: "repo-title-name",
+                            Icon { name: "issue".to_owned(), size: 18 }
+                            span { class: "repo-name", "Issues" }
+                        }
+                        div { id: "repo-title-labels",
+                            span { class: "repo-label-pill", "Across repositories" }
+                        }
+                    }
+                }
+                div { class: "band-tabs-row",
+                    nav { class: "tabs", aria_label: "Work sections",
+                        button {
+                            r#type: "button",
+                            class: "on",
+                            onclick: move |_| {
+                                if let Some(n) = nav {
+                                    n.select("issues");
+                                }
+                            },
+                            Icon { name: "issue".to_owned(), size: 15 }
+                            span { class: "label", "Issues" }
+                            span { class: "count", "{ov.issues.len()}" }
+                        }
+                        button {
+                            r#type: "button",
+                            onclick: move |_| {
+                                if let Some(n) = nav {
+                                    n.select("pulls");
+                                }
+                            },
+                            Icon { name: "pr".to_owned(), size: 15 }
+                            span { class: "label", "Patches" }
+                            span { class: "count", "{ov.patches.len()}" }
+                        }
+                    }
+                }
+            }
             div { class: "toolbar work-filter",
                 halo_plugin::kit::FilterField {
                     placeholder: "Filter issues across repositories…",
@@ -3182,7 +3413,46 @@ pub fn GlobalWorkPage(
         .collect();
 
     rsx! {
-        PageBand { title: "Patches", icon: "pr", small: "Across repositories".to_owned() }
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "pr".to_owned(), size: 18 }
+                        span { class: "repo-name", "Patches" }
+                    }
+                    div { id: "repo-title-labels",
+                        span { class: "repo-label-pill", "Across repositories" }
+                    }
+                }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "Work sections",
+                    button {
+                        r#type: "button",
+                        onclick: move |_| {
+                            if let Some(n) = nav {
+                                n.select("issues");
+                            }
+                        },
+                        Icon { name: "issue".to_owned(), size: 15 }
+                        span { class: "label", "Issues" }
+                        span { class: "count", "{ov.issues.len()}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "on",
+                        onclick: move |_| {
+                            if let Some(n) = nav {
+                                n.select("pulls");
+                            }
+                        },
+                        Icon { name: "pr".to_owned(), size: 15 }
+                        span { class: "label", "Patches" }
+                        span { class: "count", "{ov.patches.len()}" }
+                    }
+                }
+            }
+        }
             div { class: "toolbar work-filter",
                 halo_plugin::kit::FilterField {
                     placeholder: "Filter patches across repositories…",
@@ -4660,17 +4930,51 @@ pub fn GlobalSearchPage(
     let is_tracker_mode = cur_mode == "issues" || cur_mode == "patches";
 
     rsx! {
-        div { class: "band",
-            div { class: "head",
-                div { class: "title",
-                    Icon { name: "search".to_owned(), size: 18 }
-                    strong {
-                        match cur_mode.as_str() {
-                            "commits" => "Commit Search",
-                            "issues" => "Issue Search",
-                            "patches" => "Patch Search",
-                            _ => "Code Search",
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "search".to_owned(), size: 18 }
+                        span { class: "repo-name",
+                            match cur_mode.as_str() {
+                                "commits" => "Commit Search",
+                                "issues" => "Issue Search",
+                                "patches" => "Patch Search",
+                                _ => "Code Search",
+                            }
                         }
+                    }
+                }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "Search scope",
+                    button {
+                        r#type: "button",
+                        class: if cur_mode == "code" { "on" } else { "" },
+                        onclick: move |_| mode.set("code".to_owned()),
+                        Icon { name: "code".to_owned(), size: 15 }
+                        span { class: "label", "Code" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if cur_mode == "commits" { "on" } else { "" },
+                        onclick: move |_| mode.set("commits".to_owned()),
+                        Icon { name: "commit".to_owned(), size: 15 }
+                        span { class: "label", "Commits" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if cur_mode == "issues" { "on" } else { "" },
+                        onclick: move |_| mode.set("issues".to_owned()),
+                        Icon { name: "issue".to_owned(), size: 15 }
+                        span { class: "label", "Issues" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if cur_mode == "patches" { "on" } else { "" },
+                        onclick: move |_| mode.set("patches".to_owned()),
+                        Icon { name: "pr".to_owned(), size: 15 }
+                        span { class: "label", "Patches" }
                     }
                 }
             }
@@ -4740,32 +5044,6 @@ pub fn GlobalSearchPage(
                     aria_label: "Search",
                     onclick: move |_| run_search(),
                     Icon { name: "search".to_owned(), size: 15 }
-                }
-            }
-            div { class: "seg", role: "group",
-                button {
-                    r#type: "button",
-                    class: if cur_mode == "code" { "on" } else { "" },
-                    onclick: move |_| mode.set("code".to_owned()),
-                    "Code"
-                }
-                button {
-                    r#type: "button",
-                    class: if cur_mode == "commits" { "on" } else { "" },
-                    onclick: move |_| mode.set("commits".to_owned()),
-                    "Commits"
-                }
-                button {
-                    r#type: "button",
-                    class: if cur_mode == "issues" { "on" } else { "" },
-                    onclick: move |_| mode.set("issues".to_owned()),
-                    "Issues"
-                }
-                button {
-                    r#type: "button",
-                    class: if cur_mode == "patches" { "on" } else { "" },
-                    onclick: move |_| mode.set("patches".to_owned()),
-                    "Patches"
                 }
             }
             if !is_tracker_mode {

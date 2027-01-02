@@ -16,7 +16,7 @@ use halo_plugin::{
     kit::{Badge, ConfirmButton, CopyButton, Icon, SshKeysPanel},
     web::BrowserTransport,
 };
-use halo_protocol::{Flash, StatusTone};
+use halo_protocol::{Flash, StatusTone, routes::encode_segment};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VECO_PAT_SCOPES: &[&str] = &[
@@ -2233,7 +2233,7 @@ pub fn RepoSettingsSection(
 // ---------------------------------------------------------------------------
 
 #[component]
-pub fn OrgSettingsPage(
+pub fn OrgSettingsContent(
     org_name: String,
     signed_in: bool,
     transport: BrowserTransport,
@@ -2288,27 +2288,9 @@ pub fn OrgSettingsPage(
         .iter()
         .filter(|t| token_applies_to_scope(t, &org_pattern))
         .count();
-    let oname_back = org.name.clone();
     let nav = try_use_context::<crate::web::NavSection>();
 
     rsx! {
-        div { class: "toolbar",
-            h2 { style: "margin:0;font-size:18px", "{org.name} — Organization Settings" }
-            button {
-                r#type: "button",
-                class: "gbtn sm ghost",
-                onclick: move |_| {
-                    if let Some(n) = nav {
-                        n.select("orgs");
-                    }
-                    page.set(VecoPage::Org {
-                        org: oname_back.clone(),
-                        folder: None,
-                    });
-                },
-                "← Back to {org.name}"
-            }
-        }
         div { class: "settings-layout",
             nav { class: "settings-menu", aria_label: "Organization settings",
                 div { class: "sm-head", "{org.name}" }
@@ -2779,6 +2761,7 @@ pub fn UserSettingsPage(
     is_admin: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
+    mut page: Signal<VecoPage>,
     on_flash: EventHandler<Flash>,
 ) -> Element {
     let mut sub = use_signal(|| initial_sub.peek().clone());
@@ -2847,7 +2830,92 @@ pub fn UserSettingsPage(
         })
         .unwrap_or_default();
 
+    let nav = try_use_context::<crate::web::NavSection>();
+    let uname_hdr = current_user.clone().unwrap_or_else(|| "Account".to_owned());
+    let uname_click = current_user.clone();
+
     rsx! {
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "settings".to_owned(), size: 18 }
+                        if let Some(u) = uname_click {
+                            {
+                                let u_href = format!("/u/{}", encode_segment(&u));
+                                rsx! {
+                                    a {
+                                        class: "repo-owner",
+                                        href: "{u_href}",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            if let Some(n) = nav {
+                                                n.select("profile");
+                                            }
+                                            page.set(VecoPage::User {
+                                                username: u.clone(),
+                                                folder: None,
+                                            });
+                                        },
+                                        "{uname_hdr}"
+                                    }
+                                    span { class: "repo-sep", aria_hidden: "true", "/" }
+                                }
+                            }
+                        }
+                        span { class: "repo-name", "Settings" }
+                    }
+                }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "User settings navigation",
+                    button {
+                        r#type: "button",
+                        class: if sub() == "profile" { "on" } else { "" },
+                        onclick: move |_| sub.set("profile".to_owned()),
+                        Icon { name: "user".to_owned(), size: 15 }
+                        span { class: "label", "Profile" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if sub() == "mirrors" { "on" } else { "" },
+                        onclick: move |_| sub.set("mirrors".to_owned()),
+                        Icon { name: "mirror".to_owned(), size: 15 }
+                        span { class: "label", "Git mirrors" }
+                        if !user_mirrored_repos.is_empty() {
+                            span { class: "count", "{user_mirrored_repos.len()}" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if sub() == "keys" { "on" } else { "" },
+                        onclick: move |_| sub.set("keys".to_owned()),
+                        Icon { name: "key".to_owned(), size: 15 }
+                        span { class: "label", "SSH / GPG Keys" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if sub() == "tokens" { "on" } else { "" },
+                        onclick: move |_| sub.set("tokens".to_owned()),
+                        Icon { name: "key".to_owned(), size: 15 }
+                        span { class: "label", "Access Tokens" }
+                        if tokens_n > 0 {
+                            span { class: "count", "{tokens_n}" }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if sub() == "trash" { "on" } else { "" },
+                        onclick: move |_| sub.set("trash".to_owned()),
+                        Icon { name: "trash".to_owned(), size: 15 }
+                        span { class: "label", "Trash" }
+                        if trash_n > 0 {
+                            span { class: "count warn", "{trash_n}" }
+                        }
+                    }
+                }
+            }
+        }
         div { class: "settings-layout",
             nav { class: "settings-menu", aria_label: "Account settings",
                 div { class: "sm-head", "User Settings" }
@@ -3415,6 +3483,60 @@ pub fn SiteAdminPage(
         .collect();
 
     rsx! {
+        div { class: "band repo-band",
+            div { class: "repo-title-row",
+                div { class: "repo-title-main",
+                    div { class: "repo-title-name",
+                        Icon { name: "shield".to_owned(), size: 18 }
+                        span { class: "repo-name", "Site Administration" }
+                    }
+                }
+            }
+            div { class: "band-tabs-row",
+                nav { class: "tabs", aria_label: "Site administration sections",
+                    button {
+                        r#type: "button",
+                        class: if matches!(sub().as_str(), "overview" | "doctor" | "acl") { "on" } else { "" },
+                        onclick: move |_| sub.set("overview".to_owned()),
+                        Icon { name: "activity".to_owned(), size: 15 }
+                        span { class: "label", "System" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if matches!(sub().as_str(), "users" | "orgs" | "repos") { "on" } else { "" },
+                        onclick: move |_| sub.set("users".to_owned()),
+                        Icon { name: "user".to_owned(), size: 15 }
+                        span { class: "label", "Management" }
+                        span { class: "count", "{ov.users.len()}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if matches!(sub().as_str(), "radicle" | "mirrors" | "known-hosts") { "on" } else { "" },
+                        onclick: {
+                            let c = transport.clone();
+                            move |_| {
+                                sub.set("radicle".to_owned());
+                                let client = c.clone();
+                                spawn(async move {
+                                    let mut st = store.read().clone();
+                                    let _ = st.load_radicle_node(&client).await;
+                                    store.write().radicle_node = st.radicle_node;
+                                });
+                            }
+                        },
+                        Icon { name: "radicle".to_owned(), size: 15 }
+                        span { class: "label", "Federation" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if matches!(sub().as_str(), "lfs" | "webhooks" | "trash") { "on" } else { "" },
+                        onclick: move |_| sub.set("lfs".to_owned()),
+                        Icon { name: "server".to_owned(), size: 15 }
+                        span { class: "label", "Storage & Hooks" }
+                    }
+                }
+            }
+        }
         div { class: "settings-layout",
             nav { class: "settings-menu", aria_label: "Site Administration",
                 div { class: "sm-head", "Site Administration" }

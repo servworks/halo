@@ -139,7 +139,24 @@ form.inline .pick .pick-button svg,
   flex-wrap: wrap;
   min-height: var(--site-context-height);
   box-sizing: border-box;
-  padding-block: var(--s1);
+  padding-block: var(--d-pad-row-y);
+}
+.band-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: var(--site-tab-height);
+}
+.band-tabs-row > .tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.band-tabs-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
 }
 .repo-title-main {
   display: flex;
@@ -474,6 +491,8 @@ a.split-btn-count:hover { color: var(--fg); background: var(--git-hover); }
 
 @media (max-width: 680px) {
   .repo-title-row .repo-actions { gap: var(--s1); }
+  .band-tabs-row { flex-wrap: wrap; gap: var(--s1); }
+  .band-tabs-end { margin-left: auto; padding-bottom: var(--s1); }
   .repo-actions .split-btn-act { padding-inline: var(--s2); }
   .repo-actions .split-btn-count { min-width: 2em; padding-inline: var(--d-chip-px); box-sizing: border-box; }
   .repo-stats-bar { grid-template-columns: repeat(6,minmax(0,1fr)); grid-auto-rows: var(--d-head-h); }
@@ -786,24 +805,6 @@ main button.addfile-item:hover,
   flex: none;
 }
 .side-search button:hover { background: var(--git-hover); color: var(--fg); filter: none; }
-
-.side-repo-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--s1);
-  flex-wrap: wrap;
-}
-.side-repo-actions .split-btn {
-  flex: 1 1 auto;
-  justify-content: space-between;
-}
-.side-repo-actions .split-btn-act {
-  flex: 1;
-  padding: 0 var(--s2);
-}
-.side-repo-actions .repo-rss-btn {
-  flex: none;
-}
 
 .entity-mode-seg {
   display: inline-flex;

@@ -5,9 +5,9 @@ use super::review::DiffReview;
 use crate::highlight::{detect_language, highlight_line, lang_display_name};
 use crate::protocol::{
     BranchInfo, CommitOpReq, CommitOpResult, CreateBranchReq, CreatePatchReq, CreateTagReq,
-    DeleteFileReq, ForkRepoReq, GitCommitItem, GitRepoSummary, LfsLockInfo, RepoBlobView,
-    RepoDocument, RepoTab, RepoTreeView, SaveFileReq, SearchOptions, TagInfo, TriggerCiReq,
-    format_signature_badge, parse_lfs_pointer,
+    DeleteFileReq, GitCommitItem, GitRepoSummary, LfsLockInfo, RepoBlobView, RepoDocument, RepoTab,
+    RepoTreeView, SaveFileReq, SearchOptions, TagInfo, TriggerCiReq, format_signature_badge,
+    parse_lfs_pointer,
 };
 use crate::source::blob_path;
 use crate::state::{LoadState, VecoStore};
@@ -31,7 +31,6 @@ use std::collections::BTreeMap;
 pub fn RepoCodeSection(
     repo: GitRepoSummary,
     signed_in: bool,
-    #[props(default)] current_user: Option<String>,
     can_admin: bool,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
@@ -93,7 +92,7 @@ pub fn RepoCodeSection(
                 }
             } else {
                 rsx! {
-                    TreeView { repo, cur_ref, signed_in, current_user, transport, store, on_flash }
+                    TreeView { repo, cur_ref, signed_in, transport, store, on_flash }
                 }
             }
         }
@@ -522,7 +521,6 @@ fn ClonePopup(repo: GitRepoSummary, cur_ref: String, on_flash: EventHandler<Flas
 fn RepoRightSidebar(
     repo: GitRepoSummary,
     signed_in: bool,
-    #[props(default)] current_user: Option<String>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
@@ -533,11 +531,6 @@ fn RepoRightSidebar(
     let mut open_mir = use_signal(|| false);
     let mut open_rel = use_signal(|| false);
     let mut open_badges = use_signal(|| false);
-    let mut show_fork_picker = use_signal(|| false);
-    let mut fork_owner = use_signal(|| current_user.clone().unwrap_or_default());
-    let mut fork_folder = use_signal(String::new);
-    let mut fork_name = use_signal(|| repo.name.clone());
-    let mut fork_private = use_signal(|| repo.private);
 
     let releases = store.read().releases.data().cloned().unwrap_or_default();
     let rad_state = store.read().radicle.data().cloned();
@@ -552,24 +545,6 @@ fn RepoRightSidebar(
             )
         })
         .unwrap_or((false, 0));
-
-    let mut fork_owners: Vec<String> = Vec::new();
-    if let Some(u) = &current_user {
-        fork_owners.push(u.clone());
-    }
-    if let Some(ov) = store.read().overview.data() {
-        for o in &ov.orgs {
-            if !fork_owners.contains(&o.name) {
-                fork_owners.push(o.name.clone());
-            }
-        }
-    }
-
-    let r_watch = repo.full_name.clone();
-    let r_star = repo.full_name.clone();
-    let r_fork = repo.full_name.clone();
-    let cur_watching = repo.watching;
-    let cur_starred = repo.starred;
 
     let run_side_search = {
         let c = transport.clone();
@@ -611,185 +586,6 @@ fn RepoRightSidebar(
                     aria_label: "Search",
                     onclick: move |_| run_side_search(),
                     Icon { name: "search".to_owned(), size: 14 }
-                }
-            }
-
-            div { class: "side-repo-actions",
-                div { class: "split-btn",
-                    {
-                        let c = transport.clone();
-                        rsx! {
-                            button {
-                                r#type: "button",
-                                class: if cur_watching { "split-btn-act on" } else { "split-btn-act" },
-                                disabled: !signed_in,
-                                onclick: move |_| {
-                                    let client = c.clone();
-                                    let rn = r_watch.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.toggle_watch(&client, &rn, !cur_watching).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                Icon { name: "eye".to_owned(), size: 13 }
-                                span { if cur_watching { "Unwatch" } else { "Watch" } }
-                            }
-                        }
-                    }
-                    if signed_in {
-                        super::workspace::WatchMenu { key: "{repo.full_name}", repo: repo.full_name.clone() }
-                    }
-                    span { class: "split-btn-count", "{repo.watchers}" }
-                }
-                div { class: "split-btn",
-                    {
-                        let c = transport.clone();
-                        rsx! {
-                            button {
-                                r#type: "button",
-                                class: if cur_starred { "split-btn-act on is-starred" } else { "split-btn-act" },
-                                disabled: !signed_in,
-                                onclick: move |_| {
-                                    let client = c.clone();
-                                    let rn = r_star.clone();
-                                    spawn(async move {
-                                        let mut st = store.read().clone();
-                                        match st.toggle_star(&client, &rn, !cur_starred).await {
-                                            Ok(res) => on_flash.call(Flash::success(res.message)),
-                                            Err(e) => on_flash.call(Flash::error(e.message)),
-                                        }
-                                        store.set(st);
-                                    });
-                                },
-                                Icon { name: if cur_starred { "star-fill".to_owned() } else { "star".to_owned() }, size: 13 }
-                                span { if cur_starred { "Unstar" } else { "Star" } }
-                            }
-                        }
-                    }
-                    span { class: "split-btn-count", "{repo.stars}" }
-                }
-                div { class: "split-btn",
-                    button {
-                        r#type: "button",
-                        class: if show_fork_picker() { "split-btn-act on" } else { "split-btn-act" },
-                        disabled: !signed_in,
-                        onclick: move |_| {
-                            fork_name.set(repo.name.clone());
-                            fork_private.set(repo.private);
-                            show_fork_picker.set(!show_fork_picker());
-                        },
-                        Icon { name: "fork".to_owned(), size: 13 }
-                        span { "Fork" }
-                    }
-                    span { class: "split-btn-count", "{repo.forks}" }
-                }
-                a {
-                    class: "repo-rss-btn",
-                    href: "{rss_href(&repo.full_name, None)}",
-                    target: "_blank",
-                    rel: "noopener",
-                    title: "RSS feed",
-                    Icon { name: "rss".to_owned(), size: 14 }
-                }
-            }
-
-            if signed_in && show_fork_picker() {
-                div { class: "ns-drawer fork-picker-drawer",
-                    div { class: "ns-drawer-head",
-                        span {
-                            Icon { name: "fork".to_owned(), size: 14 }
-                            " Fork "
-                            code { "{repo.full_name}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "ns-icon-btn",
-                            onclick: move |_| show_fork_picker.set(false),
-                            Icon { name: "x".to_owned(), size: 14 }
-                        }
-                    }
-                    div { class: "stack",
-                        div { class: "fields",
-                            label { "owner" }
-                            select {
-                                value: "{fork_owner}",
-                                onchange: move |e| fork_owner.set(e.value()),
-                                for o in &fork_owners {
-                                    option { value: "{o}", "{o}" }
-                                }
-                            }
-                            label { "folder (optional)" }
-                            input {
-                                placeholder: "forks/experiments",
-                                value: "{fork_folder}",
-                                oninput: move |e| fork_folder.set(e.value()),
-                            }
-                            label { "repository name" }
-                            input {
-                                value: "{fork_name}",
-                                oninput: move |e| fork_name.set(e.value()),
-                            }
-                        }
-                        div { class: "options",
-                            label { class: "choice",
-                                input {
-                                    r#type: "checkbox",
-                                    checked: fork_private(),
-                                    onchange: move |_| fork_private.set(!fork_private()),
-                                }
-                                b { "Private fork" }
-                                span { "restrict fork visibility" }
-                            }
-                        }
-                        div { class: "actions",
-                            {
-                                let c = transport.clone();
-                                let src = r_fork.clone();
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        onclick: move |_| {
-                                            let owner = fork_owner().trim().trim_matches('/').to_owned();
-                                            let folder = fork_folder().trim().trim_matches('/').to_owned();
-                                            let name = fork_name().trim().trim_matches('/').to_owned();
-                                            if owner.is_empty() || name.is_empty() {
-                                                return;
-                                            }
-                                            let dst = if folder.is_empty() {
-                                                format!("{owner}/{name}")
-                                            } else {
-                                                format!("{owner}/{folder}/{name}")
-                                            };
-                                            let req = ForkRepoReq {
-                                                dst: Some(dst.clone()),
-                                                private: fork_private(),
-                                            };
-                                            let client = c.clone();
-                                            let rn = src.clone();
-                                            spawn(async move {
-                                                let mut st = store.read().clone();
-                                                match st.fork_repo_with(&client, &rn, req).await {
-                                                    Ok(res) => {
-                                                        show_fork_picker.set(false);
-                                                        on_flash.call(Flash::success(res.message));
-                                                        st.open_repo(&client, dst, RepoTab::Code).await;
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                }
-                                                store.set(st);
-                                            });
-                                        },
-                                        Icon { name: "fork".to_owned(), size: 13 }
-                                        span { "Create Fork" }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1653,7 +1449,6 @@ fn TreeView(
     repo: GitRepoSummary,
     cur_ref: String,
     signed_in: bool,
-    #[props(default)] current_user: Option<String>,
     transport: BrowserTransport,
     mut store: Signal<VecoStore>,
     on_flash: EventHandler<Flash>,
@@ -2096,7 +1891,7 @@ fn TreeView(
         rsx! {
             div { class: "repo-grid-2col",
                 {main_col}
-                RepoRightSidebar { repo, signed_in, current_user, transport, store, on_flash }
+                RepoRightSidebar { repo, signed_in, transport, store, on_flash }
             }
         }
     }
