@@ -11,7 +11,7 @@ mod visuals;
 mod workspace;
 
 use crate::highlight::{detect_language, highlight_line};
-use crate::protocol::{ForkRepoReq, GitRepoSummary, MirrorLink, RepoTab};
+use crate::protocol::{GitRepoSummary, MirrorLink, RepoTab};
 use crate::state::VecoStore;
 use dioxus::prelude::*;
 use halo_core::{PaletteItem, PaletteKind, format::format_ago_iso};
@@ -1310,6 +1310,7 @@ pub fn VecoView(
                         key: "{active.full_name}",
                         repo: active,
                         signed_in: is_signed_in,
+                        current_user: cur_user_val.clone(),
                         can_admin,
                         transport: transport.clone(),
                         store,
@@ -1592,11 +1593,6 @@ fn RepoShell(
     use_effect(use_reactive((&active_tab,), |_| {
         halo_plugin::kit::reveal_active_tab(".band .tabs > .on");
     }));
-    let mut show_fork_picker = use_signal(|| false);
-    let mut fork_owner = use_signal(|| current_user.clone().unwrap_or_default());
-    let mut fork_folder = use_signal(String::new);
-    let mut fork_name = use_signal(|| repo.name.clone());
-    let mut fork_private = use_signal(|| repo.private);
 
     let owner_segs: Vec<String> = repo
         .owner
@@ -1628,24 +1624,7 @@ fn RepoShell(
     let show_labels =
         repo.private || repo.archived || show_radicle_badge || !repo.mirrors.is_empty();
 
-    let mut fork_owners: Vec<String> = Vec::new();
-    if let Some(u) = &current_user {
-        fork_owners.push(u.clone());
-    }
-    if let Some(ov) = store.read().overview.data() {
-        for o in &ov.orgs {
-            if !fork_owners.contains(&o.name) {
-                fork_owners.push(o.name.clone());
-            }
-        }
-    }
-
-    let r_watch = repo.full_name.clone();
-    let r_star = repo.full_name.clone();
-    let r_fork = repo.full_name.clone();
     let r_sync = repo.full_name.clone();
-    let cur_watching = repo.watching;
-    let cur_starred = repo.starred;
     let nav = try_use_context::<NavSection>();
     let root_owner_seg = owner_segs
         .first()
@@ -1747,106 +1726,6 @@ fn RepoShell(
                             },
                             "{repo.name}"
                         }
-                        if repo.is_root_repo {
-                            {
-                                let root_click = root_owner_seg.clone();
-                                let cur_user_click = current_user.clone();
-                                let container_href = if root_is_org {
-                                    format!("/org/{}", encode_segment(&root_click))
-                                } else {
-                                    format!("/u/{}", encode_segment(&root_click))
-                                };
-                                let container_lbl = if root_is_org { "Org overview" } else { "Profile" };
-                                rsx! {
-                                    a {
-                                        class: "gbtn sm ghost",
-                                        style: "margin-left:8px",
-                                        href: "{container_href}",
-                                        onclick: move |e| {
-                                            e.prevent_default();
-                                            store.write().active_repo = None;
-                                            if root_is_org {
-                                                if let Some(n) = nav {
-                                                    n.select("orgs");
-                                                }
-                                                page.set(VecoPage::Org {
-                                                    org: root_click.clone(),
-                                                    folder: None,
-                                                });
-                                            } else {
-                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
-                                                    && let Some(n) = nav
-                                                {
-                                                    n.select("profile");
-                                                }
-                                                page.set(VecoPage::User {
-                                                    username: root_click.clone(),
-                                                    folder: None,
-                                                });
-                                            }
-                                        },
-                                        Icon { name: if root_is_org { "org".to_owned() } else { "user".to_owned() }, size: 13 }
-                                        span { "{container_lbl}" }
-                                    }
-                                }
-                            }
-                        } else if repo_has_folder {
-                            {
-                                let root_click = root_owner_seg.clone();
-                                let cur_user_click = current_user.clone();
-                                let folder_sub = repo
-                                    .full_name
-                                    .trim_matches('/')
-                                    .split_once('/')
-                                    .map(|(_, rest)| rest.to_owned())
-                                    .unwrap_or_default();
-                                let f_href = if root_is_org {
-                                    format!(
-                                        "/org/{}/-/folder/{}",
-                                        encode_segment(&root_click),
-                                        encode_path_segments(&folder_sub)
-                                    )
-                                } else {
-                                    format!(
-                                        "/u/{}/-/folder/{}",
-                                        encode_segment(&root_click),
-                                        encode_path_segments(&folder_sub)
-                                    )
-                                };
-                                rsx! {
-                                    a {
-                                        class: "gbtn sm ghost",
-                                        style: "margin-left:8px",
-                                        href: "{f_href}",
-                                        onclick: move |e| {
-                                            e.prevent_default();
-                                            store.write().active_repo = None;
-                                            if root_is_org {
-                                                if let Some(n) = nav {
-                                                    n.select("orgs");
-                                                }
-                                                page.set(VecoPage::Org {
-                                                    org: root_click.clone(),
-                                                    folder: Some(folder_sub.clone()),
-                                                });
-                                            } else {
-                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
-                                                    && let Some(n) = nav
-                                                {
-                                                    n.select("profile");
-                                                }
-                                                page.set(VecoPage::User {
-                                                    username: root_click.clone(),
-                                                    folder: Some(folder_sub.clone()),
-                                                });
-                                            }
-                                        },
-                                        Icon { name: "folder-open".to_owned(), size: 13 }
-                                        span { "Folder" }
-                                    }
-                                }
-                            }
-                        }
                     }
                     if show_labels {
                         div { id: "repo-title-labels",
@@ -1915,83 +1794,120 @@ fn RepoShell(
                 }
 
                 div { class: "repo-actions",
-                    a {
-                        class: "repo-rss-btn",
-                        href: "{rss_href(&repo.full_name, None)}",
-                        target: "_blank",
-                        rel: "noopener",
-                        title: "RSS feed",
-                        Icon { name: "rss".to_owned(), size: 15 }
-                    }
-                    div { class: "split-btn",
+                    if repo.is_root_repo {
                         {
-                            let c = transport.clone();
+                            let root_click = root_owner_seg.clone();
+                            let cur_user_click = current_user.clone();
+                            let container_href = if root_is_org {
+                                format!("/org/{}", encode_segment(&root_click))
+                            } else {
+                                format!("/u/{}", encode_segment(&root_click))
+                            };
+                            let container_lbl = if root_is_org { "Org" } else { "Profile" };
+                            let container_icon = if root_is_org { "org" } else { "user" };
                             rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: if cur_watching { "split-btn-act on" } else { "split-btn-act" },
-                                    disabled: !signed_in,
-                                    onclick: move |_| {
-                                        let client = c.clone();
-                                        let rn = r_watch.clone();
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.toggle_watch(&client, &rn, !cur_watching).await {
-                                                Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                div { class: "entity-mode-seg", role: "group", aria_label: "View mode",
+                                    a {
+                                        href: "{container_href}",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            store.write().active_repo = None;
+                                            if root_is_org {
+                                                if let Some(n) = nav {
+                                                    n.select("orgs");
+                                                }
+                                                page.set(VecoPage::Org {
+                                                    org: root_click.clone(),
+                                                    folder: None,
+                                                });
+                                            } else {
+                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
+                                                    && let Some(n) = nav
+                                                {
+                                                    n.select("profile");
+                                                }
+                                                page.set(VecoPage::User {
+                                                    username: root_click.clone(),
+                                                    folder: None,
+                                                });
                                             }
-                                            store.set(st);
-                                        });
-                                    },
-                                    Icon { name: "eye".to_owned(), size: 14 }
-                                    span { if cur_watching { "Unwatch" } else { "Watch" } }
+                                        },
+                                        Icon { name: container_icon.to_owned(), size: 13 }
+                                        span { "{container_lbl}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "on",
+                                        aria_pressed: "true",
+                                        Icon { name: "repo".to_owned(), size: 13 }
+                                        span { "Git" }
+                                    }
                                 }
                             }
                         }
-                        if signed_in{workspace::WatchMenu{key:"{repo.full_name}",repo:repo.full_name.clone()}}
-                        span { class: "split-btn-count", "{repo.watchers}" }
-                    }
-                    div { class: "split-btn",
+                    } else if repo_has_folder {
                         {
-                            let c = transport.clone();
+                            let root_click = root_owner_seg.clone();
+                            let cur_user_click = current_user.clone();
+                            let folder_sub = repo
+                                .full_name
+                                .trim_matches('/')
+                                .split_once('/')
+                                .map(|(_, rest)| rest.to_owned())
+                                .unwrap_or_default();
+                            let f_href = if root_is_org {
+                                format!(
+                                    "/org/{}/-/folder/{}",
+                                    encode_segment(&root_click),
+                                    encode_path_segments(&folder_sub)
+                                )
+                            } else {
+                                format!(
+                                    "/u/{}/-/folder/{}",
+                                    encode_segment(&root_click),
+                                    encode_path_segments(&folder_sub)
+                                )
+                            };
                             rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: if cur_starred { "split-btn-act on is-starred" } else { "split-btn-act" },
-                                    disabled: !signed_in,
-                                    onclick: move |_| {
-                                        let client = c.clone();
-                                        let rn = r_star.clone();
-                                        spawn(async move {
-                                            let mut st = store.read().clone();
-                                            match st.toggle_star(&client, &rn, !cur_starred).await {
-                                                Ok(res) => on_flash.call(Flash::success(res.message)),
-                                                Err(e) => on_flash.call(Flash::error(e.message)),
+                                div { class: "entity-mode-seg", role: "group", aria_label: "View mode",
+                                    a {
+                                        href: "{f_href}",
+                                        onclick: move |e| {
+                                            e.prevent_default();
+                                            store.write().active_repo = None;
+                                            if root_is_org {
+                                                if let Some(n) = nav {
+                                                    n.select("orgs");
+                                                }
+                                                page.set(VecoPage::Org {
+                                                    org: root_click.clone(),
+                                                    folder: Some(folder_sub.clone()),
+                                                });
+                                            } else {
+                                                if cur_user_click.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&root_click))
+                                                    && let Some(n) = nav
+                                                {
+                                                    n.select("profile");
+                                                }
+                                                page.set(VecoPage::User {
+                                                    username: root_click.clone(),
+                                                    folder: Some(folder_sub.clone()),
+                                                });
                                             }
-                                            store.set(st);
-                                        });
-                                    },
-                                    Icon { name: if cur_starred { "star-fill".to_owned() } else { "star".to_owned() }, size: 14 }
-                                    span { if cur_starred { "Unstar" } else { "Star" } }
+                                        },
+                                        Icon { name: "folder-open".to_owned(), size: 13 }
+                                        span { "Folder" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "on",
+                                        aria_pressed: "true",
+                                        Icon { name: "repo".to_owned(), size: 13 }
+                                        span { "Git" }
+                                    }
                                 }
                             }
                         }
-                        span { class: "split-btn-count", "{repo.stars}" }
-                    }
-                    div { class: "split-btn",
-                        button {
-                            r#type: "button",
-                            class: if show_fork_picker() { "split-btn-act on" } else { "split-btn-act" },
-                            disabled: !signed_in,
-                            onclick: move |_| {
-                                fork_name.set(repo.name.clone());
-                                fork_private.set(repo.private);
-                                show_fork_picker.set(!show_fork_picker());
-                            },
-                            Icon { name: "fork".to_owned(), size: 14 }
-                            span { "Fork" }
-                        }
-                        span { class: "split-btn-count", "{repo.forks}" }
                     }
                 }
             }
@@ -2041,102 +1957,6 @@ fn RepoShell(
                                     },
                                     Icon { name: "refresh".to_owned(), size: 13 }
                                     span { "Sync Fork" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if signed_in && show_fork_picker() {
-                div { class: "ns-drawer fork-picker-drawer",
-                    div { class: "ns-drawer-head",
-                        span {
-                            Icon { name: "fork".to_owned(), size: 14 }
-                            " Fork "
-                            code { "{repo.full_name}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "ns-icon-btn",
-                            onclick: move |_| show_fork_picker.set(false),
-                            Icon { name: "x".to_owned(), size: 14 }
-                        }
-                    }
-                    div { class: "stack",
-                        div { class: "fields",
-                            label { "owner" }
-                            select {
-                                value: "{fork_owner}",
-                                onchange: move |e| fork_owner.set(e.value()),
-                                for o in &fork_owners {
-                                    option { value: "{o}", "{o}" }
-                                }
-                            }
-                            label { "folder (optional)" }
-                            input {
-                                placeholder: "forks/experiments",
-                                value: "{fork_folder}",
-                                oninput: move |e| fork_folder.set(e.value()),
-                            }
-                            label { "repository name" }
-                            input {
-                                value: "{fork_name}",
-                                oninput: move |e| fork_name.set(e.value()),
-                            }
-                        }
-                        div { class: "options",
-                            label { class: "choice",
-                                input {
-                                    r#type: "checkbox",
-                                    checked: fork_private(),
-                                    onchange: move |_| fork_private.set(!fork_private()),
-                                }
-                                b { "Private fork" }
-                                span { "restrict fork visibility to signed-in collaborators" }
-                            }
-                        }
-                        div { class: "actions",
-                            {
-                                let c = transport.clone();
-                                let src = r_fork.clone();
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        onclick: move |_| {
-                                            let owner = fork_owner().trim().trim_matches('/').to_owned();
-                                            let folder = fork_folder().trim().trim_matches('/').to_owned();
-                                            let name = fork_name().trim().trim_matches('/').to_owned();
-                                            if owner.is_empty() || name.is_empty() {
-                                                return;
-                                            }
-                                            let dst = if folder.is_empty() {
-                                                format!("{owner}/{name}")
-                                            } else {
-                                                format!("{owner}/{folder}/{name}")
-                                            };
-                                            let req = ForkRepoReq {
-                                                dst: Some(dst.clone()),
-                                                private: fork_private(),
-                                            };
-                                            let client = c.clone();
-                                            let rn = src.clone();
-                                            spawn(async move {
-                                                let mut st = store.read().clone();
-                                                match st.fork_repo_with(&client, &rn, req).await {
-                                                    Ok(res) => {
-                                                        show_fork_picker.set(false);
-                                                        on_flash.call(Flash::success(res.message));
-                                                        st.open_repo(&client, dst, RepoTab::Code).await;
-                                                    }
-                                                    Err(e) => on_flash.call(Flash::error(e.message)),
-                                                }
-                                                store.set(st);
-                                            });
-                                        },
-                                        Icon { name: "fork".to_owned(), size: 13 }
-                                        span { "Create Fork" }
-                                    }
                                 }
                             }
                         }

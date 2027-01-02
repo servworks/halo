@@ -787,6 +787,79 @@ main button.addfile-item:hover,
 }
 .side-search button:hover { background: var(--git-hover); color: var(--fg); filter: none; }
 
+.side-repo-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+.side-repo-actions .split-btn {
+  flex: 1 1 auto;
+  justify-content: space-between;
+}
+.side-repo-actions .split-btn-act {
+  flex: 1;
+  padding: 0 var(--s2);
+}
+.side-repo-actions .repo-rss-btn {
+  flex: none;
+}
+
+.entity-mode-seg {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--control-compact);
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--site-radius);
+  background: var(--panel);
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+.entity-mode-seg > button,
+.entity-mode-seg > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--d-gap-1);
+  height: 100%;
+  min-height: 0;
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mute);
+  font-size: var(--site-font-small);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.entity-mode-seg > button + button,
+.entity-mode-seg > button + a,
+.entity-mode-seg > a + button,
+.entity-mode-seg > a + a {
+  border-left: 1px solid var(--line);
+}
+.entity-mode-seg > button:hover:not(.on),
+.entity-mode-seg > a:hover:not(.on) {
+  background: var(--git-hover);
+  color: var(--fg);
+}
+.entity-mode-seg > button.on,
+.entity-mode-seg > a.on {
+  background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.entity-mode-seg svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
 /* Colored file-type and folder icons */
 .fi { width: 16px; height: 16px; flex-shrink: 0; }
 .fi-dir { color: var(--accent); }
